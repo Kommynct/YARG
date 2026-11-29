@@ -127,3 +127,21 @@ All 26 imports were verified against the official Ubuntu package; its maximum
 glibc requirement is 2.34. The checked-in upstream binary is unchanged.
 Successful Unity imports/shaders are now cached independently of packaging,
 so a later packaging failure does not discard all compiled work.
+
+
+The libusb retry built Unity successfully, saved a 1.66 GB import/shader cache,
+and verified all 26 USB entry points. Packaging then correctly rejected the
+system VLC 3 runtime: the existing VLCUnityPlugin requires `libvlc.so.12` from
+VLC 4, as documented in `vlc/BUILDING.md`. CI now builds the pinned VLC revision
+`169ec94fc4073b67171c5e7fc322cfa67331c5ee` separately, using Ubuntu 22.04 codec,
+OpenGL and PulseAudio dependencies. Its runtime ABI is checked before Unity.
+The AppImage places matching VLC libraries and codec modules in the existing
+`YARG_Data/Plugins` layout, preserves SONAME symlinks, and includes the exact VLC
+source and build recipe. No VLC 3-to-4 library renaming or video removal is used.
+The cloud build and actual launch check must pass before this is considered
+verified video playback.
+
+The native result list now loads artwork for visible rows with at most eight
+concurrent requests and a 64-entry least-recently-used cache. It can reload
+images after reopening the menu and display images on later result pages;
+this UI fix still requires the next Unity build and interactive verification.

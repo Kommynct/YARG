@@ -5,6 +5,7 @@ on:
     branches: [remote-music-library]
     paths:
       - '.github/workflows/linux-appimage.yml'
+      - '.github/workflows/linux-vlc-runtime.yml'
       - 'scripts/AppImage/**'
 permissions:
   contents: read
@@ -35,9 +36,12 @@ jobs:
             echo '::error::Unity activation is missing: add UNITY_LICENSE or UNITY_SERIAL to repository Actions secrets.'
             exit 1
           fi
+  vlc-runtime:
+    needs: license
+    uses: ./.github/workflows/linux-vlc-runtime.yml
   build:
     name: Build Unity Linux player and package AppImage
-    needs: license
+    needs: [license, vlc-runtime]
     runs-on: ubuntu-22.04
     timeout-minutes: 90
     steps:
@@ -56,9 +60,23 @@ jobs:
       - name: Install packaging and Linux playback dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y ffmpeg libvlc5 vlc-plugin-base libhidapi-hidraw0 libusb-1.0-0 desktop-file-utils zstd python3
+          sudo apt-get install -y ffmpeg libhidapi-hidraw0 libusb-1.0-0 libegl1 desktop-file-utils zstd python3
           grep '^deb ' /etc/apt/sources.list | sed 's/^deb /deb-src /' | sudo tee /etc/apt/sources.list.d/yarg-sources.list > /dev/null
           sudo apt-get update
+      - name: Download the actual pinned VLC 4 runtime
+        uses: actions/download-artifact@v4
+        with:
+          name: pinned-linux-vlc4-runtime
+          path: work/native-vlc
+      - name: Extract VLC runtime with its original SONAME symlinks
+        run: |
+          mkdir -p work/native-vlc/runtime
+          tar -xzf work/native-vlc/runtime.tar.gz -C work/native-vlc/runtime
+      - name: Install the runtime's exact discovered system dependencies
+        run: |
+          mapfile -t packages < work/native-vlc/runtime/runtime-packages.txt
+          for package in "${packages[@]}"; do [[ "$package" =~ ^[a-z0-9][a-z0-9+.:_-]*$ ]]; done
+          sudo apt-get install -y "${packages[@]}"
       - name: Verify services before attempting the player build
         run: |
           dotnet build Tests/RemoteLibrary/Compatibility.csproj
@@ -107,7 +125,7 @@ jobs:
       - name: Package built player, helpers, playback libraries and matching source
         run: |
           sudo chown -R "$(id -u):$(id -g)" build
-          python3 scripts/AppImage/package.py --player build/StandaloneLinux64 --output dist
+          python3 scripts/AppImage/package.py --player build/StandaloneLinux64 --vlc-runtime work/native-vlc/runtime --output dist
       - name: Verify AppImage contents without claiming a gameplay test
         run: |
           chmod +x dist/*.AppImage

@@ -1,6 +1,6 @@
 # GitHub-hosted Linux test AppImage
 
-The **Linux test AppImage** workflow builds on GitHub's Ubuntu runner. It does not compile or run Unity on the user's computer. It builds the actual YARG player from this fork with Unity 6000.3.5f2, then packages that player. It refuses to produce an AppImage if a real Unity ELF player, UnityPlayer.so, game data, or the chart-plugin assets are missing.
+The **Linux test AppImage** workflow builds on GitHub's Ubuntu runner. It does not compile or run Unity on the user's computer. It builds the actual YARG player from this fork with Unity 6000.3.5f2, then packages that player. A separate cached job builds the pinned VLC 4 runtime required by the existing native video plugin. It refuses to produce an AppImage if a real Unity ELF player, UnityPlayer.so, game data, or the chart-plugin assets are missing.
 
 ## Required Unity activation
 
@@ -20,7 +20,7 @@ A successful build uploads an Actions artifact containing:
 
 - `YARG-RemoteLibrary-<commit>-x86_64.AppImage`.
 - `SHA256SUMS` and `BUILD-INFO.json` identifying the actual source revision.
-- A matching corresponding-source archive for YARG/Core and the redistributed distro libraries/tools, with package versions and notices.
+- A matching corresponding-source archive for YARG/Core and the redistributed distro libraries/tools, with package versions and notices, plus the exact VLC 4 source and runtime build information.
 
 The AppImage includes the game, generic chart adapter assets, Node/npm, yt-dlp, FFmpeg/FFprobe and VLC playback libraries/plugins. Chart-model weights and the separately licensed Autochart engine are not embedded; use the native plugin/model management after starting the game. Python 3 and git are host prerequisites for the downloader zipapp and on-demand source/runtime installation. Linux graphics/audio drivers remain provided by the host; glibc, GPU drivers, libstdc++ and libgcc are not overridden by bundled copies. This avoids breaking the test machine's Mesa/NVIDIA stack.
 
