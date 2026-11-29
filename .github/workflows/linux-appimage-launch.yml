@@ -1,5 +1,8 @@
 name: Linux AppImage launch check
 on:
+  push:
+    branches: [remote-music-library]
+    paths: ['.github/workflows/linux-appimage-launch.yml']
   workflow_dispatch:
     inputs:
       build_run:
@@ -11,6 +14,9 @@ permissions:
   actions: read
 jobs:
   launch:
+    # The push event registers this workflow on the development branch.
+    # Launch only an explicitly selected, successful binary build.
+    if: github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-22.04
     timeout-minutes: 15
     steps:
