@@ -26,7 +26,7 @@ jobs:
       - name: Install virtual display and software graphics
         run: |
           sudo apt-get update
-          sudo apt-get install -y xvfb xdotool ffmpeg libgl1-mesa-dri libglx-mesa0 libgtk-3-0 libnss3 libasound2 libpulse0 x11-utils ripgrep
+          sudo apt-get install -y xvfb xdotool ffmpeg libgl1-mesa-dri libglx-mesa0 libgtk-3-0 libnss3 libasound2 libpulse0 pulseaudio pulseaudio-utils libasound2-plugins x11-utils ripgrep
       - name: Download the actual player artifact from this repository
         env:
           GH_TOKEN: ${{ github.token }}
