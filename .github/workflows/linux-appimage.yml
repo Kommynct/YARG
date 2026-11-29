@@ -56,7 +56,7 @@ jobs:
       - name: Install packaging and Linux playback dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y ffmpeg libvlc5 vlc-plugin-base libhidapi-hidraw0 desktop-file-utils zstd python3
+          sudo apt-get install -y ffmpeg libvlc5 vlc-plugin-base libhidapi-hidraw0 libusb-1.0-0 desktop-file-utils zstd python3
           grep '^deb ' /etc/apt/sources.list | sed 's/^deb /deb-src /' | sudo tee /etc/apt/sources.list.d/yarg-sources.list > /dev/null
           sudo apt-get update
       - name: Verify services before attempting the player build
@@ -69,9 +69,17 @@ jobs:
           "$RUNNER_TEMP/nuget-cli/nugetforunity" restore "$GITHUB_WORKSPACE"
         env:
           DOTNET_ROLL_FORWARD: Major
+      - name: Restore Unity import and shader cache
+        id: library-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: Library
+          key: Unity-Linux-6000.3.5f2-${{ hashFiles('Packages/*.json') }}-${{ github.sha }}
+          restore-keys: Unity-Linux-6000.3.5f2-
       - name: Prepare exact Unity editor with the project's native import tools
         run: docker build --tag yarg-unity-linux-ci:local --file scripts/AppImage/Unity.Dockerfile scripts/AppImage
       - name: Compile the real YARG Linux player
+        id: unity
         uses: game-ci/unity-builder@v4
         env:
           UNITY_LICENSE: ${{ secrets.UNITY_LICENSE }}
@@ -87,6 +95,15 @@ jobs:
           versioning: None
           allowDirtyBuild: true
           unityLicensingServer: ${{ vars.UNITY_LICENSING_SERVER }}
+      - name: Make actual build and cache outputs readable by the runner
+        if: always() && steps.unity.outcome == 'success'
+        run: sudo chown -R "$(id -u):$(id -g)" Library build
+      - name: Save successful Unity compilation even if packaging later fails
+        if: always() && steps.unity.outcome == 'success' && steps.library-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: Library
+          key: ${{ steps.library-cache.outputs.cache-primary-key }}
       - name: Package built player, helpers, playback libraries and matching source
         run: |
           sudo chown -R "$(id -u):$(id -g)" build

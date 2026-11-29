@@ -6,7 +6,7 @@ RUN find /etc/apt -maxdepth 2 -type f \( -name '*.list' -o -name '*.sources' \) 
                    -e 's|http://security.ubuntu.com/ubuntu|https://security.ubuntu.com/ubuntu|g' {} \; \
  && apt-get -o Acquire::Retries=3 -o Acquire::https::Timeout=60 update \
  && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-      build-essential python3-pip git libhidapi-hidraw0 curl ca-certificates xz-utils \
+      build-essential python3-pip git libhidapi-hidraw0 libusb-1.0-0 curl ca-certificates xz-utils \
       libxi6 libxxf86vm1 libxfixes3 libxrender1 libxkbcommon0 libsm6 libice6 libgl1 libegl1 \
  && python3 -m pip install --no-cache-dir cmake==3.31.6 \
  && rm -rf /var/lib/apt/lists/*
