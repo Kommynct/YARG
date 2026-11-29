@@ -22,7 +22,7 @@ Limitations/next step: ordinary worker processes are crash isolation, not an OS 
 
 Bundled an independent MIT adapter, with separately installed pinned AGPL Autochart source, ONNX runtime/dependencies and separately downloaded licensed weights. Uses actual CLI job/result/events and upstream Demucs workspace helper. Exposes Fretformer 1/2, four guitar difficulties, CPU/auto/CUDA/WebGPU selection. Merges requested difficulty sections only when timing tracks match. Installs/verifies model packs with upstream catalog hashes/licenses.
 
-Checks: actual runtime installation and approximately 1.1 GiB Fretformer 2 model installation succeeded. A real CPU Expert inference on procedural audio/video completed, produced playable notes, packaged a video song, and passed the real Core scanner/chart/background loader. A Hard+Expert pure-tone test correctly failed validation because Hard contained no notes; no notes were fabricated. A separate musical multi-difficulty check is recorded below when complete.
+Checks: actual runtime installation and approximately 1.1 GiB Fretformer 2 model installation succeeded. A real CPU Expert inference on procedural audio/video completed, produced playable notes, packaged a video song, and passed the real Core scanner/chart/background loader. A Hard+Expert pure-tone test correctly failed validation because Hard contained no notes; no notes were fabricated. A separate 30-second procedural-music Hard+Expert run also passed actual inference, merged chart validation, packaging and Core loading.
 
 Limitations/next step: no GPU execution claim. Inpaint UI/model and lite model are not exposed. Upstream model quality, short/nonmusical inputs and long-song limits still apply. Native validation rejects empty requested difficulties. Model updates are to the plugin's declared pinned revision; no unattended latest-weight replacement.
 
@@ -60,7 +60,7 @@ Limitations/next step: Unity/VLC decoding, visible/audible synchronization, seek
 
 ## Phase 8 — native UI and background work
 
-Extends the existing MusicLibraryMenu partial class, SongSearchingField, ViewType/SongView list and navigation. Adds source/result rows, artwork, end-of-list continuation, queued/imported status, cancellation/retry/removal, plugin consent, runtime/model install/verification, model/device/difficulty choices, download permission, authentication-file selection and storage selection. No separate app, song-selection scene or gameplay mode.
+Extends the existing MusicLibraryMenu partial class, SongSearchingField, ViewType/SongView list and navigation. Adds source/result rows, artwork, end-of-list continuation, queued/imported status, cancellation/retry/removal, plugin consent, runtime/model install/verification, model/device/instrument/difficulty choices, download permission, authentication-file selection and storage selection. No separate app, song-selection scene or gameplay mode.
 
 Checks: services and runtime bridge compile against actual Core. UI integration is source-reviewed and follows the existing list/search APIs. Expensive media/inference and cache recovery run outside the Unity main thread.
 
@@ -70,17 +70,19 @@ Limitations/next step: UI code has not been compiled in Unity or interactively t
 
 Added a host test executable, a .NET Standard 2.1 compatibility build, protocol/setup/architecture documentation and Linux GitHub Actions checks that do not download models or require Unity. Weights, inference runtimes, test-media scratch, credentials and signed media URLs are excluded from publication.
 
-Local evidence: the final source passes 43 host assertions, including background recovery and delayed-video normalization. The final .NET Standard 2.1 compatibility build passes with zero warnings/errors. Live search/pagination and real CPU Expert import passed independently. No Unity test result or finished Linux game binary is claimed.
+Local evidence: the final source passes 44 host assertions, including background recovery and delayed-video normalization. The final .NET Standard 2.1 compatibility build passes with zero warnings/errors. Live search/pagination and real CPU Expert import passed independently. No Unity test result or finished Linux game binary is claimed.
 
-Next step: finish final host regression/compatibility runs, publish the branch, then build/run Unity and the authorized remote-download/GPU/playback checks above. A source fork is not a substitute for those release checks.
+Next step: build/run Unity and the authorized remote-download/GPU/playback checks above. The implemented branch has been published to https://github.com/minkytown/YARG/tree/remote-music-library . A source fork is not a substitute for those release checks.
 
 ## Final verification record
 
-- Final host suite: **43 assertions passed** on Linux (.NET 10, Node 24, FFmpeg/FFprobe).
+- Final host suite: **44 assertions passed** on Linux (.NET 10, Node 24, FFmpeg/FFprobe).
 - Final .NET Standard 2.1 services/runtime bridge build against pinned YARG.Core: **0 warnings, 0 errors**.
 - Native C# live search: results, exact IDs and continuation page **passed**.
 - yt-dlp exact-ID metadata resolution: **passed**, 18 formats; no media download claimed.
 - Real Fretformer 2 CPU Expert -> generated video song -> Core scanner/chart/background selection: **passed** on an eight-second procedural fixture.
 - Hard+Expert pure-tone run: **rejected empty Hard difficulty**, correct validation behavior.
-- Musical Hard+Expert integration: in progress at the time of this record.
+- Musical Hard+Expert integration: **passed** using Autochart's original 30-second procedural music fixture and a moving procedural video. Both generated difficulty tracks passed Core validation.
 - Unity build/UI/playback, GPU and complete remote media import: **not run**, remain release blockers.
+
+The first [GitHub CI run](https://github.com/minkytown/YARG/actions/runs/46231893207) built successfully, then exposed an overly strict zero-offset assertion in the test fixture on Ubuntu FFmpeg. The importer preserved the source timestamp; the baseline test now accepts codec-level offsets below 50 ms while the separate 500 ms offset test remains precise. All 44 local assertions pass with this correction. CI rerun pending publication of the fix.

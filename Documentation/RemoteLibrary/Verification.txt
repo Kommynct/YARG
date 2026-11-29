@@ -1,0 +1,112 @@
+Linux host verification, 2026-11-29
+
+Host suite
+PASS path traversal rejected
+PASS absolute plugin paths rejected
+PASS invalid video identity rejected
+PASS process arguments remain literal, including shell syntax and quotes
+PASS oversized worker output rejected promptly
+PASS progress delivered before worker exits
+PASS streaming worker can be cancelled
+PASS worker cancellation terminates process
+PASS worker timeout terminates process
+PASS search deduplication, invalid ids and continuation parsed
+PASS search preserves selected identity and metadata
+PASS continuation renderer parsed
+PASS empty response handled
+PASS plugin discovered and registered
+PASS untrusted executable never launched
+PASS model installation protocol
+PASS model update protocol
+PASS worker response id mismatch rejected
+PASS plugin cancellation protocol
+PASS manifest protocol version validated
+PASS manifest entry traversal rejected
+PASS plugin updates invalidate execution trust
+PASS generation settings invalidate cache
+PASS model revision invalidates cache
+PASS download permission required
+PASS yt-dlp acquisition uses exact selected video, no title re-search or ambient configuration
+PASS duplicate active import deduplicated by video id
+PASS atomic song package includes original video
+PASS song package includes prepared audio
+PASS video is silent VP8 and preserves aspect ratio
+PASS packaged audio/video timelines agree within 50 ms
+PASS real YARG.Core scanner registers packaged song (1)
+PASS real YARG chart loader finds playable guitar notes
+PASS existing YARG background system selects video with correct timing metadata
+PASS library registration acknowledgement persisted
+PASS completed import recovered for scanner registration after restart
+PASS changed settings cannot silently duplicate or replace existing import
+PASS invalid generated chart rejected
+PASS modified song cache detected
+PASS cleanup removes managed import and preserves manual songs
+PASS crash journal transitions to retryable interrupted state
+PASS source video delay preserved through native millisecond offset
+PASS normalized video end time measures actual prepared video
+All 43 assertions passed.
+
+Compatibility build
+Build succeeded.
+    0 Warning(s)
+    0 Error(s)
+
+Live native provider
+PASS live YouTube Music video search and metadata parsing
+PASS live results preserve video ids
+PASS live search pagination
+
+Real multi-difficulty CPU inference
+PASS real YARG.Core scanner registers packaged song (1)
+PASS real YARG chart loader finds playable guitar notes
+PASS existing YARG background system selects video with correct timing metadata
+PASS real Autochart CPU inference -> original video package -> YARG scanner/loader
+Real inference integration passed.
+
+
+Final portable-timestamp and generic-instrument suite
+PASS path traversal rejected
+PASS absolute plugin paths rejected
+PASS invalid video identity rejected
+PASS process arguments remain literal, including shell syntax and quotes
+PASS oversized worker output rejected promptly
+PASS progress delivered before worker exits
+PASS streaming worker can be cancelled
+PASS worker cancellation terminates process
+PASS worker timeout terminates process
+PASS search deduplication, invalid ids and continuation parsed
+PASS search preserves selected identity and metadata
+PASS continuation renderer parsed
+PASS empty response handled
+PASS plugin discovered and registered
+PASS untrusted executable never launched
+PASS model installation protocol
+PASS model update protocol
+PASS worker response id mismatch rejected
+PASS plugin cancellation protocol
+PASS manifest protocol version validated
+PASS manifest entry traversal rejected
+PASS plugin updates invalidate execution trust
+PASS generation settings invalidate cache
+PASS model revision invalidates cache
+PASS download permission required
+PASS yt-dlp acquisition uses exact selected video, no title re-search or ambient configuration
+PASS duplicate active import deduplicated by video id
+PASS atomic song package includes original video
+PASS song package includes prepared audio
+PASS video is silent VP8 and preserves aspect ratio
+PASS packaged audio/video timelines agree within 50 ms
+PASS real YARG.Core scanner registers packaged song (1)
+PASS real YARG chart loader finds playable guitar notes
+PASS existing YARG background system selects video with correct timing metadata
+PASS library registration acknowledgement persisted
+PASS completed import recovered for scanner registration after restart
+PASS changed settings cannot silently duplicate or replace existing import
+PASS generic standard output accepts independently generated drum charts through real Core
+PASS invalid generated chart rejected
+PASS modified song cache detected
+PASS cleanup removes managed import and preserves manual songs
+PASS crash journal transitions to retryable interrupted state
+PASS source video delay preserved through native millisecond offset
+PASS normalized video end time measures actual prepared video
+All 44 assertions passed.
