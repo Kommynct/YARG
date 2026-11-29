@@ -1,0 +1,42 @@
+name: Linux AppImage launch check
+on:
+  workflow_dispatch:
+    inputs:
+      build_run:
+        description: Successful Linux test AppImage workflow run ID
+        required: true
+        type: string
+permissions:
+  contents: read
+  actions: read
+jobs:
+  launch:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          lfs: false
+      - name: Install virtual display and software graphics
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y xvfb xdotool ffmpeg libgl1-mesa-dri libglx-mesa0 libgtk-3-0 libnss3 libasound2 libpulse0 x11-utils ripgrep
+      - name: Download the actual player artifact from this repository
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BUILD_RUN: ${{ inputs.build_run }}
+        run: |
+          [[ "$BUILD_RUN" =~ ^[0-9]+$ ]]
+          gh run view "$BUILD_RUN" --repo "$GITHUB_REPOSITORY" --json conclusion --jq .conclusion | grep -x success
+          gh run download "$BUILD_RUN" --repo "$GITHUB_REPOSITORY" --pattern 'YARG-Linux-test-AppImage-*' --dir downloaded
+          (cd downloaded && sha256sum --check SHA256SUMS)
+      - name: Launch the AppImage under software OpenGL and capture evidence
+        run: bash Tests/RemoteLibrary/launch-appimage.sh downloaded
+      - name: Upload launch log and virtual-display screenshot
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: Linux-AppImage-launch-${{ inputs.build_run }}
+          path: launch-evidence/
+          if-no-files-found: warn
+          retention-days: 14
