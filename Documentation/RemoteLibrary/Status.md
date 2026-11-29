@@ -66,7 +66,7 @@ Extends the existing MusicLibraryMenu partial class, SongSearchingField, ViewTyp
 
 Checks: services and runtime bridge compile against actual Core. UI integration is source-reviewed and follows the existing list/search APIs. Expensive media/inference and cache recovery run outside the Unity main thread.
 
-Limitations/next step: UI code has not been compiled in Unity or interactively tested; layout, focus, controller navigation and artwork must be checked there. New UI strings are currently English literals and need localization. Automatic acquisition always begins when a result is selected; advanced scheduling/concurrency controls are not included. The AppImage packager bundles Node/npm, yt-dlp, FFmpeg/FFprobe and VLC; Python 3 remains a host requirement. Other builds require tools on PATH or configured.
+Limitations/next step: the cloud build compiled the UI code and reached shader compilation; it has not been interactively tested; layout, focus, controller navigation and artwork must be checked there. New UI strings are currently English literals and need localization. Automatic acquisition always begins when a result is selected; advanced scheduling/concurrency controls are not included. The AppImage packager bundles Node/npm, yt-dlp, FFmpeg/FFprobe and VLC; Python 3 remains a host requirement. Other builds require tools on PATH or configured.
 
 ## Phase 9 — tests, docs and publication
 
@@ -97,3 +97,22 @@ Unity 6000.3.5f2 and official portable Unity Hub were installed in the task work
 The real authorized Sintel trailer acquisition test exposed that yt-dlp's ffmpeg-location requires a filesystem path, not a bare command name. The importer now resolves the configured command through PATH before passing it. Retrying the same persisted job successfully reused/downloaded the original streams, merged the source, prepared media, and reached actual model inference. The real test completed successfully: authorized exact-ID download, stream merge, preparation, Fretformer inference, atomic packaging, normal Core chart loading and original-video background selection all passed. Sintel attribution/license: (c) copyright Blender Foundation | durian.blender.org, CC BY 3.0, https://durian.blender.org/sharing/ . This is a media-import test; the film trailer was not found in the Music search catalog, so it is not claimed as proof of a complete catalog-search-to-gameplay test.
 
 Unity-bundled Mono compatibility probe: **passed** UTF-8 request/results, progress before process exit, and cancellation of the complete Linux worker process group using the actual worker host. Reproduction source/runner are in Tests/RemoteLibrary/MonoWorkerProbe.cs and run-unity-mono-probe.py. The final host suite remains **44 assertions passed** after the FFmpeg-resolution fix; the actual Unity player build is in progress in GitHub Actions; gameplay verification remains pending.
+
+
+## GitHub-hosted player build follow-up
+
+Unity license activation succeeded in GitHub Actions using repository secrets.
+The first activated build exposed two build-image dependencies: HIDrogen loads
+`libhidapi-hidraw.so.0` through managed native imports, and the checked-in Blender
+model requires a newer Blender than Ubuntu 22.04's 3.0 package. The corrected
+image explicitly installs HIDAPI and checksum-verifies official Blender 4.4.3.
+Its log confirms successful model-to-FBX conversion, no missing HIDAPI library,
+and no C# compiler errors before shader compilation. These checks do not claim
+a finished player or successful gameplay. Follow the
+[corrected build](https://github.com/minkytown/YARG/actions/runs/46248247294).
+
+A separate `Linux AppImage launch check` workflow can download a successful
+player artifact and launch it in an isolated Xvfb display with software OpenGL.
+It captures screenshots, player logs and loader failures without running the
+Unity editor locally. It still requires inspection of the captured screen and
+cannot certify real controller hardware, GPU inference or A/V synchronization.
