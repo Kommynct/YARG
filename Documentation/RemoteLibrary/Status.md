@@ -66,7 +66,7 @@ Extends the existing MusicLibraryMenu partial class, SongSearchingField, ViewTyp
 
 Checks: services and runtime bridge compile against actual Core. UI integration is source-reviewed and follows the existing list/search APIs. Expensive media/inference and cache recovery run outside the Unity main thread.
 
-Limitations/next step: the cloud build compiled the UI code and reached shader compilation; it has not been interactively tested; layout, focus, controller navigation and artwork must be checked there. New UI strings are currently English literals and need localization. Automatic acquisition always begins when a result is selected; advanced scheduling/concurrency controls are not included. The AppImage packager bundles Node/npm, yt-dlp, FFmpeg/FFprobe and VLC; Python 3 remains a host requirement. Other builds require tools on PATH or configured.
+Limitations/next step: the cloud build compiled the UI code and reached shader compilation; it has not been interactively tested; layout, focus, controller navigation and artwork must be checked there. New UI strings are currently English literals and need localization. Automatic acquisition always begins when a result is selected; advanced scheduling/concurrency controls are not included. The AppImage packager bundles Node/npm, yt-dlp, FFmpeg/FFprobe and VLC; Python 3.11+ remains a host requirement. Other builds require tools on PATH or configured.
 
 ## Phase 9 — tests, docs and publication
 
