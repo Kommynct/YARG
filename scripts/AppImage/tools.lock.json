@@ -1,0 +1,22 @@
+{
+  "appimagetool": {
+    "version": "continuous",
+    "url": "https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage",
+    "sha256": "e8c1169c4af66c3184d7ee110713d4be04befe671fa358e2c1591ee840553b03"
+  },
+  "runtime": {
+    "version": "continuous",
+    "url": "https://github.com/AppImage/type2-runtime/releases/download/continuous/runtime-x86_64",
+    "sha256": "617aa77314d57c8b8e4fae9c3f0b35af7b30d5529cb69e98f64f92510ed98a46"
+  },
+  "yt-dlp": {
+    "version": "2026.11.23",
+    "url": "https://github.com/yt-dlp/yt-dlp/releases/download/2026.11.23/yt-dlp",
+    "sha256": "e8665ed64d6b9172773e812f891fb707a0cb1ee8d9ef4fc1acb00cabee4c5256"
+  },
+  "node": {
+    "version": "24.12.0",
+    "url": "https://nodejs.org/dist/v24.12.0/node-v24.12.0-linux-x64.tar.xz",
+    "sha256": "bdebee276e58d0ef5448f3d5ac12c67daa963dd5e0a9bb621a53d1cefbc852fd"
+  }
+}

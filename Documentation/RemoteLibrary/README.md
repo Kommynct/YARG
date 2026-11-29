@@ -76,3 +76,7 @@ Before a release, run Unity on Linux and verify: source selection and controller
 See [Architecture.md](Architecture.md) for the prior source audit and [Protocol.md](Protocol.md) for third-party plugin development.
 
 For an explicitly authorized remote-media integration test, the test executable also accepts `--remote-media-only`. Set `YARG_TRACK_METADATA` to actual yt-dlp metadata JSONL, `YARG_TEST_VIDEO_ID` to the selected ID, and `YARG_YTDLP` to the downloader executable, alongside the model/plugin/Node variables above. This tests acquisition through Core loading independently of Music catalog indexing. `--remote-only` additionally requires that exact ID to appear in live search; choose its query with `YARG_TEST_QUERY`. A film trailer missing from the Music catalog is reported as such, never replaced with a different result.
+
+## GitHub-built test AppImage
+
+See [AppImage.md](AppImage.md) for the GitHub-hosted Unity build, activation requirements, packaged dependencies and downloadable artifact. No Unity build runs on the test computer.
