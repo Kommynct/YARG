@@ -1,6 +1,6 @@
 # Implementation and verification status
 
-This is a native development branch, not a verified Unity build or finished release. The final objective is only partially verified: real inference and normal song loading have been exercised on Linux; an authorized exact-ID remote media import also passed. Unity gameplay/UI, playback synchronization and GPU execution remain unverified.
+This native development branch has compiled a real Unity Linux player in GitHub Actions; it is not a finished release. The final objective is only partially verified: real inference and normal song loading have been exercised on Linux; an authorized exact-ID remote media import also passed. Unity gameplay/UI, playback synchronization and GPU execution remain unverified.
 
 ## Phase 1 — repository audit and architecture
 
@@ -8,7 +8,7 @@ Inspected pinned YARG dev/Core, Autochart, ArchiveTune, ArchiveTune core and mor
 
 Checks: source clones/submodules and entry-point inspection succeeded. The host initially lacked .NET, Node/npm tooling, gh and Unity; workspace-local SDK/tooling enabled host checks. Unity 6000.3.5f2, LFS assets and NuGet dependencies were subsequently restored; the player build is running on GitHub Actions.
 
-Limitations/next step: a successful cloud player build and runtime verification are still required before a release.
+Limitations/next step: successful AppImage packaging and runtime verification are still required before a release.
 
 ## Phase 2 — generic chart-generation plugin API
 
@@ -86,7 +86,7 @@ Next step: finish the GitHub Actions Unity/AppImage build, then run the interact
 - Hard+Expert pure-tone run: **rejected empty Hard difficulty**, correct validation behavior.
 - Musical Hard+Expert integration: **passed** using Autochart's original 30-second procedural music fixture and a moving procedural video. Both generated difficulty tracks passed Core validation.
 - Authorized exact-ID remote media import: **passed** with the Sintel trailer, including real inference and Core loading.
-- Unity/AppImage build: **running on GitHub Actions**. UI/playback and GPU checks remain release blockers.
+- Unity Linux player build: **passed** in GitHub Actions. AppImage packaging exposed an incompatible upstream libusb asset; the packaging fix is being tested. UI/playback and GPU checks remain release blockers.
 
 The first [GitHub CI run](https://github.com/minkytown/YARG/actions/runs/46231893207) built successfully, then exposed an overly strict zero-offset assertion in the test fixture on Ubuntu FFmpeg. The importer preserved the source timestamp; the baseline test now accepts codec-level offsets below 50 ms while the separate 500 ms offset test remains precise. All 44 local assertions pass with this correction. The corrected [CI rerun passed](https://github.com/minkytown/YARG/actions/runs/46234956103) on commit 48519b3.
 
@@ -116,3 +116,14 @@ player artifact and launch it in an isolated Xvfb display with software OpenGL.
 It captures screenshots, player logs and loader failures without running the
 Unity editor locally. It still requires inspection of the captured screen and
 cannot certify real controller hardware, GPU inference or A/V synchronization.
+
+
+The corrected cloud run successfully compiled the real Linux player, then
+packaging rejected the upstream libusb asset because it requires glibc 2.38.
+HIDrogen 0.5.3 uses the standard libusb API. The AppImage now substitutes only
+its staged copy with Ubuntu 22.04's libusb 1.0.25, records the corresponding
+source/package license, and checks every native import against the library.
+All 26 imports were verified against the official Ubuntu package; its maximum
+glibc requirement is 2.34. The checked-in upstream binary is unchanged.
+Successful Unity imports/shaders are now cached independently of packaging,
+so a later packaging failure does not discard all compiled work.

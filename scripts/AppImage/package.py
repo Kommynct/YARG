@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Package an actual Unity Linux player; execute only on a disposable Ubuntu CI runner."""
 import argparse
+import ctypes
 import hashlib
 import json
 import os
@@ -144,12 +145,38 @@ def dependencies(path):
 # HIDrogen and LibVLCSharp load these through managed native imports. They
 # need explicit roots even when no staged ELF lists them in DT_NEEDED.
 loader_cache = run('ldconfig', '-p', capture=True).splitlines()
-for soname in ['libhidapi-hidraw.so.0', 'libvlc.so.5']:
+for soname in ['libhidapi-hidraw.so.0', 'libvlc.so.5', 'libusb-1.0.so.0']:
     candidates = [line.split(' => ', 1)[1].strip() for line in loader_cache
                   if line.strip().startswith(soname + ' ') and 'x86-64' in line and ' => ' in line]
     if not candidates:
         raise RuntimeError('Missing managed native dependency: ' + soname)
     bundle(candidates[0])
+    if soname == 'libusb-1.0.so.0':
+        # The upstream Unity asset was linked against glibc 2.38. HIDrogen
+        # 0.5.3 imports the standard libusb API (including libusb_init and
+        # libusb_set_log_cb), available in Ubuntu 22.04's libusb 1.0.25.
+        # Replace only the packaged copy; keep the checked-in asset intact.
+        unity_usb = libdir / 'yarg/YARG_Data/Plugins/libusb-1.0.so'
+        if not unity_usb.is_file():
+            raise RuntimeError('Expected the actual player libusb plugin before ABI normalization.')
+        shutil.copy2(pathlib.Path(candidates[0]).resolve(), unity_usb)
+        interop_files = list(repo.glob('Library/PackageCache/com.thenathannator.hidrogen*/HIDrogen/Imports/libusb.cs'))
+        if len(interop_files) != 1:
+            raise RuntimeError('Cannot verify actual compiled HIDrogen libusb imports.')
+        native_usb = ctypes.CDLL(candidates[0])
+        required_imports = set()
+        for attributes, declaration in re.findall(r'\[DllImport\((.*?)\)\](.*?);', interop_files[0].read_text(), re.S):
+            match = re.search(r'EntryPoint\s*=\s*"(\w+)"', attributes)
+            if not match:
+                match = re.search(r'extern\s+(?:unsafe\s+)?\S+\s+(\w+)\s*\(', declaration)
+            if not match:
+                raise RuntimeError('Cannot parse a HIDrogen libusb native import.')
+            required_imports.add(match.group(1))
+        if not required_imports:
+            raise RuntimeError('No actual HIDrogen libusb imports were checked.')
+        for symbol in sorted(required_imports):
+            getattr(native_usb, symbol)  # Resolve every used entry point, not just the SONAME.
+        print('Verified HIDrogen libusb entry points:', len(required_imports), flush=True)
 
 
 for tool in ['ffmpeg', 'ffprobe']:
@@ -186,7 +213,8 @@ if [ "${1:-}" = "--yarg-package-check" ]; then
     test -f "$APPDIR/usr/lib/yarg/YARG_Data/StreamingAssets/ChartPlugins/Autochart/worker.cjs"
     test -f "$APPDIR/usr/lib/libhidapi-hidraw.so.0"
     test -f "$APPDIR/usr/lib/libvlc.so.5"
-    python3 -c 'import ctypes; ctypes.CDLL("libhidapi-hidraw.so.0"); ctypes.CDLL("libvlc.so.5")'
+    test -f "$APPDIR/usr/lib/libusb-1.0.so.0"
+    python3 -c 'import ctypes; ctypes.CDLL("libhidapi-hidraw.so.0"); ctypes.CDLL("libvlc.so.5"); usb = ctypes.CDLL("libusb-1.0.so.0"); usb.libusb_init; usb.libusb_set_log_cb'
     node --version
     ffmpeg -version
     ffprobe -version
