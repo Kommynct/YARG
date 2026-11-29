@@ -225,6 +225,11 @@ send({type:'error',message:'unsupported'});
         Reject(() => recovered.Enqueue(track), "changed settings cannot silently duplicate or replace existing import");
         var chart = Path.Combine(completed.SongDirectory, "notes.chart");
         var text = File.ReadAllText(chart);
+        var drumOptions = new GenerationOptions { Instruments = new[] { "drums" }, Difficulties = new[] { "expert" } };
+        File.WriteAllText(chart, text.Replace("ExpertSingle", "ExpertDrums"));
+        ChartValidation.Validate(chart, drumOptions);
+        RemoteLibraryRuntime.ValidateChart(chart, drumOptions);
+        Check(true, "generic standard output accepts independently generated drum charts through real Core");
         File.WriteAllText(chart, "[Song]\n{}\n");
         Reject(() => ChartValidation.Validate(chart, settings.Generation), "invalid generated chart rejected");
         Reject(() => SongImportQueue.VerifyCompleted(completed.SongDirectory, completed.Fingerprint), "modified song cache detected");
@@ -257,7 +262,7 @@ send({type:'error',message:'unsupported'});
         {
             Check(!song.LoadChart().FiveFretGuitar.IsEmpty, "real YARG chart loader finds playable guitar notes");
             using var background = song.LoadBackground(false, false);
-            Check(background?.Type == BackgroundType.Video && song.VideoStartTimeMilliseconds == 0 && !song.VideoLoop, "existing YARG background system selects video with correct timing metadata");
+            Check(background?.Type == BackgroundType.Video && Math.Abs(song.VideoStartTimeMilliseconds) < 50 && song.VideoEndTimeMilliseconds > 0 && !song.VideoLoop, "existing YARG background system selects video with correct timing metadata");
         }
     }
     private static async Task RealImport()

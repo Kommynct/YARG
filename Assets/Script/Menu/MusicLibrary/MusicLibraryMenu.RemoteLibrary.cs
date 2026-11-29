@@ -189,7 +189,23 @@ namespace YARG.Menu.MusicLibrary
                     settings.Generation.Difficulties = values.ToArray(); _remote.Save(); RemoteChanged();
                 }));
             }
-            foreach (var plugin in _remote.Plugins.Discover(message => _remoteMessage = message))
+            var discovered = _remote.Plugins.Discover(message => _remoteMessage = message);
+            var activeModel = discovered.FirstOrDefault(p => p.Id == settings.Generation.PluginId)?.Models.FirstOrDefault(m => m.Id == settings.Generation.ModelId);
+            if (activeModel != null)
+            {
+                foreach (var instrument in activeModel.Instruments)
+                {
+                    var selectedInstrument = instrument;
+                    list.Add(new RemoteLibraryViewType("instrument:" + instrument, instrument + ": " + settings.Generation.Instruments.Contains(instrument), "Select to toggle generated instrument", () =>
+                    {
+                        var values = settings.Generation.Instruments.ToList();
+                        if (values.Contains(selectedInstrument)) { if (values.Count > 1) values.Remove(selectedInstrument); }
+                        else values.Add(selectedInstrument);
+                        settings.Generation.Instruments = values.ToArray(); _remote.Save(); RemoteChanged();
+                    }));
+                }
+            }
+            foreach (var plugin in discovered)
             {
                 var captured = plugin;
                 list.Add(new RemoteLibraryViewType("plugin:" + plugin.Id, plugin.Id + " " + plugin.Version,
@@ -206,7 +222,13 @@ namespace YARG.Menu.MusicLibrary
                     list.Add(new RemoteLibraryViewType("model:" + model.Id, model.Label + " " + model.Revision +
                         (settings.Generation.ModelId == model.Id && settings.Generation.PluginId == plugin.Id ? " · selected" : ""),
                         string.Join(", ", model.Instruments) + " · " + model.Requirements, () =>
-                        { settings.Generation.PluginId = captured.Id; settings.Generation.ModelId = selected.Id; _remote.Save(); RemoteChanged(); }));
+                        {
+                            settings.Generation.PluginId = captured.Id; settings.Generation.ModelId = selected.Id;
+                            settings.Generation.Instruments = selected.Instruments.Take(1).ToArray();
+                            settings.Generation.Difficulties = settings.Generation.Difficulties.Intersect(selected.Difficulties).ToArray();
+                            if (settings.Generation.Difficulties.Length == 0) settings.Generation.Difficulties = selected.Difficulties.Take(1).ToArray();
+                            _remote.Save(); RemoteChanged();
+                        }));
                     list.Add(new RemoteLibraryViewType("install:" + model.Id, "Install / verify / update " + model.Label,
                         "Select to accept and comply with " + model.License + " · weights download separately", () => PluginOperation(captured, "installModel", selected).Forget()));
                 }

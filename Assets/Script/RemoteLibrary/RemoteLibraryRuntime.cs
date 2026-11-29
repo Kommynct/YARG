@@ -70,6 +70,16 @@ namespace YARG.RemoteLibrary
             var chart = SongChart.FromFile(ParseSettings.Default_Chart, path);
             foreach (var name in options.Instruments)
             {
+                if (name == "drums")
+                {
+                    foreach (var difficulty in options.Difficulties)
+                    {
+                        var level = (Difficulty)Enum.Parse(typeof(Difficulty), difficulty, true);
+                        if (!chart.FourLaneDrums.HasDifficulty(level) || chart.FourLaneDrums.GetDifficulty(level).IsEmpty)
+                            throw new InvalidDataException("YARG could not load generated drums " + difficulty + " notes.");
+                    }
+                    continue;
+                }
                 var instrument = name switch
                 {
                     "five-fret-guitar" => Instrument.FiveFretGuitar,
