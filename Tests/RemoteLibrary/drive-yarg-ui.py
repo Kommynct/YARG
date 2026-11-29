@@ -27,6 +27,9 @@ for action in actions:
     elif operation == 'type':
         if not isinstance(value, str) or len(value) > 300 or any(ord(c) < 32 for c in value):
             raise SystemExit('Expected short plain search/profile text.')
+    elif operation == 'wait_import':
+        if type(value) is not int or not 30 <= value <= 3600:
+            raise SystemExit('Import wait must be 30–3600 seconds.')
     elif operation == 'wait':
         if type(value) is not int or not 0 <= value <= 30:
             raise SystemExit('UI waits must be 0–30 seconds.')
@@ -41,6 +44,49 @@ windows = subprocess.check_output(['xdotool', 'search', '--onlyvisible', '--name
 window = windows[-1]
 subprocess.run(['xdotool', 'windowfocus', '--sync', window], check=True)
 trace = pathlib.Path('launch-evidence/actions.jsonl')
+
+def wait_for_native_import(timeout):
+    profile = pathlib.Path(os.environ['YARG_CI_PROFILE_ROOT'])
+    expected = os.environ.get('YARG_CI_VIDEO_ID', '')
+    if not expected:
+        raise RuntimeError('Explicit video identity is required for import verification.')
+    deadline = time.monotonic() + timeout
+    creation_deadline = time.monotonic() + 30
+    last_stage = None
+    while time.monotonic() < deadline:
+        os.kill(int(os.environ['YARG_CI_PLAYER_PID']), 0)
+        jobs = []
+        for path in (profile / 'RemoteSongs/Jobs').glob('*.json'):
+            try:
+                job = json.loads(path.read_text())
+            except (OSError, json.JSONDecodeError):
+                continue
+            if job.get('Track', {}).get('VideoId') != expected:
+                raise RuntimeError('The native menu queued a different source video.')
+            jobs.append(job)
+        if jobs:
+            if len(jobs) != 1:
+                raise RuntimeError('Expected one deduplicated native import job.')
+            job = jobs[0]
+            stage = job.get('Stage')
+            if stage != last_stage:
+                with trace.open('a') as stream:
+                    stream.write(json.dumps({'nativeImportStage': stage, 'videoId': expected}) + '\n')
+                print('Actual native import stage:', stage, flush=True)
+                last_stage = stage
+            # These are actual ImportStage values declared by SongImportQueue.
+            if stage in (7, 'Completed'):
+                pathlib.Path('launch-evidence/native-import-result.json').write_text(json.dumps({
+                    'videoId': expected, 'stage': 'Completed', 'options': job.get('Options'),
+                    'modelRevision': job.get('ModelRevision'), 'files': job.get('Files')}, indent=2) + '\n')
+                return
+            if stage in (8, 9, 10, 'Failed', 'Cancelled', 'Interrupted'):
+                raise RuntimeError('Actual native import failed: ' + str(job.get('Error')))
+        elif time.monotonic() >= creation_deadline:
+            raise RuntimeError('The native UI did not enqueue the selected video.')
+        time.sleep(2)
+    raise RuntimeError('Native import did not complete within the test limit.')
+
 for index, action in enumerate(actions, 1):
     operation, value = next(iter(action.items()))
     if operation == 'click':
@@ -48,6 +94,8 @@ for index, action in enumerate(actions, 1):
         subprocess.run(['xdotool', 'click', '1'], check=True)
     elif operation == 'key':
         subprocess.run(['xdotool', 'key', '--clearmodifiers', value], check=True)
+    elif operation == 'wait_import':
+        wait_for_native_import(value)
     elif operation == 'type':
         subprocess.run(['xdotool', 'type', '--clearmodifiers', '--delay', '20', '--', value], check=True)
     else:

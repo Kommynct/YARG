@@ -2,6 +2,15 @@
 # This runs the real game in an isolated CI display; it is a startup check,
 # not proof of gameplay, controller hardware support or A/V synchronization.
 set -euo pipefail
+if [[ "${GITHUB_ACTIONS:-}" != true ]]; then
+    echo 'Run this audio/display test only in GitHub Actions.' >&2
+    exit 1
+fi
+observation_seconds="${YARG_CI_LAUNCH_SECONDS:-90}"
+if [[ ! "$observation_seconds" =~ ^[0-9]+$ ]] || (( observation_seconds < 90 || observation_seconds > 3600 )); then
+    echo 'Observation time must be 90–3600 seconds.' >&2
+    exit 1
+fi
 artifact_dir=$(realpath "${1:?Expected artifact directory}")
 mapfile -t images < <(find "$artifact_dir" -maxdepth 1 -type f -name '*.AppImage')
 if [[ ${#images[@]} != 1 ]]; then
@@ -10,7 +19,14 @@ if [[ ${#images[@]} != 1 ]]; then
 fi
 mkdir -p launch-evidence
 log_file="$PWD/launch-evidence/Player.log"
-export DISPLAY=:99 LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=llvmpipe
+export YARG_CI_PROFILE_ROOT="$PWD/work/ci-player-profile"
+mkdir -p "$YARG_CI_PROFILE_ROOT"
+if [[ "${YARG_CI_PREPARE_CHARTING:-false}" == true ]]; then
+    mkdir -p work/ci-appimage-unpacked
+    (cd work/ci-appimage-unpacked && env -u APPIMAGE_EXTRACT_AND_RUN "${images[0]}" --appimage-extract > /dev/null)
+    python3 Tests/RemoteLibrary/prepare-ui-import.py "$PWD/work/ci-appimage-unpacked/squashfs-root" "$YARG_CI_PROFILE_ROOT"
+fi
+export DISPLAY=:99 LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=llvmpipe LP_NUM_THREADS=2
 export APPIMAGE_EXTRACT_AND_RUN=1
 Xvfb "$DISPLAY" -screen 0 1280x720x24 -nolisten tcp -ac > launch-evidence/Xvfb.log 2>&1 &
 display_pid=$!
@@ -33,9 +49,10 @@ for attempt in {1..30}; do
 done
 chmod +x "${images[0]}"
 "${images[0]}" -force-glcore -screen-fullscreen 0 -screen-width 1280 -screen-height 720 \
-    -logFile "$log_file" > launch-evidence/launcher.log 2>&1 &
+    -persistent-data-path "$YARG_CI_PROFILE_ROOT" -logFile "$log_file" > launch-evidence/launcher.log 2>&1 &
 player_pid=$!
-for attempt in {1..90}; do
+export YARG_CI_PLAYER_PID="$player_pid"
+for (( attempt=1; attempt<=observation_seconds; attempt++ )); do
     if ! kill -0 "$player_pid" 2>/dev/null; then
         echo 'The player exited before the launch check completed.' >&2
         exit 1

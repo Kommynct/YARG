@@ -14,6 +14,21 @@ on:
         required: false
         default: '[]'
         type: string
+      prepare_charting:
+        description: Install real Fretformer runtime/models for this noncommercial CI test
+        required: false
+        default: false
+        type: boolean
+      authorized_video:
+        description: Exact authorized video ID (required when preparing charting)
+        required: false
+        default: ''
+        type: string
+      duration_seconds:
+        description: Minimum player observation time (90 to 3600 seconds)
+        required: false
+        default: '90'
+        type: string
 permissions:
   contents: read
   actions: read
@@ -23,7 +38,7 @@ jobs:
     # Launch only an explicitly selected, successful binary build.
     if: github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-22.04
-    timeout-minutes: 15
+    timeout-minutes: 70
     steps:
       - uses: actions/checkout@v4
         with:
@@ -47,6 +62,9 @@ jobs:
       - name: Launch the AppImage under software OpenGL and capture evidence
         env:
           YARG_UI_ACTIONS: ${{ inputs.navigation }}
+          YARG_CI_PREPARE_CHARTING: ${{ inputs.prepare_charting }}
+          YARG_CI_VIDEO_ID: ${{ inputs.authorized_video }}
+          YARG_CI_LAUNCH_SECONDS: ${{ inputs.duration_seconds }}
         run: bash Tests/RemoteLibrary/launch-appimage.sh downloaded
       - name: Upload launch log and virtual-display screenshot
         if: always()
