@@ -18,8 +18,15 @@ player_pid=''
 cleanup() {
     if [[ -n "$player_pid" ]]; then kill "$player_pid" 2>/dev/null || true; fi
     kill "$display_pid" 2>/dev/null || true
+    pulseaudio --kill 2>/dev/null || true
 }
 trap cleanup EXIT
+# Give the real native audio backend a PulseAudio device in this CI session.
+# No physical hardware or microphone is captured by this virtual sink.
+pulseaudio --start --exit-idle-time=-1 --log-target="file:$PWD/launch-evidence/PulseAudio.log"
+pactl load-module module-null-sink sink_name=yarg_ci rate=48000 channels=2 > launch-evidence/audio-module.txt
+pactl set-default-sink yarg_ci
+pactl info > launch-evidence/audio-server.txt
 for attempt in {1..30}; do
     if xdpyinfo -display "$DISPLAY" >/dev/null 2>&1; then break; fi
     sleep 1
