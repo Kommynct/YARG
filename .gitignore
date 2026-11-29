@@ -161,3 +161,8 @@ __pycache__/
 /Assets/StreamingAssets/ChartPlugins/*/runtime/
 
 !/Tests/RemoteLibrary/Compatibility.csproj
+
+# GitHub AppImage packaging scratch and artifacts
+/appimage-staging/
+/dist/
+/scripts/AppImage/__pycache__/

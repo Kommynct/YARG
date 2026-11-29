@@ -1,0 +1,227 @@
+#!/usr/bin/env python3
+"""Package an actual Unity Linux player; execute only on a disposable Ubuntu CI runner."""
+import argparse
+import hashlib
+import json
+import os
+import pathlib
+import re
+import shutil
+import subprocess
+import tarfile
+import urllib.request
+
+
+def run(*args, cwd=None, capture=False, env=None):
+    return subprocess.run(args, cwd=cwd, check=True, text=True,
+                          stdout=subprocess.PIPE if capture else None, env=env).stdout
+
+
+def sha256(path):
+    digest = hashlib.sha256()
+    with open(path, 'rb') as source:
+        for chunk in iter(lambda: source.read(1024 * 1024), b''):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def download(entry, destination):
+    urllib.request.urlretrieve(entry['url'], destination)
+    if sha256(destination) != entry['sha256']:
+        raise RuntimeError('Download checksum mismatch: ' + destination.name)
+    return destination
+
+
+def is_elf(path):
+    try:
+        with open(path, 'rb') as stream:
+            header = stream.read(20)
+        return header[:4] == b'\x7fELF' and header[4:6] == b'\x02\x01' and header[18:20] == b'\x3e\x00'
+    except (OSError, IndexError):
+        return False
+
+
+parser = argparse.ArgumentParser(description=__doc__)
+parser.add_argument('--player', required=True, type=pathlib.Path)
+parser.add_argument('--output', required=True, type=pathlib.Path)
+args = parser.parse_args()
+repo = pathlib.Path(__file__).resolve().parents[2]
+player = args.player.resolve()
+output = args.output.resolve()
+executable = next((name for name in ['YARG', 'YARG.x86_64'] if is_elf(player / name)), None)
+if executable is None or not is_elf(player / 'UnityPlayer.so') or not (player / 'YARG_Data').is_dir():
+    raise SystemExit('No real YARG Unity Linux player was built; refusing to create an AppImage.')
+if not (player / 'YARG_Data/StreamingAssets/ChartPlugins/Autochart/worker.cjs').is_file():
+    raise SystemExit('Built player is missing the native chart plugin assets.')
+if output.exists() and any(output.iterdir()):
+    raise SystemExit('Output directory must be empty to avoid mixing artifacts.')
+output.mkdir(parents=True, exist_ok=True)
+staging = output.parent / 'appimage-staging'
+if staging.exists():
+    raise SystemExit('Remove the previous CI staging directory before packaging.')
+staging.mkdir()
+appdir = staging / 'YARG.AppDir'
+libdir = appdir / 'usr/lib'
+bindir = appdir / 'usr/bin'
+notices = appdir / 'usr/share/doc/yarg'
+for directory in [libdir, bindir, notices]:
+    directory.mkdir(parents=True, exist_ok=True)
+shutil.copytree(player, libdir / 'yarg', symlinks=True)
+if executable != 'YARG':
+    (libdir / 'yarg' / executable).rename(libdir / 'yarg/YARG')
+shutil.copy2(repo / 'LICENSE', notices / 'YARG-LICENSE')
+shutil.copytree(repo / 'Documentation/RemoteLibrary', notices / 'remote-library')
+shutil.copy2(repo / 'Assets/Art/UI/Icon_Stable.png', appdir / 'yarg.png')
+(appdir / 'yarg.desktop').write_text('[Desktop Entry]\nType=Application\nName=YARG Remote Library (Test)\nExec=YARG\nIcon=yarg\nCategories=Game;\nTerminal=false\n')
+run('desktop-file-validate', str(appdir / 'yarg.desktop'))
+lock = json.loads((repo / 'scripts/AppImage/tools.lock.json').read_text())
+node_archive = download(lock['node'], staging / 'node.tar.xz')
+node_root = libdir / 'node'
+node_root.mkdir()
+run('tar', '-xJf', str(node_archive), '--strip-components=1', '-C', str(node_root))
+for name in ['node', 'npm', 'npx']:
+    (bindir / name).symlink_to('../lib/node/bin/' + name)
+shutil.copy2(node_root / 'LICENSE', notices / 'Node-LICENSE')
+download(lock['yt-dlp'], bindir / 'yt-dlp').chmod(0o755)
+# The pinned zipapp includes Python code, not a second game or music-player UI.
+# Python 3 and git remain explicit host prerequisites for downloading/runtime installation.
+yt_version = lock['yt-dlp']['version']
+for name in ['LICENSE', 'THIRD_PARTY_LICENSES.txt']:
+    urllib.request.urlretrieve('https://raw.githubusercontent.com/yt-dlp/yt-dlp/' + yt_version + '/' + name,
+                               notices / ('yt-dlp-' + name))
+
+packages = set()
+visited = set()
+# Keep the host's loader, glibc and GPU driver stack. In particular, bundling an
+# older libstdc++ can break a newer Mesa/NVIDIA driver on the test machine.
+excluded = re.compile(r'^(ld-linux|lib(c|m|dl|pthread|rt|resolv|util|nss_[^.]+)\.so|libstdc\+\+|libgcc_s|libGL|libEGL|libGLES|libvulkan|libdrm|libgbm)')
+
+
+def record_package(path):
+    candidates = [str(path)]
+    if str(path).startswith('/usr/lib/'):
+        candidates.append(str(path)[4:])
+    for candidate in candidates:
+        result = subprocess.run(['dpkg-query', '-S', candidate], text=True, capture_output=True)
+        if result.returncode == 0:
+            for line in result.stdout.splitlines():
+                if ': /' in line:
+                    packages.add(line.split(': /', 1)[0])
+            return
+    raise RuntimeError('Cannot identify the distro source package for bundled file: ' + str(path))
+
+
+def bundle(path):
+    path = pathlib.Path(path)
+    destination = libdir / path.name
+    if destination.exists():
+        if sha256(destination) != sha256(path):
+            raise RuntimeError('Conflicting dependency: ' + path.name)
+    else:
+        shutil.copy2(path.resolve(), destination)
+        record_package(path.resolve())
+    dependencies(path)
+
+
+def dependencies(path):
+    canonical = pathlib.Path(path).resolve()
+    if canonical in visited or not is_elf(canonical):
+        return
+    visited.add(canonical)
+    result = subprocess.run(['ldd', str(canonical)], capture_output=True, text=True)
+    text = result.stdout + result.stderr
+    if 'not found' in text:
+        raise RuntimeError('Unresolved native dependency for ' + str(path) + ':\n' + text)
+    for line in text.splitlines():
+        match = re.search(r'=>\s+(/\S+)\s+\(', line)
+        if not match:
+            continue
+        dependency = pathlib.Path(match.group(1))
+        if not excluded.match(dependency.name) and not dependency.resolve().is_relative_to(libdir / 'yarg') and not dependency.is_relative_to(player):
+            bundle(dependency)
+
+
+for tool in ['ffmpeg', 'ffprobe']:
+    location = shutil.which(tool)
+    if not location:
+        raise RuntimeError('Missing packaging dependency: ' + tool)
+    shutil.copy2(location, bindir / tool)
+    record_package(pathlib.Path(location).resolve())
+    dependencies(location)
+vlc_files = run('dpkg-query', '-L', 'vlc-plugin-base', capture=True).splitlines()
+for filename in vlc_files:
+    path = pathlib.Path(filename)
+    marker = '/vlc/plugins/'
+    if marker not in filename or not path.is_file():
+        continue
+    target = libdir / 'vlc/plugins' / filename.split(marker, 1)[1]
+    target.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(path, target)
+    record_package(path.resolve())
+    dependencies(path)
+for binary in (libdir / 'yarg').rglob('*'):
+    if binary.is_file() and is_elf(binary):
+        dependencies(binary)
+
+launcher = '''#!/bin/sh
+set -eu
+APPDIR="${APPDIR:-$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)}"
+export PATH="$APPDIR/usr/bin:$PATH"
+export LD_LIBRARY_PATH="$APPDIR/usr/lib:$APPDIR/usr/lib/yarg${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+export VLC_PLUGIN_PATH="$APPDIR/usr/lib/vlc/plugins"
+if [ "${1:-}" = "--yarg-package-check" ]; then
+    test -x "$APPDIR/usr/lib/yarg/YARG"
+    test -f "$APPDIR/usr/lib/yarg/UnityPlayer.so"
+    test -f "$APPDIR/usr/lib/yarg/YARG_Data/StreamingAssets/ChartPlugins/Autochart/worker.cjs"
+    node --version
+    ffmpeg -version
+    ffprobe -version
+    python3 --version
+    yt-dlp --version
+    printf '%s\\n' 'Package files and helper executables verified; gameplay has not been tested by this check.'
+    exit 0
+fi
+cd "$APPDIR/usr/lib/yarg"
+exec ./YARG "$@"
+'''
+(appdir / 'AppRun').write_text(launcher)
+(appdir / 'AppRun').chmod(0o755)
+(bindir / 'YARG').symlink_to('../../AppRun')
+
+# Ship preferred source alongside the binary artifact for redistributed distro
+# libraries/tools. Never replace a required source archive with a URL-only offer.
+source_root = staging / 'corresponding-source'
+source_root.mkdir()
+source_packages = set()
+for package in sorted(packages):
+    result = run('dpkg-query', '-W', '-f=${source:Package}\t${source:Version}', package, capture=True).strip().split('\t')
+    if len(result) != 2:
+        raise RuntimeError('Could not determine exact source version for ' + package)
+    source_packages.add(tuple(result))
+    copyright_file = pathlib.Path('/usr/share/doc') / package.split(':', 1)[0] / 'copyright'
+    if copyright_file.is_file():
+        shutil.copy2(copyright_file, notices / (package.replace(':', '_') + '-copyright'))
+for package, version in sorted(source_packages):
+    run('apt-get', 'source', '--download-only', package + '=' + version, cwd=source_root)
+run('git', 'archive', '--format=tar.gz', '--output=' + str(source_root / 'YARG-source.tar.gz'), 'HEAD', cwd=repo)
+run('git', 'archive', '--format=tar.gz', '--output=' + str(source_root / 'YARG.Core-source.tar.gz'), 'HEAD', cwd=repo / 'YARG.Core')
+source_manifest = {'binaryPackages': sorted(packages), 'sourcePackages': sorted(source_packages), 'tools': lock}
+(source_root / 'manifest.json').write_text(json.dumps(source_manifest, indent=2) + '\n')
+(notices / 'SOURCE-ACCESS.txt').write_text('Matching distro-library and YARG/Core source archives accompany this AppImage in the same Actions artifact.\nNode source is available at https://nodejs.org/dist/v' + lock['node']['version'] + '/node-v' + lock['node']['version'] + '.tar.xz\nyt-dlp source: https://github.com/yt-dlp/yt-dlp/tree/' + yt_version + '\nNo chart-model weights or Autochart runtime binaries are bundled.\n')
+commit = run('git', 'rev-parse', 'HEAD', cwd=repo, capture=True).strip()
+(output / 'BUILD-INFO.json').write_text(json.dumps({'commit': commit, 'unityVersion': '6000.3.5f2', 'target': 'StandaloneLinux64', 'tools': lock, 'hostPrerequisites': ['Python 3', 'git', 'modern x86_64 Linux graphics/audio drivers'], 'verification': 'Packaging check only; interactive gameplay requires a separate test.'}, indent=2) + '\n')
+appimage = output / ('YARG-RemoteLibrary-' + commit[:8] + '-x86_64.AppImage')
+tool = download(lock['appimagetool'], staging / 'appimagetool.AppImage')
+tool.chmod(0o755)
+runtime = download(lock['runtime'], staging / 'runtime-x86_64')
+# The embedded type-2 runtime is MIT; preserve its license with the artifact.
+urllib.request.urlretrieve('https://raw.githubusercontent.com/AppImage/type2-runtime/main/LICENSE', notices / 'AppImage-runtime-LICENSE')
+environment = dict(os.environ, ARCH='x86_64', APPIMAGE_EXTRACT_AND_RUN='1')
+run(str(tool), '--runtime-file', str(runtime), str(appdir), str(appimage), env=environment)
+source_archive = output / ('YARG-RemoteLibrary-' + commit[:8] + '-Corresponding-Source.tar.gz')
+with tarfile.open(source_archive, 'w:gz') as archive:
+    archive.add(source_root, arcname='corresponding-source')
+# Basenames allow verification after extracting the downloaded artifact.
+(output / 'SHA256SUMS').write_text('\n'.join(sha256(path) + '  ' + path.name
+    for path in sorted(output.iterdir()) if path.is_file() and path.name != 'SHA256SUMS') + '\n')
+print('Built test AppImage:', appimage)
