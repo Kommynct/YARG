@@ -133,6 +133,7 @@ namespace YARG.Menu.MusicLibrary
 
         private void UpdateSearch(bool force)
         {
+            if (UpdateRemoteSearch(force)) return;
             if (!force && _searchField.IsCurrentSearchInField)
             {
                 return;

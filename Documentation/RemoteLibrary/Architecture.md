@@ -1,0 +1,45 @@
+# Native remote library: source audit and implementation plan
+
+Audit performed before architectural changes, 2026-11-29. This is a development fork, not a verified game release.
+
+## Audited revisions and concrete integration points
+
+- YARG dev `d2becffd4e35af1966cb1e683089ac278efb0503`, YARG.Core `1541466f90514492fbb423904298b8072c8556b5`.
+  `Assets/Script/Menu/MusicLibrary/SongSearchingField.cs` owns the existing TMP search and dispatches `OnSearchQueryUpdated`; `MusicLibraryMenu.SortFilter.cs:UpdateSearch` filters local `SongCategory` entries. `MusicLibraryMenu.cs:CreateViewList/CreateNormalViewList` builds the existing virtual list, with selectable `ViewType` rows. Remote rows can use this same list and navigation without constructing fake SongEntry objects.
+  `Assets/Script/Song/SongContainer.cs:RunRefresh` calls `CacheHandler.RunScan` on a thread pool over configured directories, then replaces the song cache and sorts it. Add only the managed completed-song root to this scan. Do not scan staging jobs or edit manually installed folders.
+  Core `Song/Entries/Ini/SongEntry.IniBase.cs` recognizes `notes.chart` and MIDI. `SongMetadata.cs` parses song.ini, millisecond `video_start_time`, `video_end_time`, and `video_loop`. `SongEntry.cs` resolves background video names. Output normal notes.chart + song.ini + song.ogg + video.webm + album.jpg.
+  Audio goes through the existing audio/preview managers and BASS. `Assets/Script/Gameplay/BackgroundManager.cs` loads song video, applies song speed and offset, handles preparation, seeking and pause. `YargVideoPlayer.cs` wraps VLC on supported platforms and Unity VideoPlayer fallback. Reuse these paths; mute video audio during preparation and derive song audio from the same timeline.
+  No chart-generation plugin framework was found in the game scripts. Existing Plugins directories contain compiled dependencies, not a public chart-generation extension protocol.
+- Autochart `9e919e149f23c3f2cb4d9353e366cc9448e4d1eb`, AGPL-3.0-or-later.
+  Actual entry point: `node engine/bin/autochart-engine.cjs generate --job <job.json>`. `engine/test/generate-onnx-smoke.cjs` demonstrates a headless job, NDJSON stage events, `result.json` and chart output. No Electron window is needed, but engine imports utility modules under electron/ (fileSafety, demucsWorkspace, ffmpegPath).
+  `engine/lib/onnx/pipeline.mjs`, demucsSeparate, beatDetect and transcribe implement Demucs -> Beat This -> Fretformer with onnxruntime-node. `engine/manifest.json` declares v1, v2, lite, and inpaint generators; only five-fret lead guitar and Easy/Medium/Hard/Expert are claimed. Inpaint requires an existing chart and is not advertised as audio generation by our adapter.
+  `engine/lib/onnx/modelsManifest.cjs` accepts job.engine.modelsFolder. `electron/assetInstaller.cjs:installAssets` checks catalog sizes/hashes and licenses, downloads separately into modelsFolder. Default source is a pinned Hugging Face revision. `engine/catalog.json` declares packs and components. CPU, CUDA and standalone-Node WebGPU are supported upstream; actual device availability must be tested, never assumed. Node 24+ is required by current CommonJS/ESM interop. Weights are CC-BY-NC-SA-4.0; Demucs and Beat This keep MIT notices. Do not bundle weights or copy AGPL engine code into LGPL game core. Ship an independently licensed worker adapter referencing a separately installed pinned source checkout.
+- ArchiveTune `210a0f430f50981cde5dda262804e7cb3a2939f1`, core `c331f66f3cfb7b1dfcf77599eb284a9a4974c55a`, morideobfuscator `6aa25ae22ed40db52fa235000db358fb85234d51`.
+  Core `innertube/YouTube.kt:search/searchContinuation` calls `InnerTube.kt:search`, POSTing WEB_REMIX query/filter or continuation. Initial tabbedSearchResultsRenderer/sectionListRenderer shelves differ from continuationContents/musicShelfContinuation. `pages/SearchPage.kt:toYTItem` maps title, artist browse endpoints, album, duration, thumbnail and watchEndpoint/playlistItemData.videoId. SearchFilter defines separate song/video/artist filters. Preserve videoId, never search again by title.
+  `InnerTube.kt` and `PlaybackAuthState.kt` hold visitor data, cookies, SAPISIDHASH, delegated session and per-video player/GVS tokens. App `auth/YouTubeLoginRepository.kt` manages login. `playback/stream/YoutubeiStreamRepository.kt` resolves streams through morideobfuscator `YoutubeiResolver`, with account checks, token probes and optional alternate stream identity. Do not port identity replacement or token workarounds.
+  Core is Kotlin/JVM 21, Ktor/OkHttp/serialization, Brotli, NewPipeExtractor and RE2J. morideobfuscator is Android minSdk26/compileSdk37, OkHttp and QuickJS; app uses Media3/ExoPlayer/download service. These are not Unity-compatible dependencies. Implement a small original C# metadata parser/provider based on observed wire shapes, without copying GPL implementation.
+
+## Decisions and boundaries
+
+1. Native C# services under Assets/Script/RemoteLibrary, independent of Unity where possible; one partial MusicLibraryMenu integration using existing search/list. Separate metadata provider, media acquisition, chart worker and durable importer.
+2. Chart-only protocol v1: one NDJSON request per isolated invocation, progress events followed by exactly one result/error. Manifest advertises protocol, entry point, instruments/difficulties/formats/models. Explicit local trust before execution, no downloaded manifest auto-execution, no shell, bounded messages and timeouts, cancellation kills process tree. Isolation limits crashes; an ordinary process is NOT an OS sandbox. An installed executable has user privileges, so trust is mandatory. Never give plugins authentication cookies.
+3. Models install independently of plugin installation. Install/update uses pinned upstream catalog/hash checks and separate model root. Record model revision and plugin version in import fingerprint.
+4. Metadata search is unauthenticated WEB_REMIX with video filter to preserve actual video selection. Expose HTTP/auth failures, no cookie scraping or login bypass. Private endpoint stability is a limitation; authenticated search is deferred pending a supported flow.
+5. Media source accepts exact video ID. User subsequently authorized yt-dlp: invoke exact watch URL with no-playlist, no DRM/access-control workarounds, a user download-permission setting, timeouts/cancellation, controlled output. Also support an explicitly mapped local original video. yt-dlp availability/auth failures remain explicit. Rights permission and service restrictions are not inferred from search results.
+6. Bounded queue, persisted state transitions: queued -> metadata -> acquisition -> preparation -> generation -> packaging -> registration -> completed; failed/cancelled are retryable. Stage on same filesystem, validate charts/media, atomic rename only on success. Key by provider+videoId; fingerprint includes generation settings/plugin/model revision. Interrupted work restarts safely; no claim of inference checkpoint resume. Existing completed version is preserved on failure; replacement is explicit.
+7. FFmpeg produces Ogg Vorbis and silent VP8 WebM from the same original video timeline, square pixels and even dimensions, preserving aspect ratio. No audio-only fallback. song.ini declares video, nonlooping playback and timing. Existing background player handles gameplay controls.
+8. All UI uses the existing library list: remote source rows, import queue, model/settings rows. Imported songs return to normal SongEntry/gameplay. No standalone application or alternate gameplay mode.
+
+## Incremental implementation and verification
+
+Phase 1: this audit/plan. Source checkout succeeded; Unity editor absent, SDK setup in progress.
+Phase 2: protocol/discovery/process client, validation and adversarial tests.
+Phase 3: Autochart adapter and separate installer, headless engine invocation; test protocol and real inference if runtime/weights available.
+Phase 4: search request/parser/continuation with fixture tests; live network check where reachable.
+Phase 5: yt-dlp/local media acquisition, FFmpeg preparation and durable bounded importer.
+Phase 6: identity/fingerprint/cache/recovery and managed-root registration through existing scanner.
+Phase 7: normal video packaging and runtime playback checks; Unity visual/audio sync must be explicitly reported as untested until run.
+Phase 8: native library list integration and queue/model controls.
+Phase 9: host-independent C# tests, Linux integration where possible, documentation and publication. Record phase outcomes honestly in Status.md.
+
+References: https://github.com/YARC-Official/YARG ; https://github.com/YARC-Official/YARG.Core ; https://github.com/dvar0/autochart ; https://github.com/rukamori/ArchiveTune ; https://github.com/rukamori/core ; https://github.com/rukamori/morideobfuscator . YouTube authorization restrictions: https://developers.google.com/youtube/terms/developer-policies (III.E downloading/storage and separation restrictions).

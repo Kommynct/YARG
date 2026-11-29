@@ -1,0 +1,287 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Net;
+using System.Net.Http;
+using System.Threading;
+using System.Threading.Tasks;
+using Newtonsoft.Json;
+using Newtonsoft.Json.Linq;
+using YARG.RemoteLibrary;
+using YARG.Core;
+using YARG.Core.Chart;
+using YARG.Core.Song.Cache;
+using YARG.Core.Venue;
+
+internal static class Program
+{
+    private static int _passed;
+    private static string Root, Node;
+    private static readonly CancellationToken Token = CancellationToken.None;
+    private static void Check(bool condition, string message)
+    { if (!condition) throw new Exception(message); Console.WriteLine("PASS " + message); _passed++; }
+    private static void Reject(Action action, string message)
+    { try { action(); } catch { Check(true, message); return; } throw new Exception("Did not reject: " + message); }
+    private static async Task RejectAsync(Func<Task> action, string message)
+    { try { await action(); } catch { Check(true, message); return; } throw new Exception("Did not reject: " + message); }
+    private static async Task Main(string[] args)
+    {
+        Root = Environment.GetEnvironmentVariable("YARG_TEST_ROOT") ?? Path.Combine(Path.GetTempPath(), "yarg-remote-tests-" + Guid.NewGuid().ToString("N"));
+        Node = Environment.GetEnvironmentVariable("YARG_NODE") ?? "node";
+        Directory.CreateDirectory(Root);
+        Console.WriteLine("Test artifacts: " + Root);
+        if (args.Contains("--real-only"))
+        {
+            await MakeVideo(Path.Combine(Root, "original.mkv"));
+            await RealImport();
+            Console.WriteLine("Real inference integration passed.");
+            return;
+        }
+        if (args.Contains("--live-only"))
+        {
+            using var liveHttp = new HttpClient { Timeout = TimeSpan.FromSeconds(40) };
+            var provider = new YouTubeMusicProvider(liveHttp);
+            var livePage = await provider.Search("Creative Commons music", null, Token);
+            Check(livePage.Tracks.Count > 0, "live YouTube Music video search and metadata parsing");
+            Check(livePage.Tracks.All(t => t.VideoId.Length == 11), "live results preserve video ids");
+            if (livePage.Continuation != null)
+                Check((await provider.Search("Creative Commons music", livePage.Continuation, Token)).Tracks.Count > 0, "live search pagination");
+            return;
+        }
+        await TestPathsAndProcesses();
+        TestSearch();
+        var settings = CreatePlugin();
+        await TestPlugins(settings);
+        await MakeVideo(Path.Combine(Root, "original.mkv"));
+        await TestImports(settings);
+        await TestOffsetPreparation(settings);
+        if (args.Contains("--real-import")) await RealImport();
+        if (args.Contains("--live-search"))
+        {
+            using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(40) };
+            var page = await new YouTubeMusicProvider(http).Search("Creative Commons music", null, Token);
+            Check(page.Tracks.Count > 0, "live YouTube Music video search");
+            if (page.Continuation != null) Check((await new YouTubeMusicProvider(http).Search("Creative Commons music", page.Continuation, Token)).Tracks.Count > 0, "live continuation");
+        }
+        Console.WriteLine("All " + _passed + " assertions passed.");
+    }
+    private static async Task TestPathsAndProcesses()
+    {
+        Reject(() => SafePath.Child(Root, "../escape"), "path traversal rejected");
+        Reject(() => SafePath.Child(Root, "/etc/passwd"), "absolute plugin paths rejected");
+        Reject(() => new RemoteTrack { VideoId = "../invalid", Title = "x" }.Validate(), "invalid video identity rejected");
+        var echo = Path.Combine(Root, "echo.cjs");
+        File.WriteAllText(echo, "console.log(JSON.stringify(process.argv.slice(2))); ");
+        var values = new[] { "spaces and 'quotes'", "double\"quote", "trailing\\", "$(touch nope)", "`noop`", "\\\"" };
+        var output = await WorkerProcess.Run(Node, new[] { echo }.Concat(values), Root, null, null, Token, 10);
+        Check(JArray.Parse(output).Select(t => (string)t).SequenceEqual(values), "process arguments remain literal, including shell syntax and quotes");
+        File.WriteAllText(echo, "process.stdout.write('x'.repeat(1024*1024+1)); setInterval(()=>{},1000);");
+        await RejectAsync(() => WorkerProcess.Run(Node, new[] { echo }, Root, null, null, Token, 10), "oversized worker output rejected promptly");
+        File.WriteAllText(echo, "console.log('ready'); setInterval(()=>{},1000);");
+        var ready = new TaskCompletionSource<bool>();
+        using (var streamingCancel = new CancellationTokenSource())
+        {
+            var streaming = WorkerProcess.Run(Node, new[] { echo }, Root, null, line => ready.TrySetResult(true), streamingCancel.Token);
+            Check(await Task.WhenAny(ready.Task, Task.Delay(2000)) == ready.Task && !streaming.IsCompleted, "progress delivered before worker exits");
+            streamingCancel.Cancel();
+            await RejectAsync(() => streaming, "streaming worker can be cancelled");
+        }
+        File.WriteAllText(echo, "setInterval(()=>{},1000);");
+        using var cancel = new CancellationTokenSource(150);
+        await RejectAsync(() => WorkerProcess.Run(Node, new[] { echo }, Root, null, null, cancel.Token), "worker cancellation terminates process");
+        await RejectAsync(() => WorkerProcess.Run(Node, new[] { echo }, Root, null, null, Token, 1), "worker timeout terminates process");
+    }
+    private static void TestSearch()
+    {
+        JObject Row(string id) => new JObject { ["musicResponsiveListItemRenderer"] = new JObject
+        {
+            ["playlistItemData"] = new JObject { ["videoId"] = id },
+            ["flexColumns"] = new JArray(
+                new JObject { ["musicResponsiveListItemFlexColumnRenderer"] = new JObject { ["text"] = new JObject { ["runs"] = new JArray(new JObject { ["text"] = "Original video" }) } } },
+                new JObject { ["musicResponsiveListItemFlexColumnRenderer"] = new JObject { ["text"] = new JObject { ["runs"] = new JArray(
+                    new JObject { ["text"] = "Artist", ["navigationEndpoint"] = new JObject { ["browseEndpoint"] = new JObject { ["browseId"] = "UCartist" } } },
+                    new JObject { ["text"] = "Album", ["navigationEndpoint"] = new JObject { ["browseEndpoint"] = new JObject { ["browseId"] = "MPREalbum" } } },
+                    new JObject { ["text"] = "3:12" }) } } }),
+            ["thumbnail"] = new JObject { ["thumbnails"] = new JArray(new JObject { ["url"] = "https://i.ytimg.com/art.jpg", ["width"] = 320 }) }
+        }};
+        var shelf = new JObject { ["contents"] = new JArray(Row("abcdefghijk"), Row("abcdefghijk"), Row("bad")),
+            ["continuations"] = new JArray(new JObject { ["nextContinuationData"] = new JObject { ["continuation"] = "next-page" } }) };
+        var first = YouTubeMusicProvider.Parse(new JObject { ["contents"] = new JObject { ["musicShelfRenderer"] = shelf } });
+        Check(first.Tracks.Count == 1 && first.Continuation == "next-page", "search deduplication, invalid ids and continuation parsed");
+        var track = first.Tracks[0];
+        Check(track.VideoId == "abcdefghijk" && track.Artist == "Artist" && track.Album == "Album" && track.DurationSeconds == 192 && track.ArtworkUrl.EndsWith("art.jpg"), "search preserves selected identity and metadata");
+        var next = YouTubeMusicProvider.Parse(new JObject { ["continuationContents"] = new JObject { ["musicShelfContinuation"] = shelf } });
+        Check(next.Tracks.Count == 1, "continuation renderer parsed");
+        Check(YouTubeMusicProvider.Parse(new JObject()).Tracks.Count == 0, "empty response handled");
+    }
+    private static RemoteLibrarySettings CreatePlugin()
+    {
+        var settings = new RemoteLibrarySettings
+        { PluginRoot = Path.Combine(Root, "plugins"), ModelRoot = Path.Combine(Root, "models"), StorageRoot = Path.Combine(Root, "storage"), NodePath = Node };
+        var directory = Path.Combine(settings.PluginRoot, "test"); Directory.CreateDirectory(directory);
+        File.WriteAllText(Path.Combine(directory, "worker.cjs"), @"
+const fs=require('fs'),path=require('path');let s='';process.stdin.on('data',x=>s+=x);process.stdin.on('end',()=>{
+const r=JSON.parse(s),p=r.params,send=x=>console.log(JSON.stringify({protocolVersion:1,id:r.id,...x}));
+if(r.method==='installModel'||r.method==='updateModel'){fs.mkdirSync(p.modelRoot,{recursive:true});fs.writeFileSync(path.join(p.modelRoot,'revision'),p.revision);send({type:'result',result:{installed:true}});return;}
+if(r.method==='bad'){send({type:'result',id:'wrong',result:{}});return;}
+if(r.method==='hang'){setInterval(()=>{},1000);return;}
+if(r.method==='generate'){
+send({type:'progress',stage:'test-generation',fraction:0.5});
+fs.writeFileSync(path.join(p.outputDirectory,'notes.chart'),'[Song]\n{\n Resolution = 192\n MusicStream = '+String.fromCharCode(34)+'song.ogg'+String.fromCharCode(34)+'\n}\n[SyncTrack]\n{\n 0 = B 120000\n}\n[Events]\n{\n}\n[ExpertSingle]\n{\n 192 = N 0 0\n 384 = N 1 0\n 576 = N 2 0\n 768 = N 3 0\n 960 = N 4 0\n}\n');
+send({type:'result',result:{chartPath:'notes.chart'}});return;}
+send({type:'error',message:'unsupported'});
+});");
+        var manifest = new PluginManifest { ProtocolVersion = 1, Id = "org.yarg.test", Version = "1.0.0", EntryPoint = "worker.cjs",
+            Models = new[] { new ChartModel { Id = "test", Revision = "1", Label = "Protocol test fixture", Instruments = new[] { "five-fret-guitar" }, Difficulties = new[] { "expert" }, InputFormats = new[] { "audio/ogg" } } } };
+        File.WriteAllText(Path.Combine(directory, "plugin.json"), JsonConvert.SerializeObject(manifest));
+        settings.Generation.PluginId = manifest.Id; settings.Generation.ModelId = "test";
+        return settings;
+    }
+    private static async Task TestPlugins(RemoteLibrarySettings settings)
+    {
+        var plugins = new ChartPlugins(settings); var plugin = plugins.Discover().Single();
+        Check(plugin.Id == "org.yarg.test", "plugin discovered and registered");
+        await RejectAsync(() => plugins.Invoke(plugin, "installModel", new JObject(), null, Token), "untrusted executable never launched");
+        settings.TrustedPlugins[plugin.Id] = plugin.Digest;
+        var parameters = new JObject { ["modelRoot"] = settings.ModelRoot, ["revision"] = "1" };
+        await plugins.Invoke(plugin, "installModel", parameters, null, Token);
+        Check(File.ReadAllText(Path.Combine(settings.ModelRoot, "revision")) == "1", "model installation protocol");
+        parameters["revision"] = "2";
+        await plugins.Invoke(plugin, "updateModel", parameters, null, Token);
+        Check(File.ReadAllText(Path.Combine(settings.ModelRoot, "revision")) == "2", "model update protocol");
+        await RejectAsync(() => plugins.Invoke(plugin, "bad", new JObject(), null, Token), "worker response id mismatch rejected");
+        using var cancel = new CancellationTokenSource(150);
+        await RejectAsync(() => plugins.Invoke(plugin, "hang", new JObject(), null, cancel.Token), "plugin cancellation protocol");
+        var file = Path.Combine(plugin.Directory, "plugin.json"); var original = File.ReadAllText(file);
+        File.WriteAllText(file, original.Replace("\"ProtocolVersion\":1", "\"ProtocolVersion\":99"));
+        Check(plugins.Discover().Count == 0, "manifest protocol version validated");
+        File.WriteAllText(file, original.Replace("worker.cjs", "../worker.cjs"));
+        Check(plugins.Discover().Count == 0, "manifest entry traversal rejected");
+        File.WriteAllText(file, original);
+        File.AppendAllText(Path.Combine(plugin.Directory, "worker.cjs"), "\n//updated");
+        Check(!plugins.IsTrusted(plugins.Discover().Single()), "plugin updates invalidate execution trust");
+        plugin = plugins.Discover().Single(); settings.TrustedPlugins[plugin.Id] = plugin.Digest;
+        var track = new RemoteTrack { VideoId = "abcdefghijk", Title = "Test", Artist = "Test artist" };
+        var first = SongImportQueue.Fingerprint(track, settings.Generation, plugin, plugin.Models[0]);
+        settings.Generation.Seed++;
+        Check(first != SongImportQueue.Fingerprint(track, settings.Generation, plugin, plugin.Models[0]), "generation settings invalidate cache");
+        first = SongImportQueue.Fingerprint(track, settings.Generation, plugin, plugin.Models[0]); plugin.Models[0].Revision = "2";
+        Check(first != SongImportQueue.Fingerprint(track, settings.Generation, plugin, plugin.Models[0]), "model revision invalidates cache");
+    }
+    private static async Task MakeVideo(string file)
+    {
+        await WorkerProcess.Run("ffmpeg", new[] { "-nostdin", "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=size=320x180:rate=24", "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=44100", "-t", "8", "-c:v", "libvpx", "-b:v", "200k", "-c:a", "libvorbis", file }, Root, null, null, Token, 60);
+    }
+    private static async Task WaitFor(SongImportQueue queue, ImportStage stage)
+    {
+        for (int i = 0; i < 3600; i++)
+        {
+            var job = queue.Snapshot().Last();
+            if (job.Stage == stage) return;
+            if (job.Stage == ImportStage.Failed || job.Stage == ImportStage.Cancelled) throw new Exception("Import " + job.Stage + ": " + job.Error);
+            await Task.Delay(250);
+        }
+        throw new TimeoutException("Import did not reach " + stage);
+    }
+    private static async Task TestImports(RemoteLibrarySettings settings)
+    {
+        var track = new RemoteTrack { VideoId = "abcdefghijk", Title = "Synthetic original", Artist = "Test artist" };
+        var acquire = new AuthorizedVideoAcquisition(settings);
+        await RejectAsync(() => acquire.Acquire(track, Root, null, Token), "download permission required");
+        if (!OperatingSystem.IsWindows())
+        {
+            var downloader = Path.Combine(Root, "test-yt-dlp");
+            File.WriteAllText(downloader, "#!/usr/bin/env node\nconst fs=require('fs');const a=process.argv.slice(2);fs.writeFileSync(" + JsonConvert.SerializeObject(Path.Combine(Root, "download-args.json")) + ",JSON.stringify(a));fs.copyFileSync(" + JsonConvert.SerializeObject(Path.Combine(Root, "original.mkv")) + ",a[a.indexOf('--output')+1]);console.log('abcdefghijk');\n");
+            File.SetUnixFileMode(downloader, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+            settings.YtDlpPath = downloader; settings.DownloadPermissionConfirmed = true;
+            await acquire.Acquire(track, Root, null, Token);
+            var args = JArray.Parse(File.ReadAllText(Path.Combine(Root, "download-args.json"))).Select(t => (string)t).ToArray();
+            Check(args.Last() == "https://www.youtube.com/watch?v=abcdefghijk" && args.Contains("--no-playlist") && args.Contains("--ignore-config"), "yt-dlp acquisition uses exact selected video, no title re-search or ambient configuration");
+            settings.DownloadPermissionConfirmed = false;
+        }
+        settings.LocalVideos[track.Identity] = Path.Combine(Root, "original.mkv");
+        var queue = new SongImportQueue(settings, new ChartPlugins(settings), acquire, RemoteLibraryRuntime.ValidateChart);
+        var job = queue.Enqueue(track);
+        Check(queue.Enqueue(track).Id == job.Id, "duplicate active import deduplicated by video id");
+        await WaitFor(queue, ImportStage.Registration);
+        var completed = queue.Snapshot().Single();
+        SongImportQueue.VerifyCompleted(completed.SongDirectory, completed.Fingerprint);
+        Check(File.Exists(Path.Combine(completed.SongDirectory, "video.webm")), "atomic song package includes original video");
+        Check(File.Exists(Path.Combine(completed.SongDirectory, "song.ogg")), "song package includes prepared audio");
+        var probe = JObject.Parse(await WorkerProcess.Run("ffprobe", new[] { "-v", "error", "-show_streams", "-of", "json", Path.Combine(completed.SongDirectory, "video.webm") }, Root, null, null, Token, 30));
+        Check(probe["streams"].Count() == 1 && (string)probe["streams"][0]["codec_name"] == "vp8" && (int)probe["streams"][0]["width"] == 320 && (int)probe["streams"][0]["height"] == 180, "video is silent VP8 and preserves aspect ratio");
+        var videoTiming = JObject.Parse(await WorkerProcess.Run("ffprobe", new[] { "-v", "error", "-show_format", "-of", "json", Path.Combine(completed.SongDirectory, "video.webm") }, Root, null, null, Token, 30));
+        var audioTiming = JObject.Parse(await WorkerProcess.Run("ffprobe", new[] { "-v", "error", "-show_format", "-of", "json", Path.Combine(completed.SongDirectory, "song.ogg") }, Root, null, null, Token, 30));
+        Check(Math.Abs((double)videoTiming["format"]["duration"] - (double)audioTiming["format"]["duration"]) < 0.05 &&
+            Math.Abs((double)videoTiming["format"]["start_time"] - (double)audioTiming["format"]["start_time"]) < 0.05, "packaged audio/video timelines agree within 50 ms");
+        Scan(queue.SongsRoot, 1);
+        queue.MarkRegistered(job.Id);
+        Check(queue.Snapshot().Single().Stage == ImportStage.Completed, "library registration acknowledgement persisted");
+        var recovered = new SongImportQueue(settings, new ChartPlugins(settings), acquire);
+        await recovered.Recovery;
+        Check(recovered.Snapshot().Single().Stage == ImportStage.Registration, "completed import recovered for scanner registration after restart");
+        settings.Generation.Seed++;
+        Reject(() => recovered.Enqueue(track), "changed settings cannot silently duplicate or replace existing import");
+        var chart = Path.Combine(completed.SongDirectory, "notes.chart");
+        var text = File.ReadAllText(chart);
+        File.WriteAllText(chart, "[Song]\n{}\n");
+        Reject(() => ChartValidation.Validate(chart, settings.Generation), "invalid generated chart rejected");
+        Reject(() => SongImportQueue.VerifyCompleted(completed.SongDirectory, completed.Fingerprint), "modified song cache detected");
+        File.WriteAllText(chart, text);
+        var manual = Path.Combine(Root, "manually-installed"); Directory.CreateDirectory(manual); File.WriteAllText(Path.Combine(manual, "keep"), "untouched");
+        queue.Remove(job.Id);
+        Check(!Directory.Exists(completed.SongDirectory) && File.Exists(Path.Combine(manual, "keep")), "cleanup removes managed import and preserves manual songs");
+        var interrupted = new ImportJob { Track = new RemoteTrack { VideoId = "zyxwvutsrqp", Title = "Interrupted" }, Stage = ImportStage.Generation, Options = settings.Generation };
+        SafePath.AtomicJson(Path.Combine(settings.StorageRoot, "Jobs", interrupted.Id + ".json"), interrupted);
+        var crash = new SongImportQueue(settings, new ChartPlugins(settings), acquire);
+        await crash.Recovery;
+        Check(crash.Snapshot().Single().Stage == ImportStage.Interrupted, "crash journal transitions to retryable interrupted state");
+    }
+    private static async Task TestOffsetPreparation(RemoteLibrarySettings settings)
+    {
+        var original = Path.Combine(Root, "delayed-video.mkv");
+        await WorkerProcess.Run("ffmpeg", new[] { "-nostdin", "-v", "error", "-y", "-itsoffset", "0.5", "-f", "lavfi", "-i", "testsrc2=size=160x120:rate=20",
+            "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=44100", "-t", "3", "-c:v", "libvpx", "-c:a", "libvorbis", original }, Root, null, null, Token, 60);
+        var output = Path.Combine(Root, "delayed-package"); Directory.CreateDirectory(output);
+        var prepared = await new MediaPreparation(settings).Prepare(original, output, Token);
+        Check(Math.Abs(prepared.VideoStartMilliseconds + 500) <= 20, "source video delay preserved through native millisecond offset");
+        Check(prepared.VideoEndMilliseconds > 2000 && prepared.VideoEndMilliseconds <= 3000, "normalized video end time measures actual prepared video");
+    }
+    private static void Scan(string songsRoot, int expected)
+    {
+        var cache = CacheHandler.RunScan(false, Path.Combine(Root, "cache.bin"), Path.Combine(Root, "badsongs.txt"), false, new List<string> { songsRoot });
+        var songs = cache.Entries.Values.SelectMany(s => s).ToArray();
+        Check(songs.Length == expected, "real YARG.Core scanner registers packaged song (" + songs.Length + ")");
+        foreach (var song in songs)
+        {
+            Check(!song.LoadChart().FiveFretGuitar.IsEmpty, "real YARG chart loader finds playable guitar notes");
+            using var background = song.LoadBackground(false, false);
+            Check(background?.Type == BackgroundType.Video && song.VideoStartTimeMilliseconds == 0 && !song.VideoLoop, "existing YARG background system selects video with correct timing metadata");
+        }
+    }
+    private static async Task RealImport()
+    {
+        var pluginsRoot = Environment.GetEnvironmentVariable("YARG_REAL_PLUGIN_ROOT") ?? throw new Exception("Set YARG_REAL_PLUGIN_ROOT.");
+        var modelsRoot = Environment.GetEnvironmentVariable("YARG_REAL_MODEL_ROOT") ?? throw new Exception("Set YARG_REAL_MODEL_ROOT.");
+        // Use upstream's original procedural music fixture for difficulty-conditioned inference.
+        // A pure test tone can legitimately produce an empty easier difficulty and must be rejected.
+        var demo = Path.Combine(pluginsRoot, "Autochart", "runtime", "autochart", "fixtures", "demo", "autochart-demo-30s.wav");
+        if (!File.Exists(demo)) throw new FileNotFoundException("Install the pinned Autochart source including its procedural demo fixture.", demo);
+        await WorkerProcess.Run("ffmpeg", new[] { "-nostdin", "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=size=320x180:rate=24", "-i", demo,
+            "-shortest", "-c:v", "libvpx", "-b:v", "200k", "-c:a", "libvorbis", Path.Combine(Root, "original.mkv") }, Root, null, null, Token, 120);
+        var settings = new RemoteLibrarySettings { PluginRoot = pluginsRoot, ModelRoot = modelsRoot, StorageRoot = Path.Combine(Root, "real-import"), NodePath = Node };
+        settings.Generation.Device = "cpu";
+        settings.Generation.Difficulties = new[] { "hard", "expert" };
+        var plugins = new ChartPlugins(settings); var plugin = plugins.Discover().Single(p => p.Id == "org.yarg.autochart");
+        settings.TrustedPlugins[plugin.Id] = plugin.Digest;
+        var track = new RemoteTrack { VideoId = "RealTest001", Title = "Synthetic model test", Artist = "Procedural fixture" };
+        settings.LocalVideos[track.Identity] = Path.Combine(Root, "original.mkv");
+        var queue = new SongImportQueue(settings, plugins, new AuthorizedVideoAcquisition(settings), RemoteLibraryRuntime.ValidateChart);
+        queue.Changed += () => { var j = queue.Snapshot().LastOrDefault(); if (j != null) Console.WriteLine("REAL " + j.Stage + " " + j.Progress.ToString("F2")); };
+        queue.Enqueue(track);
+        await WaitFor(queue, ImportStage.Registration);
+        Scan(queue.SongsRoot, 1);
+        Check(true, "real Autochart CPU inference -> original video package -> YARG scanner/loader");
+    }
+}

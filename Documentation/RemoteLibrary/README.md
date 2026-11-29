@@ -1,0 +1,68 @@
+# Native remote music library (development)
+
+This branch extends YARG's existing Music Library list and search field. It is not a separate player, external gameplay mod, or new gameplay mode. Read [Status.md](Status.md) for verified behavior and remaining release blockers.
+
+1. Build YARG with the upstream-required Unity 6000.3.5f2, Blender, Git LFS assets, Core submodule and NuGet dependencies. The new host-only tests do not replace a Unity build.
+2. Install standalone Node 24+, npm, git, FFmpeg/FFprobe with Vorbis/VP8 encoders, and yt-dlp. Put executables on PATH or set their paths in `<YARG persistent data>/remote-library.json`. Node path is also supplied to yt-dlp for its supported JavaScript runtime.
+3. In the existing Music Library, choose **YouTube Music**, then **Chart plugins and import settings**. Review the Autochart plugin files, enable the plugin, install its runtime, select Fretformer 1 or 2 and install/verify its model. Model license terms apply independently of source-code licenses.
+4. Set download permission only for videos you are authorized to download. If authorized access needs authentication, explicitly choose your exported Netscape cookies file. YARG does not collect browser cookies automatically or pass cookies to chart workers. No DRM, region, login or download restriction bypass is configured.
+5. Return to results. Type a song or artist into the same search field. Select a video to queue its import. More results load when you navigate to the end. Artwork, title, uploader/artist metadata, available album and duration are shown. Video search often supplies an uploader and no album; YARG does not invent missing music metadata.
+6. Observe the import stage/progress in the same list. Select active jobs to cancel or failed/interrupted jobs to retry. Finished songs register through the normal scanner and appear in the local library for normal gameplay. Select the top source row to return to local songs.
+
+The optional `LocalVideos` setting maps `youtube-music:<exactVideoId>` to an authorized local original video. This is an alternate acquisition implementation and the deterministic Linux integration-test path, not a title search or video replacement. Both audio and video must be present. FFmpeg derives gameplay audio and silent video from that same source.
+
+## Storage and control
+
+Defaults below YARG's persistent data:
+
+```text
+remote-library.json
+ChartPlugins/Autochart/{plugin.json,worker.cjs,LICENSE,runtime/}
+ChartModels/{fretformer-v1/,fretformer-v2/,...}
+RemoteSongs/
+  Jobs/<jobId>.json
+  Jobs/<jobId>/...partial download and generation scratch...
+  Songs/<sha256(provider:videoId)>/
+    song.ini
+    song.ogg
+    video.webm
+    album.jpg
+    notes.chart
+    metadata.json
+```
+
+Completed directories publish atomically. The normal scanner sees only Songs, never Jobs. Artwork in gameplay remains the album asset; it never replaces video.webm. Audio timestamps are padded to the source timeline origin, video timestamps are normalized, and any original video delay is stored as YARG's millisecond video_start_time. See [FFmpeg filter documentation](https://ffmpeg.org/ffmpeg-filters.html) for aresample/setpts. The initial packaging uses a frame from the selected video as local cover art, while remote result rows show the provider artwork. The original video itself remains moving video.
+
+Queue capacity is 32 with one media/preparation/inference job at a time, keeping GPU/memory use bounded. Search and the UI remain independent. Completed imports persist across restarts. Identity prevents duplicate songs, and fingerprints/hash manifests detect incompatible settings and changed files. Changing chart settings does not silently overwrite a song: explicitly remove that managed import and select the same video again. Removal is confined to managed, identity-marked imports; manually installed song folders are never written or removed.
+
+A crash leaves a retryable journal. Restart recovery verifies cached files on a background task before accepting new imports. yt-dlp can resume its own partial files on retry; transcodes and inference restart. No checkpointed model-generation resume is claimed. Changing storage in the native picker requires restarting YARG; existing imports are not moved or deleted. To reuse existing imports, point storage back to their managed root. Settings remain editable in remote-library.json for executable/plugin/model paths and explicit local-video mappings.
+
+The bundled adapter is copied only when the plugin directory is absent. Plugin updates are manual: stop jobs, review and replace the adapter files, then enable the updated digest. Model install/verify/update applies the revision declared by that adapter. This avoids automatically executing downloaded plugins or swapping model versions underneath a queued import.
+
+Private YouTube Music WEB_REMIX search is not a guaranteed public API. Network or authentication failures are displayed. yt-dlp can also fail as YouTube changes; install a supported yt-dlp update separately. There is no claim of unlimited service quota, universal availability, or authorization for every search result.
+
+## Tests
+
+From the repository root, with .NET 10 and Node 24+:
+
+```sh
+git submodule update --init --recursive
+dotnet build Tests/RemoteLibrary/Compatibility.csproj
+dotnet run --project Tests/RemoteLibrary/RemoteLibrary.Tests.csproj
+```
+
+FFmpeg/FFprobe are required. The normal suite uses a clearly labeled protocol-fixture plugin and procedural media, with the real Core scanner/chart/background loader. It does not pretend to run an AI model. Optional, separate integration checks:
+
+```sh
+dotnet run --project Tests/RemoteLibrary/RemoteLibrary.Tests.csproj -- --live-only
+YARG_REAL_PLUGIN_ROOT=/path/to/installed/ChartPlugins \
+YARG_REAL_MODEL_ROOT=/path/to/ChartModels \
+YARG_NODE=/path/to/node \
+dotnet run --project Tests/RemoteLibrary/RemoteLibrary.Tests.csproj -- --real-only
+```
+
+Install the Autochart runtime/models first through its protocol or native management. The real test uses the actual adapter, downloaded model, procedural original video, FFmpeg, Core scanning and chart/video selection. CPU integration is slow. It is separate from Unity UI and gameplay playback checks.
+
+Before a release, run Unity on Linux and verify: source selection and controller navigation; scrolling/cancel/retry; real authorized yt-dlp acquisition; plugin errors during navigation; both video backends; 4:3, 16:9 and portrait fit; positive/negative offsets; pause/resume, seeking before/after start/end, practice restart, 50/100/150% speed; audible/visible synchronization through a full song; installation and failure recovery on an actual GPU. None of these Unity-only checks can be replaced by container tests.
+
+See [Architecture.md](Architecture.md) for the prior source audit and [Protocol.md](Protocol.md) for third-party plugin development.

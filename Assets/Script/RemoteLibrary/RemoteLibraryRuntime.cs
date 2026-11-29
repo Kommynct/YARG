@@ -1,0 +1,90 @@
+using System;
+using System.IO;
+using System.Linq;
+using System.Net.Http;
+using Newtonsoft.Json;
+using YARG.Core;
+using YARG.Core.Chart;
+using YARG.Core.Game;
+using YARG.Helpers;
+
+namespace YARG.RemoteLibrary
+{
+    /// <summary>Application-scoped services. Import workers survive menu navigation; registration is done only in the library.</summary>
+    public sealed class RemoteLibraryRuntime
+    {
+        private static RemoteLibraryRuntime _instance;
+        public static RemoteLibraryRuntime Instance => _instance ??= new RemoteLibraryRuntime();
+        private static readonly HttpClient Http = new HttpClient { Timeout = TimeSpan.FromSeconds(45) };
+        public RemoteLibrarySettings Settings { get; }
+        public ChartPlugins Plugins { get; }
+        public SongImportQueue Queue { get; }
+        public IRemoteSearchProvider Search { get; }
+        private readonly string _settingsFile;
+        public static string ManagedSongsRoot
+        {
+            get
+            {
+                if (_instance != null) return _instance.Queue.SongsRoot;
+                var config = Path.Combine(PathHelper.PersistentDataPath, "remote-library.json");
+                try
+                {
+                    if (File.Exists(config))
+                    {
+                        var settings = JsonConvert.DeserializeObject<RemoteLibrarySettings>(File.ReadAllText(config));
+                        if (!string.IsNullOrWhiteSpace(settings?.StorageRoot)) return Path.Combine(settings.StorageRoot, "Songs");
+                    }
+                }
+                catch (Exception) { /* Runtime reports configuration errors when the remote source opens. */ }
+                return Path.Combine(PathHelper.PersistentDataPath, "RemoteSongs", "Songs");
+            }
+        }
+        private RemoteLibraryRuntime()
+        {
+            _settingsFile = Path.Combine(PathHelper.PersistentDataPath, "remote-library.json");
+            Settings = File.Exists(_settingsFile)
+                ? JsonConvert.DeserializeObject<RemoteLibrarySettings>(File.ReadAllText(_settingsFile))
+                    ?? throw new InvalidDataException("Empty remote-library.json.")
+                : new RemoteLibrarySettings();
+            if (string.IsNullOrWhiteSpace(Settings.StorageRoot)) Settings.StorageRoot = Path.Combine(PathHelper.PersistentDataPath, "RemoteSongs");
+            if (string.IsNullOrWhiteSpace(Settings.PluginRoot)) Settings.PluginRoot = Path.Combine(PathHelper.PersistentDataPath, "ChartPlugins");
+            if (string.IsNullOrWhiteSpace(Settings.ModelRoot)) Settings.ModelRoot = Path.Combine(PathHelper.PersistentDataPath, "ChartModels");
+            Directory.CreateDirectory(Settings.PluginRoot); Directory.CreateDirectory(Settings.ModelRoot);
+            // Install only bundled adapter text; no worker starts and no models download until explicitly requested.
+            var bundled = Path.Combine(PathHelper.StreamingAssetsPath, "ChartPlugins", "Autochart");
+            var destination = Path.Combine(Settings.PluginRoot, "Autochart");
+            if (!Directory.Exists(destination) && Directory.Exists(bundled))
+            {
+                Directory.CreateDirectory(destination);
+                foreach (var name in new[] { "plugin.json", "worker.cjs", "LICENSE" })
+                    File.Copy(Path.Combine(bundled, name), SafePath.Child(destination, name));
+            }
+            Save();
+            Plugins = new ChartPlugins(Settings);
+            Search = new YouTubeMusicProvider(Http);
+            Queue = new SongImportQueue(Settings, Plugins, new AuthorizedVideoAcquisition(Settings), ValidateChart);
+        }
+        public void Save() => SafePath.AtomicJson(_settingsFile, Settings);
+        public static void ValidateChart(string path, GenerationOptions options)
+        {
+            var chart = SongChart.FromFile(ParseSettings.Default_Chart, path);
+            foreach (var name in options.Instruments)
+            {
+                var instrument = name switch
+                {
+                    "five-fret-guitar" => Instrument.FiveFretGuitar,
+                    "five-fret-bass" => Instrument.FiveFretBass,
+                    "five-fret-rhythm" => Instrument.FiveFretRhythm,
+                    _ => throw new InvalidDataException("Native validation does not yet support this instrument: " + name)
+                };
+                foreach (var difficulty in options.Difficulties)
+                {
+                    var level = (Difficulty)Enum.Parse(typeof(Difficulty), difficulty, true);
+                    var track = chart.GetFiveFretTrack(instrument);
+                    if (!track.HasDifficulty(level) || track.GetDifficulty(level).IsEmpty)
+                        throw new InvalidDataException("YARG could not load generated " + name + " " + difficulty + " notes.");
+                }
+            }
+        }
+    }
+}

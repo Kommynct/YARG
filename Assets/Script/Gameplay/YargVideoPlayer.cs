@@ -385,7 +385,15 @@ public class YargVideoPlayer : MonoBehaviour
     {
         try
         {
-            await _vlcPlayer.OpenAsync(_url, VLC_MEDIA_OPTIONS);
+            if (Application.platform is RuntimePlatform.LinuxPlayer or RuntimePlatform.LinuxEditor)
+            {
+                // Local playback needs no metadata parsing. Avoid blocking startup on the parser.
+                _vlcPlayer.Open(_url, VLC_MEDIA_OPTIONS);
+            }
+            else
+            {
+                await _vlcPlayer.OpenAsync(_url, VLC_MEDIA_OPTIONS);
+            }
         }
         catch (Exception ex)
         {

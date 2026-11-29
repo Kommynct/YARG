@@ -1,0 +1,154 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.RegularExpressions;
+using Newtonsoft.Json;
+using Newtonsoft.Json.Linq;
+
+namespace YARG.RemoteLibrary
+{
+    public sealed class RemoteTrack
+    {
+        public string Provider = "youtube-music";
+        public string VideoId = "";
+        public string Title = "";
+        public string Artist = "";
+        public string Album = "";
+        public string ArtworkUrl = "";
+        public int DurationSeconds;
+        public string Identity => Provider + ":" + VideoId;
+        public void Validate()
+        {
+            if (Provider != "youtube-music" || !Regex.IsMatch(VideoId, "^[A-Za-z0-9_-]{11}$"))
+                throw new InvalidDataException("Invalid source video identity.");
+            if (string.IsNullOrWhiteSpace(Title)) throw new InvalidDataException("Track title is missing.");
+        }
+    }
+
+    public sealed class SearchPage
+    {
+        public List<RemoteTrack> Tracks = new List<RemoteTrack>();
+        public string Continuation;
+    }
+
+    public sealed class ChartModel
+    {
+        public string Id = "";
+        public string Revision = "";
+        public string Label = "";
+        public string License = "";
+        public string[] Instruments = Array.Empty<string>();
+        public string[] Difficulties = Array.Empty<string>();
+        public string[] InputFormats = Array.Empty<string>();
+        public string[] Devices = Array.Empty<string>();
+        public string Requirements = "";
+    }
+
+    public sealed class PluginManifest
+    {
+        public int ProtocolVersion;
+        public string Id = "";
+        public string Version = "";
+        public string EntryPoint = "";
+        public ChartModel[] Models = Array.Empty<ChartModel>();
+        [JsonIgnore] public string Directory;
+        [JsonIgnore] public string Digest;
+        public void Validate()
+        {
+            if (ProtocolVersion != 1) throw new InvalidDataException("Unsupported chart plugin protocol version.");
+            if (!Regex.IsMatch(Id, "^[a-z][a-z0-9.-]{2,79}$") ||
+                !Regex.IsMatch(Version, "^\\d+\\.\\d+\\.\\d+$"))
+                throw new InvalidDataException("Invalid plugin id or semantic version.");
+            SafePath.Child(Directory, EntryPoint, true);
+            if (Models == null || Models.Length == 0 || Models.Length > 32 || Models.Any(m => m == null) ||
+                Models.Select(m => m.Id).Distinct().Count() != Models.Length)
+                throw new InvalidDataException("Plugin must declare unique chart models.");
+            foreach (var model in Models)
+            {
+                if (string.IsNullOrWhiteSpace(model.Id) || string.IsNullOrWhiteSpace(model.Revision) ||
+                    model.Instruments == null || model.Instruments.Length == 0 ||
+                    model.Difficulties == null || model.Difficulties.Length == 0 ||
+                    model.InputFormats == null || model.InputFormats.Length == 0 ||
+                    model.Difficulties.Any(d => !new[] { "easy", "medium", "hard", "expert" }.Contains(d)))
+                    throw new InvalidDataException("Incomplete model capabilities.");
+            }
+        }
+    }
+
+    public sealed class GenerationOptions
+    {
+        public string PluginId = "org.yarg.autochart";
+        public string ModelId = "autochart.fretformer.v2-onnx";
+        public string[] Instruments = { "five-fret-guitar" };
+        public string[] Difficulties = { "expert" };
+        public string Device = "auto";
+        public int Seed = 12345;
+    }
+
+    public sealed class RemoteLibrarySettings
+    {
+        public string PluginRoot = "";
+        public string ModelRoot = "";
+        public string StorageRoot = "";
+        public string NodePath = "node";
+        public string YtDlpPath = "yt-dlp";
+        public string YtDlpCookiesFile = "";
+        public string FfmpegPath = "ffmpeg";
+        public string FfprobePath = "ffprobe";
+        public bool DownloadPermissionConfirmed;
+        public Dictionary<string, string> TrustedPlugins = new Dictionary<string, string>();
+        public GenerationOptions Generation = new GenerationOptions();
+        // Explicit mapping to an authorized original file, never title/artist matching.
+        public Dictionary<string, string> LocalVideos = new Dictionary<string, string>();
+    }
+
+    public static class SafePath
+    {
+        public static string Child(string root, string relative, bool mustExist = false)
+        {
+            if (string.IsNullOrWhiteSpace(relative) || Path.IsPathRooted(relative))
+                throw new InvalidDataException("Expected a relative path.");
+            root = Path.GetFullPath(root);
+            var full = Path.GetFullPath(Path.Combine(root, relative));
+            if (!full.StartsWith(root + Path.DirectorySeparatorChar, StringComparison.Ordinal))
+                throw new InvalidDataException("Path escapes its managed directory.");
+            RejectLinks(root);
+            var current = root;
+            foreach (var component in full.Substring(root.Length + 1).Split(Path.DirectorySeparatorChar))
+            {
+                current = Path.Combine(current, component);
+                RejectLinks(current);
+            }
+            if (mustExist && !File.Exists(full)) throw new FileNotFoundException("Required file missing.", full);
+            return full;
+        }
+        public static void RejectLinks(string path)
+        {
+            if ((File.Exists(path) || System.IO.Directory.Exists(path)) &&
+                (File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0)
+                throw new InvalidDataException("Symbolic links are not allowed in managed paths.");
+        }
+        public static string Hash(string text)
+        {
+            using var sha = SHA256.Create();
+            return BitConverter.ToString(sha.ComputeHash(Encoding.UTF8.GetBytes(text))).Replace("-", "").ToLowerInvariant();
+        }
+        public static string FileHash(string path)
+        {
+            using var sha = SHA256.Create();
+            using var input = File.OpenRead(path);
+            return BitConverter.ToString(sha.ComputeHash(input)).Replace("-", "").ToLowerInvariant();
+        }
+        public static void AtomicJson(string path, object value)
+        {
+            RejectLinks(path);
+            var temp = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
+            File.WriteAllText(temp, JsonConvert.SerializeObject(value, Formatting.Indented));
+            if (File.Exists(path)) File.Replace(temp, path, null);
+            else File.Move(temp, path);
+        }
+    }
+}
