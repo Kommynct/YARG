@@ -51,7 +51,15 @@ dotnet build Tests/RemoteLibrary/Compatibility.csproj
 dotnet run --project Tests/RemoteLibrary/RemoteLibrary.Tests.csproj
 ```
 
-FFmpeg/FFprobe are required. The normal suite uses a clearly labeled protocol-fixture plugin and procedural media, with the real Core scanner/chart/background loader. It does not pretend to run an AI model. Optional, separate integration checks:
+FFmpeg/FFprobe are required. A separate probe can compile the real worker host against the exact Unity reference assemblies and run it on Unity's bundled Linux Mono (it does not launch or activate the editor):
+
+```sh
+python3 Tests/RemoteLibrary/run-unity-mono-probe.py --editor /path/to/Unity/Editor --dotnet /path/to/dotnet --node /path/to/node
+```
+
+This verifies UTF-8 pipes, streamed progress and process-group cancellation on the actual embedded runtime. It does not replace a licensed Unity build/gameplay run.
+
+ The normal suite uses a clearly labeled protocol-fixture plugin and procedural media, with the real Core scanner/chart/background loader. It does not pretend to run an AI model. Optional, separate integration checks:
 
 ```sh
 dotnet run --project Tests/RemoteLibrary/RemoteLibrary.Tests.csproj -- --live-only
@@ -66,3 +74,5 @@ Install the Autochart runtime/models first through its protocol or native manage
 Before a release, run Unity on Linux and verify: source selection and controller navigation; scrolling/cancel/retry; real authorized yt-dlp acquisition; plugin errors during navigation; both video backends; 4:3, 16:9 and portrait fit; positive/negative offsets; pause/resume, seeking before/after start/end, practice restart, 50/100/150% speed; audible/visible synchronization through a full song; installation and failure recovery on an actual GPU. None of these Unity-only checks can be replaced by container tests.
 
 See [Architecture.md](Architecture.md) for the prior source audit and [Protocol.md](Protocol.md) for third-party plugin development.
+
+For an explicitly authorized remote-media integration test, the test executable also accepts `--remote-media-only`. Set `YARG_TRACK_METADATA` to actual yt-dlp metadata JSONL, `YARG_TEST_VIDEO_ID` to the selected ID, and `YARG_YTDLP` to the downloader executable, alongside the model/plugin/Node variables above. This tests acquisition through Core loading independently of Music catalog indexing. `--remote-only` additionally requires that exact ID to appear in live search; choose its query with `YARG_TEST_QUERY`. A film trailer missing from the Music catalog is reported as such, never replaced with a different result.
