@@ -4,7 +4,7 @@ The **Linux test AppImage** workflow builds on GitHub's Ubuntu runner. It does n
 
 ## Required Unity activation
 
-GameCI requires an activated Unity license. The fork initially has no Unity licensing secrets configured. Set these under [repository Actions secrets](https://github.com/minkytown/YARG/settings/secrets/actions):
+GameCI requires an activated Unity license. Configure these under [repository Actions secrets](https://github.com/minkytown/YARG/settings/secrets/actions):
 
 - `UNITY_EMAIL`: Unity account email.
 - `UNITY_PASSWORD`: Unity account password.
@@ -27,3 +27,14 @@ The AppImage includes the game, generic chart adapter assets, Node/npm, yt-dlp, 
 Download/extract the artifact, check `sha256sum -c SHA256SUMS`, make the AppImage executable, and launch it. If FUSE is unavailable, use `./YARG-RemoteLibrary-<commit>-x86_64.AppImage --appimage-extract-and-run`.
 
 The workflow's `--yarg-package-check` verifies package contents and helper startup without launching gameplay. Passing this check is not proof of frame-perfect video synchronization, UI navigation or inference quality. Those require a separate actual gameplay test. A workflow stopped at activation has not built an AppImage; no substitute or placeholder game is uploaded.
+
+
+## Cloud launch check
+
+After the build succeeds, run **Linux AppImage launch check** on
+`remote-music-library`, providing the successful build's numeric Actions run ID
+as `build_run`. It downloads that run's real AppImage and checks its checksums,
+then launches it for 90 seconds on a GitHub Ubuntu runner with an isolated Xvfb
+display and Mesa software OpenGL. Inspect the `Linux-AppImage-launch-<run>`
+artifact for screenshots and `Player.log`. A live process and visible window
+are startup evidence, not proof that search, generation or gameplay work.
