@@ -1,0 +1,61 @@
+name: Build pinned Linux VLC runtime
+on:
+  workflow_call:
+permissions:
+  contents: read
+jobs:
+  runtime:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          lfs: false
+      - name: Install native runtime build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential autoconf automake libtool pkg-config gettext autopoint flex bison nasm patchelf \
+            libavcodec-dev libavformat-dev libavutil-dev libswscale-dev libswresample-dev \
+            libvpx-dev libmatroska-dev libebml-dev libogg-dev libvorbis-dev libopus-dev \
+            libplacebo-dev libgl-dev libegl-dev libgles2-mesa-dev libgbm-dev libdrm-dev libvulkan-dev \
+            libx11-dev libx11-xcb-dev libxcb1-dev libxcb-shm0-dev libxcb-composite0-dev libxcb-xv0-dev \
+            libxcb-randr0-dev libxcb-xfixes0-dev libxcb-keysyms1-dev libxext-dev libxfixes-dev libxrandr-dev \
+            libpulse-dev libasound2-dev libudev-dev libfreetype6-dev libfontconfig1-dev libfribidi-dev libharfbuzz-dev
+      - uses: actions/cache@v4
+        id: runtime-cache
+        with:
+          path: work/native-vlc/runtime
+          key: VLC4-Jammy-${{ hashFiles('scripts/AppImage/build-vlc-runtime.sh', '.github/workflows/linux-vlc-runtime.yml') }}
+      - name: Build VLC at the revision matching YARG's SDK provenance
+        if: steps.runtime-cache.outputs.cache-hit != 'true'
+        run: bash scripts/AppImage/build-vlc-runtime.sh work/native-vlc
+      - name: Validate the real runtime ABI
+        run: |
+          LD_LIBRARY_PATH="$PWD/work/native-vlc/runtime/lib:$PWD/work/native-vlc/runtime/lib/vlc" python3 - <<'PY'
+          import ctypes
+          vlc = ctypes.CDLL('libvlc.so.12')
+          vlc.libvlc_get_version.restype = ctypes.c_char_p
+          version = vlc.libvlc_get_version().decode()
+          print('Built runtime:', version)
+          assert version.startswith('4.')
+          for symbol in ['libvlc_media_player_stop_async', 'libvlc_video_set_output_callbacks']:
+              getattr(vlc, symbol)
+          PY
+      - name: Preserve native SONAME symlinks in the runtime artifact
+        run: tar -czf work/native-vlc/runtime.tar.gz -C work/native-vlc/runtime .
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pinned-linux-vlc4-runtime
+          path: work/native-vlc/runtime.tar.gz
+          if-no-files-found: error
+          retention-days: 7
+      - name: Preserve native build diagnostics
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: VLC4-build-diagnostics
+          path: |
+            work/native-vlc/source/config.log
+            work/native-vlc/*.log
+          if-no-files-found: warn
+          retention-days: 7
