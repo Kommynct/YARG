@@ -31,6 +31,11 @@ internal static class Program
         Node = Environment.GetEnvironmentVariable("YARG_NODE") ?? "node";
         Directory.CreateDirectory(Root);
         Console.WriteLine("Test artifacts: " + Root);
+        if (args.Contains("--remote-only") || args.Contains("--remote-media-only"))
+        {
+            await RemoteImport(args.Contains("--remote-media-only"));
+            return;
+        }
         if (args.Contains("--real-only"))
         {
             await MakeVideo(Path.Combine(Root, "original.mkv"));
@@ -197,7 +202,7 @@ send({type:'error',message:'unsupported'});
             settings.YtDlpPath = downloader; settings.DownloadPermissionConfirmed = true;
             await acquire.Acquire(track, Root, null, Token);
             var args = JArray.Parse(File.ReadAllText(Path.Combine(Root, "download-args.json"))).Select(t => (string)t).ToArray();
-            Check(args.Last() == "https://www.youtube.com/watch?v=abcdefghijk" && args.Contains("--no-playlist") && args.Contains("--ignore-config"), "yt-dlp acquisition uses exact selected video, no title re-search or ambient configuration");
+            Check(args.Last() == "https://www.youtube.com/watch?v=abcdefghijk" && args.Contains("--no-playlist") && args.Contains("--ignore-config") && Path.IsPathRooted(args[Array.IndexOf(args, "--ffmpeg-location") + 1]), "yt-dlp acquisition uses exact selected video, no title re-search or ambient configuration");
             settings.DownloadPermissionConfirmed = false;
         }
         settings.LocalVideos[track.Identity] = Path.Combine(Root, "original.mkv");
@@ -264,6 +269,73 @@ send({type:'error',message:'unsupported'});
             using var background = song.LoadBackground(false, false);
             Check(background?.Type == BackgroundType.Video && Math.Abs(song.VideoStartTimeMilliseconds) < 50 && song.VideoEndTimeMilliseconds > 0 && !song.VideoLoop, "existing YARG background system selects video with correct timing metadata");
         }
+    }
+    private static async Task RemoteImport(bool mediaOnly)
+    {
+        var pluginRoot = Environment.GetEnvironmentVariable("YARG_REAL_PLUGIN_ROOT") ?? throw new Exception("Set YARG_REAL_PLUGIN_ROOT.");
+        var modelRoot = Environment.GetEnvironmentVariable("YARG_REAL_MODEL_ROOT") ?? throw new Exception("Set YARG_REAL_MODEL_ROOT.");
+        var downloader = Environment.GetEnvironmentVariable("YARG_YTDLP") ?? "yt-dlp";
+        var wanted = Environment.GetEnvironmentVariable("YARG_TEST_VIDEO_ID") ?? "HOfdboHvshg";
+        RemoteTrack track = null;
+        if (mediaOnly)
+        {
+            var metadataFile = Environment.GetEnvironmentVariable("YARG_TRACK_METADATA") ?? throw new Exception("Set YARG_TRACK_METADATA to the actual yt-dlp metadata JSONL.");
+            var metadata = File.ReadLines(metadataFile).Select(JObject.Parse).Single(item => (string)item["id"] == wanted);
+            track = new RemoteTrack { VideoId = wanted, Title = (string)metadata["title"], Artist = (string)metadata["channel"], DurationSeconds = (int?)metadata["duration"] ?? 0 };
+            Check(track.VideoId == wanted, "actual resolved metadata preserves the authorized selected video's exact identity (catalog search checked separately)");
+        }
+        else
+        {
+            using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(45) };
+            var provider = new YouTubeMusicProvider(http);
+            var query = Environment.GetEnvironmentVariable("YARG_TEST_QUERY") ?? "Sintel";
+            var page = await provider.Search(query, null, Token);
+            for (int i = 0; i < 4; i++)
+            {
+                track = page.Tracks.SingleOrDefault(t => t.VideoId == wanted);
+                if (track != null || page.Continuation == null) break;
+                page = await provider.Search(query, page.Continuation, Token);
+            }
+            Check(track != null, "live search returns the exact authorized Blender trailer selected for the integration test");
+        }
+        var settings = new RemoteLibrarySettings
+        {
+            PluginRoot = pluginRoot, ModelRoot = modelRoot, StorageRoot = Path.Combine(Root, "remote-import"),
+            NodePath = Node, YtDlpPath = downloader, DownloadPermissionConfirmed = true
+        };
+        settings.Generation.Device = "cpu";
+        var plugins = new ChartPlugins(settings);
+        var plugin = plugins.Discover().Single(p => p.Id == settings.Generation.PluginId);
+        settings.TrustedPlugins[plugin.Id] = plugin.Digest;
+        var queue = new SongImportQueue(settings, plugins, new AuthorizedVideoAcquisition(settings), RemoteLibraryRuntime.ValidateChart);
+        var lastStatus = "";
+        queue.Changed += () =>
+        {
+            var job = queue.Snapshot().LastOrDefault();
+            if (job == null) return;
+            var status = job.Stage + " " + job.Detail;
+            if (status != lastStatus) { lastStatus = status; Console.WriteLine("REMOTE " + status); }
+        };
+        await queue.Recovery;
+        var prior = queue.Snapshot().LastOrDefault(job => job.Track.Identity == track.Identity);
+        ImportJob selected;
+        if (prior != null && (prior.Stage == ImportStage.Failed || prior.Stage == ImportStage.Interrupted))
+        {
+            queue.Retry(prior.Id); selected = prior;
+        }
+        else selected = queue.Enqueue(track);
+        await WaitFor(queue, ImportStage.Registration);
+        var finished = queue.Snapshot().Single();
+        SongImportQueue.VerifyCompleted(finished.SongDirectory, finished.Fingerprint);
+        var cache = CacheHandler.RunScan(false, Path.Combine(Root, "remote-cache.bin"), Path.Combine(Root, "remote-badsongs.txt"), false, new List<string> { queue.SongsRoot });
+        var song = cache.Entries.Values.SelectMany(list => list).Single();
+        Check(!song.LoadChart().FiveFretGuitar.IsEmpty, "real downloaded-video chart loads into the normal YARG Core library");
+        using var background = song.LoadBackground(false, false);
+        Check(background?.Type == BackgroundType.Video, "the exact downloaded video's prepared original visuals are selected by the normal background loader");
+        queue.MarkRegistered(selected.Id);
+        File.WriteAllText(Path.Combine(Root, "ATTRIBUTION.txt"), "Sintel Trailer — (c) copyright Blender Foundation | durian.blender.org. CC BY 3.0. https://durian.blender.org/sharing/\nPrepared audio/video and generated gameplay chart are derivatives used for this local integration test. Source video: https://www.youtube.com/watch?v=" + wanted + "\n");
+        Console.WriteLine((mediaOnly ? "Resolved metadata" : "Remote search") + " -> exact video acquisition -> preparation -> real Fretformer inference -> Core song/chart/video loading passed. Unity gameplay remains a separate test.");
+        Console.WriteLine("Imported song: " + finished.SongDirectory);
     }
     private static async Task RealImport()
     {

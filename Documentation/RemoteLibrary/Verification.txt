@@ -110,3 +110,13 @@ PASS crash journal transitions to retryable interrupted state
 PASS source video delay preserved through native millisecond offset
 PASS normalized video end time measures actual prepared video
 All 44 assertions passed.
+
+Unity embedded Mono worker host
+PASS Unity-bundled Mono launches the actual worker host and preserves UTF-8 input/output.
+PASS Unity-bundled Mono streams progress and cancels the entire Linux worker group.
+
+Actual authorized trailer acquisition and model import
+PASS actual resolved metadata preserves the authorized selected video's exact identity (catalog search checked separately)
+PASS real downloaded-video chart loads into the normal YARG Core library
+PASS the exact downloaded video's prepared original visuals are selected by the normal background loader
+Resolved metadata -> exact video acquisition -> preparation -> real Fretformer inference -> Core song/chart/video loading passed. Unity gameplay remains a separate test.

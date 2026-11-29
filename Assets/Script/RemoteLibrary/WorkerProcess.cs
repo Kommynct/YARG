@@ -116,6 +116,30 @@ namespace YARG.RemoteLibrary
             catch (InvalidOperationException) { }
             catch (System.Reflection.TargetInvocationException) { }
         }
+        public static string ResolveExecutable(string configured)
+        {
+            if (string.IsNullOrWhiteSpace(configured)) throw new FileNotFoundException("An executable path is required.");
+            if (Path.IsPathRooted(configured) || configured.IndexOf(Path.DirectorySeparatorChar) >= 0 || configured.IndexOf(Path.AltDirectorySeparatorChar) >= 0)
+            {
+                var full = Path.GetFullPath(configured);
+                if (File.Exists(full)) return full;
+                throw new FileNotFoundException("Configured executable was not found.", full);
+            }
+            var suffixes = System.Runtime.InteropServices.RuntimeInformation.IsOSPlatform(System.Runtime.InteropServices.OSPlatform.Windows)
+                ? new[] { "" }.Concat((Environment.GetEnvironmentVariable("PATHEXT") ?? ".EXE;.COM").Split(';'))
+                : new[] { "" };
+            foreach (var directory in (Environment.GetEnvironmentVariable("PATH") ?? "").Split(Path.PathSeparator))
+            {
+                if (string.IsNullOrWhiteSpace(directory)) continue;
+                foreach (var suffix in suffixes)
+                {
+                    var candidate = Path.Combine(directory, configured + suffix);
+                    if (File.Exists(candidate)) return Path.GetFullPath(candidate);
+                }
+            }
+            throw new FileNotFoundException("Executable was not found on PATH. Configure its full path.", configured);
+        }
+
         public static string Quote(string argument)
         {
             if (argument.IndexOf('\0') >= 0 || argument.IndexOf('\n') >= 0 || argument.IndexOf('\r') >= 0)

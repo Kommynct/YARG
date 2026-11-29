@@ -39,7 +39,7 @@ namespace YARG.RemoteLibrary
                 "--socket-timeout", "30", "--retries", "3", "--max-filesize", "4G",
                 "--js-runtimes", "node:" + _settings.NodePath,
                 "--format", "bestvideo+bestaudio/best", "--merge-output-format", "mkv",
-                "--remux-video", "mkv", "--ffmpeg-location", _settings.FfmpegPath,
+                "--remux-video", "mkv", "--ffmpeg-location", WorkerProcess.ResolveExecutable(_settings.FfmpegPath),
                 "--output", source
             };
             if (!string.IsNullOrWhiteSpace(_settings.YtDlpCookiesFile))
