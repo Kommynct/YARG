@@ -1,14 +1,14 @@
 # Implementation and verification status
 
-This is a native development branch, not a verified Unity build or finished release. The final objective is only partially verified: real inference and normal song loading have been exercised on Linux; gameplay/UI and a complete YouTube media download have not.
+This is a native development branch, not a verified Unity build or finished release. The final objective is only partially verified: real inference and normal song loading have been exercised on Linux; an authorized exact-ID remote media import also passed. Unity gameplay/UI, playback synchronization and GPU execution remain unverified.
 
 ## Phase 1 — repository audit and architecture
 
 Inspected pinned YARG dev/Core, Autochart, ArchiveTune, ArchiveTune core and morideobfuscator source before changing architecture. [Architecture.md](Architecture.md) records actual classes, paths, dependencies, licenses and the incremental plan. No headless API or Unity-compatible Kotlin library was assumed.
 
-Checks: source clones/submodules and entry-point inspection succeeded. The host initially lacked .NET, Node/npm tooling, gh and Unity; workspace-local SDK/tooling enabled host checks. Unity 6000.3.5f2 remains unavailable.
+Checks: source clones/submodules and entry-point inspection succeeded. The host initially lacked .NET, Node/npm tooling, gh and Unity; workspace-local SDK/tooling enabled host checks. Unity 6000.3.5f2, LFS assets and NuGet dependencies were subsequently restored; the player build is running on GitHub Actions.
 
-Limitations/next step: Unity dependency/LFS restoration and game compilation are still required before a release.
+Limitations/next step: a successful cloud player build and runtime verification are still required before a release.
 
 ## Phase 2 — generic chart-generation plugin API
 
@@ -40,7 +40,9 @@ Added exact-ID yt-dlp acquisition (as subsequently authorized by the user), expl
 
 Checks: actual FFmpeg preparation passes; downloader contract tests verify exact watch URL/no playlist/no ambient configuration. Actual yt-dlp resolution passed. Real acquisition from an explicitly mapped procedural original video went through actual inference and song packaging. Audio/video timeline lengths/start times agree within 50 ms in the baseline fixture; an original 500 ms video delay is preserved in metadata.
 
-Limitations/next step: a full remote-media download/import has not been performed. A complete authorized music-video download, including interruption/resume and authenticated failure cases, remains a release check. The local-original-video integration is not presented as proof that every YouTube selection can download.
+Checks also include an authorized exact-ID Sintel trailer download through yt-dlp, stream merging, media preparation, real Fretformer inference, packaging and normal Core loading. Retrying the persisted job reused the downloaded source streams.
+
+Limitations/next step: a catalog music-video selection through interactive gameplay, mid-transfer interruption/resume and authenticated failure cases remain release checks. The local-original-video integration is not presented as proof that every YouTube selection can download.
 
 ## Phase 6 — persistent cache and library registration
 
@@ -64,7 +66,7 @@ Extends the existing MusicLibraryMenu partial class, SongSearchingField, ViewTyp
 
 Checks: services and runtime bridge compile against actual Core. UI integration is source-reviewed and follows the existing list/search APIs. Expensive media/inference and cache recovery run outside the Unity main thread.
 
-Limitations/next step: UI code has not been compiled in Unity or interactively tested; layout, focus, controller navigation and artwork must be checked there. New UI strings are currently English literals and need localization. Automatic acquisition always begins when a result is selected; advanced scheduling/concurrency controls are not included. Runtime tools must already be installed/on PATH or configured.
+Limitations/next step: UI code has not been compiled in Unity or interactively tested; layout, focus, controller navigation and artwork must be checked there. New UI strings are currently English literals and need localization. Automatic acquisition always begins when a result is selected; advanced scheduling/concurrency controls are not included. The AppImage packager bundles Node/npm, yt-dlp, FFmpeg/FFprobe and VLC; Python 3 remains a host requirement. Other builds require tools on PATH or configured.
 
 ## Phase 9 — tests, docs and publication
 
@@ -72,7 +74,7 @@ Added a host test executable, a .NET Standard 2.1 compatibility build, protocol/
 
 Local evidence: the final source passes 44 host assertions, including background recovery and delayed-video normalization. The final .NET Standard 2.1 compatibility build passes with zero warnings/errors. Live search/pagination and real CPU Expert import passed independently. No Unity test result or finished Linux game binary is claimed.
 
-Next step: build/run Unity and the authorized remote-download/GPU/playback checks above. The implemented branch has been published to https://github.com/minkytown/YARG/tree/remote-music-library . A source fork is not a substitute for those release checks.
+Next step: finish the GitHub Actions Unity/AppImage build, then run the interactive search-to-gameplay and GPU/playback checks above. The implemented branch has been published to https://github.com/minkytown/YARG/tree/remote-music-library . A source fork is not a substitute for those release checks.
 
 ## Final verification record
 
@@ -83,14 +85,15 @@ Next step: build/run Unity and the authorized remote-download/GPU/playback check
 - Real Fretformer 2 CPU Expert -> generated video song -> Core scanner/chart/background selection: **passed** on an eight-second procedural fixture.
 - Hard+Expert pure-tone run: **rejected empty Hard difficulty**, correct validation behavior.
 - Musical Hard+Expert integration: **passed** using Autochart's original 30-second procedural music fixture and a moving procedural video. Both generated difficulty tracks passed Core validation.
-- Unity build/UI/playback, GPU and complete remote media import: **not run**, remain release blockers.
+- Authorized exact-ID remote media import: **passed** with the Sintel trailer, including real inference and Core loading.
+- Unity/AppImage build: **running on GitHub Actions**. UI/playback and GPU checks remain release blockers.
 
 The first [GitHub CI run](https://github.com/minkytown/YARG/actions/runs/46231893207) built successfully, then exposed an overly strict zero-offset assertion in the test fixture on Ubuntu FFmpeg. The importer preserved the source timestamp; the baseline test now accepts codec-level offsets below 50 ms while the separate 500 ms offset test remains precise. All 44 local assertions pass with this correction. The corrected [CI rerun passed](https://github.com/minkytown/YARG/actions/runs/46234956103) on commit 48519b3.
 
 ## Linux editor setup follow-up
 
-Unity 6000.3.5f2 and official portable Unity Hub were installed in the task workspace, YARG Git LFS assets were restored, and its NuGet dependencies were restored with NuGetForUnity.Cli 4.5.0. The editor was actually invoked: it exited with code 198 and reported no valid Unity Editor license. Hub is open for the user to sign in and activate an appropriate license. No licensing restrictions were bypassed.
+Unity 6000.3.5f2 and official portable Unity Hub were installed in the task workspace, YARG Git LFS assets were restored, and its NuGet dependencies were restored with NuGetForUnity.Cli 4.5.0. An earlier local editor invocation exited with code 198 for a missing license. The user subsequently supplied a license and authorized encrypted Actions secrets; cloud build configuration now passes the credential-presence preflight. Actual Unity activation is verified by the cloud build, not by that preflight. Builds now run on GitHub Actions at the user’s request.
 
 The real authorized Sintel trailer acquisition test exposed that yt-dlp's ffmpeg-location requires a filesystem path, not a bare command name. The importer now resolves the configured command through PATH before passing it. Retrying the same persisted job successfully reused/downloaded the original streams, merged the source, prepared media, and reached actual model inference. The real test completed successfully: authorized exact-ID download, stream merge, preparation, Fretformer inference, atomic packaging, normal Core chart loading and original-video background selection all passed. Sintel attribution/license: (c) copyright Blender Foundation | durian.blender.org, CC BY 3.0, https://durian.blender.org/sharing/ . This is a media-import test; the film trailer was not found in the Music search catalog, so it is not claimed as proof of a complete catalog-search-to-gameplay test.
 
-Unity-bundled Mono compatibility probe: **passed** UTF-8 request/results, progress before process exit, and cancellation of the complete Linux worker process group using the actual worker host. Reproduction source/runner are in Tests/RemoteLibrary/MonoWorkerProbe.cs and run-unity-mono-probe.py. The final host suite remains **44 assertions passed** after the FFmpeg-resolution fix; the actual Unity editor build/gameplay is still blocked on license activation.
+Unity-bundled Mono compatibility probe: **passed** UTF-8 request/results, progress before process exit, and cancellation of the complete Linux worker process group using the actual worker host. Reproduction source/runner are in Tests/RemoteLibrary/MonoWorkerProbe.cs and run-unity-mono-probe.py. The final host suite remains **44 assertions passed** after the FFmpeg-resolution fix; the actual Unity player build is in progress in GitHub Actions; gameplay verification remains pending.
