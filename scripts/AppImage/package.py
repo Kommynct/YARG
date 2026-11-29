@@ -142,7 +142,14 @@ def dependencies(path):
     if canonical in visited or not is_elf(canonical):
         return
     visited.add(canonical)
-    result = subprocess.run(['ldd', str(canonical)], capture_output=True, text=True)
+    # Validate under the same loader paths exported by AppRun. Some codec
+    # modules live below category subdirectories (for example access/rtp).
+    # Their core/helper SONAMEs are supplied by the launcher's library paths.
+    loader_environment = dict(os.environ)
+    loader_environment['LD_LIBRARY_PATH'] = os.pathsep.join([
+        str(libdir), str(libdir / 'yarg'), str(vlc_destination), str(vlc_destination / 'vlc'),
+        os.environ.get('LD_LIBRARY_PATH', '')]).rstrip(os.pathsep)
+    result = subprocess.run(['ldd', str(canonical)], capture_output=True, text=True, env=loader_environment)
     text = result.stdout + result.stderr
     if 'not found' in text:
         raise RuntimeError('Unresolved native dependency for ' + str(path) + ':\n' + text)
