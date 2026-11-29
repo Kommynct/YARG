@@ -1,0 +1,81 @@
+# Chart worker protocol v1
+
+This API is chart-generation-specific. It does not load Unity assemblies, gameplay mods, or executable code inside the game process. A worker can be implemented in any language.
+
+## Discovery and explicit execution trust
+
+YARG discovers `<persistent-data>/ChartPlugins/*/plugin.json` (configurable via remote-library.json). Discovery only reads manifests. EntryPoint is a relative, existing regular file confined to that plugin directory. Absolute paths, symlinks, unsupported protocol versions, duplicate IDs, malformed versions, missing models and incomplete capabilities are rejected. Diagnostics appear in management.
+
+The user must review and enable each plugin in the native library's management rows. Trust records a SHA-256 over manifest bytes plus the entry-point file hash. Modifying either disables execution. This digest is local consent, not a signature, publisher certificate, or complete dependency integrity check. A trusted plugin can load its dependencies; review the whole installation, not only its manifest. The Autochart adapter separately pins the upstream commit and model catalog hashes.
+
+A worker is an ordinary user process, NOT a privilege sandbox. It can access files and network available to the user. Never enable an untrusted plugin. Credentials for media acquisition are never included in chart requests. The worker host removes common credential environment variables but cannot prevent a trusted executable from reading other user files. Linux cancellation places workers in a setsid process group where available and terminates that group; .NET tree-kill is used where supported. Platforms lacking either mechanism need further child-process containment testing. Inference crashes cannot directly crash Unity through managed plugin callbacks, though resource exhaustion and driver bugs remain possible.
+
+## Manifest
+
+```json
+{
+  "ProtocolVersion": 1,
+  "Id": "example.community.generator",
+  "Version": "1.0.0",
+  "EntryPoint": "worker",
+  "Models": [{
+    "Id": "example-model",
+    "Revision": "1.0.0",
+    "Label": "Example model",
+    "License": "MIT",
+    "Instruments": ["five-fret-guitar"],
+    "Difficulties": ["easy", "medium", "hard", "expert"],
+    "InputFormats": ["audio/ogg"],
+    "Devices": ["auto", "cpu"],
+    "Requirements": "Document disk, memory, runtime and optional GPU needs here."
+  }]
+}
+```
+
+ProtocolVersion is a major wire version; incompatible envelopes require a new version. Plugin Version is semantic `major.minor.patch`. Model Revision identifies the exact weights/settings contract, independently of plugin version. Change it when results or required weights change. Core cache fingerprints include identity, plugin version and consent digest, model ID/revision, seed, device, instruments and difficulties. The initial native validator supports five-fret guitar/bass/rhythm; other instruments require extending the standard-output validator with YARG.Core's corresponding track types. Workers may declare future capabilities, but the game must validate them before publishing a song.
+
+A `.cjs`/`.mjs` entry runs with the configured standalone Node executable. Other entry points must be executable (a shebang script is sufficient on Linux). No shell expansion is performed. For Python, Rust, C++ or other languages, package an executable entry point. Do not require C# or Unity.
+
+## One invocation per request
+
+YARG launches the worker, writes one JSON line to stdin, and closes stdin. The worker reads it, emits NDJSON, and exits. This bounds lifecycle and cancellation. Maximum message size is 1 MiB. Generation times out after two hours; management operations after one hour. Nonzero process exit, timeout, malformed response, missing terminal response, mismatched IDs, unsupported response versions and data after a terminal response are failures.
+
+```json
+{"protocolVersion":1,"id":"unique-request-id","method":"generate","params":{"audioPath":"/owned/job/package/song.ogg","outputDirectory":"/owned/job/package","modelRoot":"/separate/ChartModels","modelId":"example-model","modelRevision":"1.0.0","ffmpegPath":"ffmpeg","options":{"PluginId":"example.community.generator","ModelId":"example-model","Instruments":["five-fret-guitar"],"Difficulties":["expert"],"Device":"cpu","Seed":12345},"track":{"Provider":"youtube-music","VideoId":"abcdefghijk","Title":"Song","Artist":"Artist","Album":"Album","DurationSeconds":180}}}
+```
+
+Requests use camel-case envelope/parameter keys and the named C# contract's PascalCase options/track fields, as shown. Workers must not infer a different source identity, modify the input audio, move timing, or write outside their assigned job/model directories.
+
+Responses:
+
+```json
+{"protocolVersion":1,"id":"unique-request-id","type":"progress","stage":"separation","fraction":0.4}
+{"protocolVersion":1,"id":"unique-request-id","type":"result","result":{"chartPath":"notes.chart","format":"chart","modelRevision":"1.0.0"}}
+```
+
+Or one terminal error:
+
+```json
+{"protocolVersion":1,"id":"unique-request-id","type":"error","code":"model_missing","message":"Install the selected model before generating."}
+```
+
+Fractions are clamped to 0..1. The UI also reports the enclosing import stage; it does not pretend to estimate unreported inference progress. Exactly one terminal response is required. Operational error codes are plugin-defined strings; transport/protocol errors are host failures.
+
+## Methods
+
+- `listModels`: params `{ "modelRoot": "/models" }`; result `{ "models": [{ "id": "...", "revision": "...", "installed": true }] }`. Discovery/manifest capabilities are available without executing this method.
+- `installModel`, `updateModel`: params `{ "modelRoot": "/models", "modelId": "...", "licenseAccepted": true }`; report progress, return installed ID/revision. Plugins must verify file hashes and licenses before publication. Installation is distinct from plugin installation. Updates mean the plugin's declared revision, not arbitrary unpinned newest weights.
+- `generate`: the complete request above; return a relative `.chart` path confined to outputDirectory. The host validates requested nonempty difficulties, timing headers, audio references, size limits, paths and YARG.Core chart parsing. Core then writes its own song.ini, hashes and provenance; plugin-supplied metadata cannot redirect a song folder.
+- `installRuntime`: an optional Autochart adapter management extension, not a requirement for other chart plugins. Clones its pinned source and installs the headless runtime; it does not install weights.
+
+Cancellation closes the request's process lifetime and terminates the worker group/tree. No inference checkpoint is promised. The Autochart adapter also handles termination signals and stops engine children. A retried job retains partial downloads; preparation/generation restart. Workers must not leave background daemons.
+
+## Autochart adapter
+
+Bundled under Assets/StreamingAssets/ChartPlugins/Autochart and copied as text into the writable plugin root on first opening the remote library. Nothing executes automatically. Review and enable it, install its runtime, select a model and install that model. Standalone Node >=24, npm and git are required for runtime installation. FFmpeg/FFprobe and yt-dlp are separately installed executables. `YARG_NPM_PATH` can identify npm when it is not on PATH.
+
+The adapter invokes the actual `engine/bin/autochart-engine.cjs generate --job ...` from pinned Autochart source. Demucs workspaces come from upstream's `resolveDemucsWorkspace`; engine progress is translated to generic events. Each requested difficulty is generated independently against the same audio/timing cache. SyncTracks must match before sections merge. No fabricated notes or alternate inference implementation is used.
+
+Fretformer 1 and Fretformer 2 audio generation are exposed. The inpaint-only interaction and lite model are not exposed in this first adapter. CPU is the portability baseline; CUDA/WebGPU remain subject to upstream runtime/driver availability. No GPU performance claim is made without a device test.
+
+Source attribution and weights licenses are in the adapter LICENSE and separately installed upstream source. Autochart is AGPL-3.0-or-later, Fretformer weights CC-BY-NC-SA-4.0, and Demucs/Beat This MIT. The adapter is MIT; YARG remains under its upstream LGPL license. No weights or downloaded runtime binaries are committed or redistributed in this fork.

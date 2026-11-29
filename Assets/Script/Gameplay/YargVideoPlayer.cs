@@ -191,6 +191,7 @@ public class YargVideoPlayer : MonoBehaviour
         // SwitchToVideoPlayerFallback (which also set renderMode) is VLC-only.
         _unityVideoPlayer.url = _url;
         _unityVideoPlayer.renderMode = VideoRenderMode.RenderTexture;
+        _unityVideoPlayer.aspectRatio = VideoAspectRatio.FitInside;
         // (Re)wire native events idempotently so per-song Prepare() calls on a persisted
         // player don't stack seekCompleted handlers. OnUnityVideoPrepared self-unregisters
         // after the first fire; seekCompleted stays attached for every seek.
@@ -330,6 +331,7 @@ public class YargVideoPlayer : MonoBehaviour
         _unityVideoPlayer.enabled = true;
         _unityVideoPlayer.url = _url;
         _unityVideoPlayer.renderMode = VideoRenderMode.RenderTexture;
+        _unityVideoPlayer.aspectRatio = VideoAspectRatio.FitInside;
         // prepareCompleted/seekCompleted are wired in Prepare() instead, so the Unity
         // path stays identical whether we got here via fallback or via a VLC-less build.
     }

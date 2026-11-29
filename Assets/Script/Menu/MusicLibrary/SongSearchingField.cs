@@ -34,6 +34,12 @@ namespace YARG.Menu.MusicLibrary
         public bool IsUnspecified => _searchContext.IsUnspecified();
         public string FullSearchQuery => _fullSearchQuery;
 
+        public void CommitRemoteQuery()
+        {
+            _fullSearchQuery = _searchField.text;
+            UpdateSearchText();
+        }
+
         public event Action<bool> OnSearchQueryUpdated;
 
         private void OnEnable()

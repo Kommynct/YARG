@@ -208,6 +208,7 @@ namespace YARG.Menu.MusicLibrary
         protected override void OnEnable()
         {
             base.OnEnable();
+            EnableRemoteLibrary();
 
             // Start Set marks the show as playing before opening Difficulty Select, and every way out of that menu
             // short of gameplay pops back here. Anything else that starts a show needs its own way to end it.
@@ -572,14 +573,19 @@ namespace YARG.Menu.MusicLibrary
             };
 
             // Disable shortcuts if there are less than 2 sort headers in the viewlist
-            HasSortHeaders = _sortedSongs is not null && _sortedSongs.Length > 1;
+            HasSortHeaders = !_remoteSource && _sortedSongs is not null && _sortedSongs.Length > 1;
 
             return viewList;
         }
 
         private List<ViewType> CreateNormalViewList()
         {
-            var list = new List<ViewType>();
+            if (_remoteSource) return CreateRemoteViewList();
+            var list = new List<ViewType>
+            {
+                new RemoteLibraryViewType("source", "YouTube Music", "Search videos and import generated charts", OpenRemoteLibrary)
+            };
+            _primaryHeaderIndex = 1;
             _totalSongCount = 0;
             _totalStarCount = 0;
             _allVisibleSongsGold = false;
@@ -1038,6 +1044,7 @@ namespace YARG.Menu.MusicLibrary
 
         protected void Update()
         {
+            UpdateRemoteLibrary();
             if (_needsNavigationSchemeRefresh && !IsNavigationSchemeBlocked())
             {
                 _needsNavigationSchemeRefresh = false;
@@ -1076,6 +1083,7 @@ namespace YARG.Menu.MusicLibrary
         protected override void OnDisable()
         {
             base.OnDisable();
+            DisableRemoteLibrary();
             SetSidebarDifficultiesVisible(false);
             Setlist.Changed -= OnSetlistChanged;
 

@@ -905,6 +905,13 @@ namespace YARG.Gameplay
             if (_type == BackgroundType.Video)
             {
                 _venueOutput.texture = _videoPlayer.targetTexture;
+                // VLC supplies the video's native texture size; Unity fits inside its target texture.
+                // Fit either texture into the existing venue surface without stretching its aspect ratio.
+                var aspect = _venueOutput.GetComponent<AspectRatioFitter>();
+                if (aspect == null) aspect = _venueOutput.gameObject.AddComponent<AspectRatioFitter>();
+                aspect.aspectMode = AspectRatioFitter.AspectMode.FitInParent;
+                if (_videoPlayer.targetTexture != null && _videoPlayer.targetTexture.height > 0)
+                    aspect.aspectRatio = (float)_videoPlayer.targetTexture.width / _videoPlayer.targetTexture.height;
                 _venueOutput.gameObject.SetActive(true);
                 _venueFadeOverlay.CrossFadeAlpha(0f, FADE_DURATION, true);
             }

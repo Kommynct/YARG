@@ -153,3 +153,11 @@ qodana.yaml
 __pycache__/
 *.py[cod]
 *$py.class
+
+# Remote library test harness and separately installed inference runtime
+!/Tests/RemoteLibrary/RemoteLibrary.Tests.csproj
+/Tests/RemoteLibrary/bin/
+/Tests/RemoteLibrary/obj/
+/Assets/StreamingAssets/ChartPlugins/*/runtime/
+
+!/Tests/RemoteLibrary/Compatibility.csproj

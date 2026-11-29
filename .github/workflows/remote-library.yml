@@ -1,0 +1,32 @@
+name: Remote library host tests
+on:
+  push:
+    branches: [remote-music-library]
+  pull_request:
+    paths:
+      - 'Assets/Script/RemoteLibrary/**'
+      - 'Assets/Script/Menu/MusicLibrary/**'
+      - 'Assets/StreamingAssets/ChartPlugins/**'
+      - 'Tests/RemoteLibrary/**'
+      - '.github/workflows/remote-library.yml'
+permissions:
+  contents: read
+jobs:
+  linux-host:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+          lfs: false
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - run: sudo apt-get update && sudo apt-get install -y ffmpeg
+      - run: dotnet build Tests/RemoteLibrary/Compatibility.csproj
+      - run: dotnet run --project Tests/RemoteLibrary/RemoteLibrary.Tests.csproj
+      - run: node --check Assets/StreamingAssets/ChartPlugins/Autochart/worker.cjs

@@ -150,8 +150,8 @@ namespace YARG.Menu.MusicLibrary
             }
 
             // Set help text for button views
-            _buttonHelpText.gameObject.SetActive(viewType is ButtonViewType);
-            if (viewType is ButtonViewType)
+            _buttonHelpText.gameObject.SetActive(viewType is ButtonViewType or RemoteLibraryViewType);
+            if (viewType is ButtonViewType or RemoteLibraryViewType)
             {
                 _buttonHelpText.text = viewType.GetSideText(selected);
             }

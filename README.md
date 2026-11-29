@@ -1,3 +1,5 @@
+> **Remote music library development fork:** Native search/import, isolated chart plugins, and the Autochart adapter are on this branch. See [setup and current limitations](Documentation/RemoteLibrary/README.md), [source audit](Documentation/RemoteLibrary/Architecture.md), and [verification status](Documentation/RemoteLibrary/Status.md). This is not a validated Unity release.
+
 <p align="center">
   <picture>
     <img alt="YARG Gameplay" src="./Images/Banner.png" width="100%">

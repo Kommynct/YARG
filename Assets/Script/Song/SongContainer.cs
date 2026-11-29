@@ -93,6 +93,7 @@ namespace YARG.Song
 
     public static class SongContainer
     {
+        private static readonly System.Threading.SemaphoreSlim _refreshGate = new(1, 1);
         private static SongCache _songCache = new();
         private static SortedSongs _sortedSongs = new();
         private static SongEntry[] _songs = Array.Empty<SongEntry>();
@@ -173,62 +174,74 @@ namespace YARG.Song
         public static async UniTask RunRefresh(bool quick, LoadingContext? context = null)
 #nullable disable
         {
-            var directories = new List<string>(SettingsManager.Settings.SongFolders);
-            string setlistPath = PathHelper.SetlistPath;
-            if (!string.IsNullOrEmpty(setlistPath) && !directories.Contains(setlistPath))
+            await _refreshGate.WaitAsync();
+            try
             {
-                directories.Add(setlistPath);
-            }
-
-            var stopwatch = System.Diagnostics.Stopwatch.StartNew();
-            var previousSongCache = _songCache;
-            SongCache refreshedSongCache = null;
-            var task = UniTask.RunOnThreadPool(() =>
-            {
-                refreshedSongCache = CacheHandler.RunScan(quick,
-                    PathHelper.SongCachePath,
-                    PathHelper.BadSongsPath,
-                    SettingsManager.Settings.UseFullDirectoryForPlaylists.Value,
-                    directories);
-            });
-
-            while (task.Status == UniTaskStatus.Pending)
-            {
-                if (context != null)
+                var directories = new List<string>(SettingsManager.Settings.SongFolders);
+                var remoteSongs = YARG.RemoteLibrary.RemoteLibraryRuntime.ManagedSongsRoot;
+                if (System.IO.Directory.Exists(remoteSongs) && !directories.Contains(remoteSongs))
+                    directories.Add(remoteSongs);
+                string setlistPath = PathHelper.SetlistPath;
+                if (!string.IsNullOrEmpty(setlistPath) && !directories.Contains(setlistPath))
                 {
-                    UpdateSongUi(context);
+                    directories.Add(setlistPath);
                 }
-                await UniTask.NextFrame();
+
+                var stopwatch = System.Diagnostics.Stopwatch.StartNew();
+                var previousSongCache = _songCache;
+                SongCache refreshedSongCache = null;
+                var task = UniTask.RunOnThreadPool(() =>
+                {
+                    refreshedSongCache = CacheHandler.RunScan(quick,
+                        PathHelper.SongCachePath,
+                        PathHelper.BadSongsPath,
+                        SettingsManager.Settings.UseFullDirectoryForPlaylists.Value,
+                        directories);
+                });
+
+                while (task.Status == UniTaskStatus.Pending)
+                {
+                    if (context != null)
+                    {
+                        UpdateSongUi(context);
+                    }
+                    await UniTask.NextFrame();
+                }
+                await task;
+
+                var updatedSongHashes = FindUpdatedSongHashes(previousSongCache, refreshedSongCache);
+                PlaylistContainer.ReplaceUpdatedSongHashes(updatedSongHashes);
+                _songCache = refreshedSongCache;
+
+                if (SettingsManager.Settings.Genrelizer.Value is GenrelizerMode.Genrelize && !GlobalVariables.OfflineMode)
+                {
+                    Genrelizer.GenrelizeAll(_songCache, false);
+                }
+                else if (SettingsManager.Settings.Genrelizer.Value is GenrelizerMode.Overgenrelize && !GlobalVariables.OfflineMode)
+                {
+                    Genrelizer.GenrelizeAll(_songCache, true);
+                }
+                else
+                {
+                    Genrelizer.DegenrelizeAll(_songCache);
+                }
+                SongSorting.SortEntries(_songCache, _sortedSongs);
+                FillContainers();
+                // After FillContainers, so Setlist.Changed subscribers resolve songs against the new library
+                Setlist.ReplaceUpdatedSongHashes(updatedSongHashes);
+                stopwatch.Stop();
+
+                YargLogger.LogFormatInfo("Scan time: {0}s", stopwatch.Elapsed.TotalSeconds);
+
+                // TODO: These should really be event-driven, not called directly from here
+                MusicLibraryMenu.SetReload(MusicLibraryReloadState.Full);
+                SongSources.LoadSprites(context);
+                CustomContentManager.Careers.RefreshSongEntries();
             }
-
-            var updatedSongHashes = FindUpdatedSongHashes(previousSongCache, refreshedSongCache);
-            PlaylistContainer.ReplaceUpdatedSongHashes(updatedSongHashes);
-            _songCache = refreshedSongCache;
-
-            if (SettingsManager.Settings.Genrelizer.Value is GenrelizerMode.Genrelize && !GlobalVariables.OfflineMode)
+            finally
             {
-                Genrelizer.GenrelizeAll(_songCache, false);
+                _refreshGate.Release();
             }
-            else if (SettingsManager.Settings.Genrelizer.Value is GenrelizerMode.Overgenrelize && !GlobalVariables.OfflineMode)
-            {
-                Genrelizer.GenrelizeAll(_songCache, true);
-            }
-            else
-            {
-                Genrelizer.DegenrelizeAll(_songCache);
-            }
-            SongSorting.SortEntries(_songCache, _sortedSongs);
-            FillContainers();
-            // After FillContainers, so Setlist.Changed subscribers resolve songs against the new library
-            Setlist.ReplaceUpdatedSongHashes(updatedSongHashes);
-            stopwatch.Stop();
-
-            YargLogger.LogFormatInfo("Scan time: {0}s", stopwatch.Elapsed.TotalSeconds);
-
-            // TODO: These should really be event-driven, not called directly from here
-            MusicLibraryMenu.SetReload(MusicLibraryReloadState.Full);
-            SongSources.LoadSprites(context);
-            CustomContentManager.Careers.RefreshSongEntries();
         }
 
         private static Dictionary<HashWrapper, HashWrapper> FindUpdatedSongHashes(

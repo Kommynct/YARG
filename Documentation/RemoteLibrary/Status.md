@@ -1,0 +1,86 @@
+# Implementation and verification status
+
+This is a native development branch, not a verified Unity build or finished release. The final objective is only partially verified: real inference and normal song loading have been exercised on Linux; gameplay/UI and a complete YouTube media download have not.
+
+## Phase 1 — repository audit and architecture
+
+Inspected pinned YARG dev/Core, Autochart, ArchiveTune, ArchiveTune core and morideobfuscator source before changing architecture. [Architecture.md](Architecture.md) records actual classes, paths, dependencies, licenses and the incremental plan. No headless API or Unity-compatible Kotlin library was assumed.
+
+Checks: source clones/submodules and entry-point inspection succeeded. The host initially lacked .NET, Node/npm tooling, gh and Unity; workspace-local SDK/tooling enabled host checks. Unity 6000.3.5f2 remains unavailable.
+
+Limitations/next step: Unity dependency/LFS restoration and game compilation are still required before a release.
+
+## Phase 2 — generic chart-generation plugin API
+
+Added language-independent v1 NDJSON manifests, discovery, explicit digest-based execution consent, capability declarations, model lifecycle requests, isolated processes, bounded messages, transport validation, cancellation/timeouts and path checks. [Protocol.md](Protocol.md) is the public interface. No Autochart classes are referenced by generic generation core; only the default selected plugin/model settings name the bundled first provider.
+
+Checks: discovery, registration, invalid manifest/version/path rejection, untrusted worker refusal, changed-worker consent invalidation, model install/update protocol, response identity validation, process quoting, live progress, cancellation and timeout tests pass. These protocol tests use an explicitly labeled test fixture, not fake AI inference.
+
+Limitations/next step: ordinary worker processes are crash isolation, not an OS privilege sandbox. Only reviewed, explicitly enabled code should execute. Windows/macOS process-tree behavior needs platform tests; Linux uses process-group termination. Manifest consent does not hash every installed dependency.
+
+## Phase 3 — Autochart plugin
+
+Bundled an independent MIT adapter, with separately installed pinned AGPL Autochart source, ONNX runtime/dependencies and separately downloaded licensed weights. Uses actual CLI job/result/events and upstream Demucs workspace helper. Exposes Fretformer 1/2, four guitar difficulties, CPU/auto/CUDA/WebGPU selection. Merges requested difficulty sections only when timing tracks match. Installs/verifies model packs with upstream catalog hashes/licenses.
+
+Checks: actual runtime installation and approximately 1.1 GiB Fretformer 2 model installation succeeded. A real CPU Expert inference on procedural audio/video completed, produced playable notes, packaged a video song, and passed the real Core scanner/chart/background loader. A Hard+Expert pure-tone test correctly failed validation because Hard contained no notes; no notes were fabricated. A separate musical multi-difficulty check is recorded below when complete.
+
+Limitations/next step: no GPU execution claim. Inpaint UI/model and lite model are not exposed. Upstream model quality, short/nonmusical inputs and long-song limits still apply. Native validation rejects empty requested difficulties. Model updates are to the plugin's declared pinned revision; no unattended latest-weight replacement.
+
+## Phase 4 — YouTube Music provider
+
+Added original C# WEB_REMIX video search, continuation parsing, title, artist/uploader, available album, duration, artwork and exact video identity. Search has no chart-generation dependency. It does not independently search for a replacement music video.
+
+Checks: parser fixtures cover initial/continuation responses, duplicate IDs, invalid IDs and metadata. Live native C# search and a continuation page passed against YouTube Music. yt-dlp metadata resolution for that exact returned video ID succeeded with 18 available formats.
+
+Limitations/next step: WEB_REMIX is a private endpoint and can change. Video results may provide an uploader rather than the musical artist, and no album. Search is unauthenticated; private/account-only catalog searching is not implemented. Authorized media login can use an explicitly selected exported cookies file, never automatic browser-cookie collection.
+
+## Phase 5 — media acquisition and importer
+
+Added exact-ID yt-dlp acquisition (as subsequently authorized by the user), explicit download-permission setting, optional cookies file, original-video identity confirmation and an alternate explicit local-original-video mapping. FFmpeg/FFprobe require both moving video and audio; output is Ogg Vorbis plus silent VP8 WebM and cover art. No audio-only fallback. Preparation pads audio against the source origin and carries delayed video through native millisecond offsets.
+
+Checks: actual FFmpeg preparation passes; downloader contract tests verify exact watch URL/no playlist/no ambient configuration. Actual yt-dlp resolution passed. Real acquisition from an explicitly mapped procedural original video went through actual inference and song packaging. Audio/video timeline lengths/start times agree within 50 ms in the baseline fixture; an original 500 ms video delay is preserved in metadata.
+
+Limitations/next step: a full remote-media download/import has not been performed. A complete authorized music-video download, including interruption/resume and authenticated failure cases, remains a release check. The local-original-video integration is not presented as proof that every YouTube selection can download.
+
+## Phase 6 — persistent cache and library registration
+
+Added dedicated managed song/job/model/plugin roots, bounded persistent queue, identity deduplication, settings/plugin/model fingerprints, per-file hash manifests, atomic completed-song publication, background recovery, retry and ownership-checked removal. The normal SongContainer scanner includes only the completed managed root. Refreshes are serialized with other library scans; scan failures propagate. Registration waits until the existing scanner actually finds the completed folder.
+
+Checks: duplicate selection, settings/model invalidation, incomplete/modified cache, interrupted journal recovery, registration acknowledgement/restart recovery and preservation of manual song folders pass. The real YARG.Core scanner and chart loader load the produced song and playable notes.
+
+Limitations/next step: no checkpointed inference resume; failed preparation/generation restarts. A changed fingerprint requires explicit removal/regeneration, preserving the previous completed song. Downloads can reuse yt-dlp partial files. Storage changes require restart and do not migrate prior imports. Queue concurrency is deliberately one inference/media job with capacity 32.
+
+## Phase 7 — existing native video playback
+
+Packages video.webm and native video_start_time/video_end_time/video_loop metadata. Reuses BackgroundManager/YargVideoPlayer for seeking, pause, restart and song-speed behavior. Adds texture/venue aspect fitting instead of a YouTube player. Explicit video end times prevent accidental short-video looping.
+
+Checks: actual video encoding, silent VP8 streams, aspect dimensions, timeline metadata and real Core background selection pass. Generated packages include the video and no embedded network player.
+
+Limitations/next step: Unity/VLC decoding, visible/audible synchronization, seeking, pause/restart, runtime speed changes and portrait/4:3 letterboxing have NOT been executed. The existing player's behavior cannot be certified from a headless Core test. Run the README playback checklist on Linux before considering this phase verified.
+
+## Phase 8 — native UI and background work
+
+Extends the existing MusicLibraryMenu partial class, SongSearchingField, ViewType/SongView list and navigation. Adds source/result rows, artwork, end-of-list continuation, queued/imported status, cancellation/retry/removal, plugin consent, runtime/model install/verification, model/device/difficulty choices, download permission, authentication-file selection and storage selection. No separate app, song-selection scene or gameplay mode.
+
+Checks: services and runtime bridge compile against actual Core. UI integration is source-reviewed and follows the existing list/search APIs. Expensive media/inference and cache recovery run outside the Unity main thread.
+
+Limitations/next step: UI code has not been compiled in Unity or interactively tested; layout, focus, controller navigation and artwork must be checked there. New UI strings are currently English literals and need localization. Automatic acquisition always begins when a result is selected; advanced scheduling/concurrency controls are not included. Runtime tools must already be installed/on PATH or configured.
+
+## Phase 9 — tests, docs and publication
+
+Added a host test executable, a .NET Standard 2.1 compatibility build, protocol/setup/architecture documentation and Linux GitHub Actions checks that do not download models or require Unity. Weights, inference runtimes, test-media scratch, credentials and signed media URLs are excluded from publication.
+
+Local evidence: the final source passes 43 host assertions, including background recovery and delayed-video normalization. The final .NET Standard 2.1 compatibility build passes with zero warnings/errors. Live search/pagination and real CPU Expert import passed independently. No Unity test result or finished Linux game binary is claimed.
+
+Next step: finish final host regression/compatibility runs, publish the branch, then build/run Unity and the authorized remote-download/GPU/playback checks above. A source fork is not a substitute for those release checks.
+
+## Final verification record
+
+- Final host suite: **43 assertions passed** on Linux (.NET 10, Node 24, FFmpeg/FFprobe).
+- Final .NET Standard 2.1 services/runtime bridge build against pinned YARG.Core: **0 warnings, 0 errors**.
+- Native C# live search: results, exact IDs and continuation page **passed**.
+- yt-dlp exact-ID metadata resolution: **passed**, 18 formats; no media download claimed.
+- Real Fretformer 2 CPU Expert -> generated video song -> Core scanner/chart/background selection: **passed** on an eight-second procedural fixture.
+- Hard+Expert pure-tone run: **rejected empty Hard difficulty**, correct validation behavior.
+- Musical Hard+Expert integration: in progress at the time of this record.
+- Unity build/UI/playback, GPU and complete remote media import: **not run**, remain release blockers.
