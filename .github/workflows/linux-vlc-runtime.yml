@@ -19,7 +19,7 @@ jobs:
             libvpx-dev libmatroska-dev libebml-dev libogg-dev libvorbis-dev libopus-dev \
             libplacebo-dev libgl-dev libegl-dev libgles2-mesa-dev libgbm-dev libdrm-dev libvulkan-dev \
             libx11-dev libx11-xcb-dev libxcb1-dev libxcb-shm0-dev libxcb-composite0-dev libxcb-xv0-dev \
-            libxcb-randr0-dev libxcb-xfixes0-dev libxcb-keysyms1-dev libxext-dev libxfixes-dev libxrandr-dev \
+            libxcb-randr0-dev libxcb-xfixes0-dev libxcb-xkb-dev libxcb-keysyms1-dev libxext-dev libxfixes-dev libxrandr-dev \
             libpulse-dev libasound2-dev libudev-dev libfreetype6-dev libfontconfig1-dev libfribidi-dev libharfbuzz-dev
       - uses: actions/cache@v4
         id: runtime-cache
