@@ -141,6 +141,17 @@ def dependencies(path):
             bundle(dependency)
 
 
+# HIDrogen and LibVLCSharp load these through managed native imports. They
+# need explicit roots even when no staged ELF lists them in DT_NEEDED.
+loader_cache = run('ldconfig', '-p', capture=True).splitlines()
+for soname in ['libhidapi-hidraw.so.0', 'libvlc.so.5']:
+    candidates = [line.split(' => ', 1)[1].strip() for line in loader_cache
+                  if line.strip().startswith(soname + ' ') and 'x86-64' in line and ' => ' in line]
+    if not candidates:
+        raise RuntimeError('Missing managed native dependency: ' + soname)
+    bundle(candidates[0])
+
+
 for tool in ['ffmpeg', 'ffprobe']:
     location = shutil.which(tool)
     if not location:
@@ -173,6 +184,9 @@ if [ "${1:-}" = "--yarg-package-check" ]; then
     test -x "$APPDIR/usr/lib/yarg/YARG"
     test -f "$APPDIR/usr/lib/yarg/UnityPlayer.so"
     test -f "$APPDIR/usr/lib/yarg/YARG_Data/StreamingAssets/ChartPlugins/Autochart/worker.cjs"
+    test -f "$APPDIR/usr/lib/libhidapi-hidraw.so.0"
+    test -f "$APPDIR/usr/lib/libvlc.so.5"
+    python3 -c 'import ctypes; ctypes.CDLL("libhidapi-hidraw.so.0"); ctypes.CDLL("libvlc.so.5")'
     node --version
     ffmpeg -version
     ffprobe -version
