@@ -237,6 +237,14 @@ exec ./YARG "$@"
 # libraries/tools. Never replace a required source archive with a URL-only offer.
 source_root = staging / 'corresponding-source'
 source_root.mkdir()
+for name in ['vlc-unity-source', 'libvlcsharp-source']:
+    source_file = download(lock[name], source_root / (name + '.tar.gz'))
+    with tarfile.open(source_file) as archive:
+        root_name = archive.getnames()[0].split('/')[0]
+        license_member = archive.getmember(root_name + '/LICENSE')
+        if license_member.size > 1024 * 1024:
+            raise RuntimeError('Unexpected upstream license size.')
+        (notices / (name + '-LICENSE')).write_bytes(archive.extractfile(license_member).read())
 source_packages = set()
 shutil.copy2(vlc_runtime / 'VLC-source.tar.gz', source_root / 'VLC-source.tar.gz')
 shutil.copy2(vlc_runtime / 'NATIVE-BUILD-INFO.json', source_root / 'VLC-build-info.json')
@@ -254,7 +262,7 @@ run('git', 'archive', '--format=tar.gz', '--output=' + str(source_root / 'YARG-s
 run('git', 'archive', '--format=tar.gz', '--output=' + str(source_root / 'YARG.Core-source.tar.gz'), 'HEAD', cwd=repo / 'YARG.Core')
 source_manifest = {'binaryPackages': sorted(packages), 'sourcePackages': sorted(source_packages), 'tools': lock, 'vlcRuntime': vlc_info}
 (source_root / 'manifest.json').write_text(json.dumps(source_manifest, indent=2) + '\n')
-(notices / 'SOURCE-ACCESS.txt').write_text('Matching distro-library and YARG/Core source archives accompany this AppImage in the same Actions artifact.\nNode source is available at https://nodejs.org/dist/v' + lock['node']['version'] + '/node-v' + lock['node']['version'] + '.tar.xz\nyt-dlp source: https://github.com/yt-dlp/yt-dlp/tree/' + yt_version + '\nNo chart-model weights or Autochart runtime binaries are bundled.\n')
+(notices / 'SOURCE-ACCESS.txt').write_text('Matching VideoLAN, distro-library and YARG/Core source archives accompany this AppImage in the same Actions artifact.\nNode source is available at https://nodejs.org/dist/v' + lock['node']['version'] + '/node-v' + lock['node']['version'] + '.tar.xz\nyt-dlp source: https://github.com/yt-dlp/yt-dlp/tree/' + yt_version + '\nNo chart-model weights or Autochart runtime binaries are bundled.\n')
 commit = run('git', 'rev-parse', 'HEAD', cwd=repo, capture=True).strip()
 (output / 'BUILD-INFO.json').write_text(json.dumps({'commit': commit, 'unityVersion': '6000.3.5f2', 'target': 'StandaloneLinux64', 'tools': lock, 'hostPrerequisites': ['Python 3', 'git', 'modern x86_64 Linux graphics/audio drivers'], 'verification': 'Packaging check only; interactive gameplay requires a separate test.'}, indent=2) + '\n')
 appimage = output / ('YARG-RemoteLibrary-' + commit[:8] + '-x86_64.AppImage')

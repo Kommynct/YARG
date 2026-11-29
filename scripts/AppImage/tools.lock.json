@@ -18,5 +18,15 @@
     "version": "24.12.0",
     "url": "https://nodejs.org/dist/v24.12.0/node-v24.12.0-linux-x64.tar.xz",
     "sha256": "bdebee276e58d0ef5448f3d5ac12c67daa963dd5e0a9bb621a53d1cefbc852fd"
+  },
+  "vlc-unity-source": {
+    "version": "5f3bb75e51ab79f4020c6d5ef0c9749ce4f2bb3b",
+    "url": "https://codeload.github.com/videolan/vlc-unity/tar.gz/5f3bb75e51ab79f4020c6d5ef0c9749ce4f2bb3b",
+    "sha256": "6f4986bfd6f8cc7bbbd4b0320fd8f57ca1d08b293ac7127062c633026228fa81"
+  },
+  "libvlcsharp-source": {
+    "version": "333a98a54095c94c966c4fca117cd11cffeee919",
+    "url": "https://codeload.github.com/videolan/libvlcsharp/tar.gz/333a98a54095c94c966c4fca117cd11cffeee919",
+    "sha256": "7c1a5e65ab3f56246aad141985973fd65b9dd634266e1f37dfaff419b72d5a0f"
   }
 }
