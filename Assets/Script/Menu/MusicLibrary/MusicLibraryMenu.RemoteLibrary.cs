@@ -42,6 +42,11 @@ namespace YARG.Menu.MusicLibrary
         private CancellationTokenSource _remoteOperationCancellation;
         private readonly List<RemoteTrack> _remoteTracks = new List<RemoteTrack>();
         private readonly Dictionary<string, Sprite> _remoteArtwork = new Dictionary<string, Sprite>();
+        private readonly Dictionary<string, long> _remoteArtworkUse = new Dictionary<string, long>();
+        private readonly HashSet<string> _remoteArtworkPending = new HashSet<string>();
+        private readonly HashSet<string> _remoteArtworkFailed = new HashSet<string>();
+        private CancellationTokenSource _remoteArtworkCancellation;
+        private long _remoteArtworkClock;
         private RemoteLibraryRuntime _remote;
         private void OpenRemoteLibrary()
         {
@@ -64,7 +69,7 @@ namespace YARG.Menu.MusicLibrary
             if (query != _remoteQuery || force && _remoteTracks.Count == 0)
             {
                 _remoteQuery = query;
-                _remoteTracks.Clear(); _remoteContinuation = null;
+                _remoteTracks.Clear(); _remoteContinuation = null; _remoteArtworkFailed.Clear();
                 SearchRemote(false).Forget();
             }
             RequestViewListUpdate();
@@ -86,7 +91,6 @@ namespace YARG.Menu.MusicLibrary
                 {
                     if (_remoteTracks.Any(t => t.Identity == track.Identity)) continue;
                     _remoteTracks.Add(track);
-                    if (_remoteArtwork.Count < 64) LoadRemoteArtwork(track, cancel.Token).Forget();
                 }
                 _remoteContinuation = page.Continuation;
                 _remoteMessage = string.IsNullOrWhiteSpace(_remoteQuery) ? "Enter a song or artist in the existing search field." :
@@ -96,23 +100,54 @@ namespace YARG.Menu.MusicLibrary
             catch (Exception ex) { _remoteMessage = "Search failed: " + ex.Message; }
             finally { if (_remoteSearchCancellation == cancel) { _remoteSearching = false; RemoteChanged(); } }
         }
+        private Sprite GetRemoteArtwork(RemoteTrack track)
+        {
+            if (_remoteArtwork.TryGetValue(track.Identity, out var artwork))
+            {
+                _remoteArtworkUse[track.Identity] = ++_remoteArtworkClock;
+                return artwork;
+            }
+            // ViewObject requests icons for visible rows. Keep requests bounded and
+            // coalesced, rather than downloading thumbnails for every accumulated page.
+            if (_remoteArtworkPending.Count >= 8 || _remoteArtworkFailed.Contains(track.Identity) ||
+                !_remoteArtworkPending.Add(track.Identity)) return null;
+            if (_remoteArtworkCancellation == null || _remoteArtworkCancellation.IsCancellationRequested)
+            {
+                _remoteArtworkCancellation?.Dispose();
+                _remoteArtworkCancellation = new CancellationTokenSource();
+            }
+            LoadRemoteArtwork(track, _remoteArtworkCancellation.Token).Forget();
+            return null;
+        }
         private async UniTaskVoid LoadRemoteArtwork(RemoteTrack track, CancellationToken token)
         {
-            if (_remoteArtwork.ContainsKey(track.Identity) || !Uri.TryCreate(track.ArtworkUrl, UriKind.Absolute, out var url) || url.Scheme != "https") return;
-            // Only YouTube artwork hosts, never arbitrary URLs from a network response.
-            if (!(url.Host.EndsWith(".ytimg.com", StringComparison.Ordinal) || url.Host.EndsWith(".googleusercontent.com", StringComparison.Ordinal))) return;
             try
             {
+                if (!Uri.TryCreate(track.ArtworkUrl, UriKind.Absolute, out var url) || url.Scheme != "https" ||
+                    !(url.Host.EndsWith(".ytimg.com", StringComparison.Ordinal) || url.Host.EndsWith(".googleusercontent.com", StringComparison.Ordinal)))
+                {
+                    _remoteArtworkFailed.Add(track.Identity);
+                    return;
+                }
                 using var request = UnityWebRequestTexture.GetTexture(url.AbsoluteUri);
                 request.timeout = 15;
                 await request.SendWebRequest().WithCancellation(token);
-                if (this == null || !isActiveAndEnabled || _remoteArtwork.Count >= 64) return;
+                token.ThrowIfCancellationRequested();
                 var texture = DownloadHandlerTexture.GetContent(request);
+                if (this == null || !isActiveAndEnabled) { Destroy(texture); return; }
+                if (_remoteArtwork.Count >= 64)
+                {
+                    var oldest = _remoteArtworkUse.OrderBy(pair => pair.Value).First().Key;
+                    var evicted = _remoteArtwork[oldest];
+                    _remoteArtwork.Remove(oldest); _remoteArtworkUse.Remove(oldest);
+                    Destroy(evicted.texture); Destroy(evicted);
+                }
                 _remoteArtwork[track.Identity] = Sprite.Create(texture, new Rect(0, 0, texture.width, texture.height), new Vector2(.5f, .5f));
-                RemoteChanged();
+                _remoteArtworkUse[track.Identity] = ++_remoteArtworkClock;
             }
             catch (OperationCanceledException) { }
-            catch (Exception) { /* Artwork failure must not replace the original gameplay video. */ }
+            catch (Exception) { if (!token.IsCancellationRequested) _remoteArtworkFailed.Add(track.Identity); }
+            finally { _remoteArtworkPending.Remove(track.Identity); RemoteChanged(); }
         }
         private List<ViewType> CreateRemoteViewList()
         {
@@ -137,7 +172,7 @@ namespace YARG.Menu.MusicLibrary
                     list.Add(new RemoteLibraryViewType(track.Identity, track.Title,
                         track.Artist + " · " + track.Album + " · " + duration + " · " + status,
                         () => { try { _remote.Queue.Enqueue(captured); } catch (Exception ex) { _remoteMessage = ex.Message; } RemoteChanged(); },
-                        art: () => _remoteArtwork.TryGetValue(captured.Identity, out var art) ? art : null));
+                        art: () => GetRemoteArtwork(captured)));
                 }
                 if (!string.IsNullOrEmpty(_remoteContinuation))
                     list.Add(new RemoteLibraryViewType("more", _remoteSearching ? "Loading…" : "More videos", "Results load as you scroll", () => SearchRemote(true).Forget()));
@@ -286,9 +321,10 @@ namespace YARG.Menu.MusicLibrary
         private void DisableRemoteLibrary()
         {
             _remoteSearchCancellation?.Cancel();
+            _remoteArtworkCancellation?.Cancel();
             if (_remote != null) _remote.Queue.Changed -= RemoteChanged;
             foreach (var art in _remoteArtwork.Values) { Destroy(art.texture); Destroy(art); }
-            _remoteArtwork.Clear();
+            _remoteArtwork.Clear(); _remoteArtworkUse.Clear(); _remoteArtworkFailed.Clear();
         }
     }
 }
