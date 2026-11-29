@@ -9,6 +9,11 @@ on:
         description: Successful Linux test AppImage workflow run ID
         required: true
         type: string
+      navigation:
+        description: Optional JSON array of click/key/type/wait actions in the isolated display
+        required: false
+        default: '[]'
+        type: string
 permissions:
   contents: read
   actions: read
@@ -37,6 +42,8 @@ jobs:
           gh run download "$BUILD_RUN" --repo "$GITHUB_REPOSITORY" --pattern 'YARG-Linux-test-AppImage-*' --dir downloaded
           (cd downloaded && sha256sum --check SHA256SUMS)
       - name: Launch the AppImage under software OpenGL and capture evidence
+        env:
+          YARG_UI_ACTIONS: ${{ inputs.navigation }}
         run: bash Tests/RemoteLibrary/launch-appimage.sh downloaded
       - name: Upload launch log and virtual-display screenshot
         if: always()

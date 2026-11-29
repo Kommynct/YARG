@@ -44,6 +44,9 @@ for attempt in {1..90}; do
         ffmpeg -nostdin -hide_banner -loglevel error -y -f x11grab -video_size 1280x720 \
             -i "$DISPLAY" -frames:v 1 "launch-evidence/screen-${attempt}.png"
     fi
+    if (( attempt == 30 )); then
+        python3 Tests/RemoteLibrary/drive-yarg-ui.py
+    fi
     sleep 1
 done
 test -s "$log_file"
@@ -55,5 +58,5 @@ if rg -n 'DllNotFoundException|EntryPointNotFoundException|TypeLoadException|Mis
     exit 1
 fi
 xdotool search --onlyvisible --name 'YARG' > launch-evidence/windows.txt
-printf '%s\n' 'The real player stayed alive for 90 seconds and exposed a visible YARG window.' \
+printf '%s\n' 'The real player stayed alive for at least 90 seconds and exposed a visible YARG window.' \
     'Inspect the captured screen and log; this check does not verify gameplay.' > launch-evidence/RESULT.txt
