@@ -12,7 +12,7 @@ mkdir -p launch-evidence
 log_file="$PWD/launch-evidence/Player.log"
 export DISPLAY=:99 LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=llvmpipe
 export APPIMAGE_EXTRACT_AND_RUN=1
-Xvfb "$DISPLAY" -screen 0 1280x720x24 -ac > launch-evidence/Xvfb.log 2>&1 &
+Xvfb "$DISPLAY" -screen 0 1280x720x24 -nolisten tcp -ac > launch-evidence/Xvfb.log 2>&1 &
 display_pid=$!
 player_pid=''
 cleanup() {
