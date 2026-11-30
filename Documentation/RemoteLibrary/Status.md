@@ -272,3 +272,24 @@ VideoPlayer path. Late preparation seeks to the current song timeline. Optional
 `YARG_VIDEO_DIAGNOSTICS=1` logs native video/audio clock samples without media
 contents. The strengthened cloud test must reject black/static gameplay
 backgrounds; the corrected build and video rerun remain required.
+
+The `630bbc7` build succeeded in
+[run 46488760582](https://github.com/minkytown/YARG/actions/runs/46488760582).
+The independent procedural playback regression
+[46491780238](https://github.com/minkytown/YARG/actions/runs/46491780238)
+showed visible moving video, but failed its timing gate. The new observed
+exception identifies the original black-video cause: the SDK's `OpenAsync`
+calls `libvlc_parser_queue`, which the pinned VLC runtime does not export.
+The wrapper previously discarded that task's exception. Runtime recovery
+rendered the same file through Unity VideoPlayer, where the `time` getter
+retained its last seek value during playback. Therefore those timing samples
+cannot establish presentation alignment.
+
+Local video now uses the existing non-parsing VLC `Open` API and the native
+player's length, avoiding parser-dependent metadata. The exact runtime header
+documents microsecond units for player length/time. Pausing uses the actual
+SDK's idempotent `SetPause(true)`. Unity fallback receives the song audio clock
+through its supported external-reference-time API; diagnostic timestamps use
+`frameReady` frame positions for the prepared constant-frame-rate test media.
+The clock gate is unchanged. New player build and both playback/full original
+video tests are still required.

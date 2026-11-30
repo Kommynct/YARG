@@ -365,6 +365,7 @@ public class YargVideoPlayer : MonoBehaviour
     public void Prepare()
     {
         _preparing = true;
+        _unityPresentedTime = -1;
 #if VLC_SUPPORTED
         if (usingVlc)
         {
