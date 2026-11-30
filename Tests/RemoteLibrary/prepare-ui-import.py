@@ -80,5 +80,10 @@ settings = {
     'Generation': {'PluginId': 'org.yarg.autochart', 'ModelId': 'autochart.fretformer.v2-onnx',
                    'Instruments': ['five-fret-guitar'], 'Difficulties': ['expert'], 'Device': 'cpu', 'Seed': 12345}
 }
+cookies = pathlib.Path(os.environ.get('YARG_CI_COOKIES_FILE', '/nonexistent/yarg-cookies'))
+if cookies.is_file():
+    if cookies.stat().st_mode & 0o077:
+        raise RuntimeError('CI authentication file must have private permissions.')
+    settings['YtDlpCookiesFile'] = str(cookies.resolve())
 (profile / 'remote-library.json').write_text(json.dumps(settings, indent=2) + '\n')
 print('Prepared the real plugin/model and an exact-video acquisition guard.', flush=True)

@@ -55,3 +55,30 @@ that exact imported directory. The chart, media, artwork and INI file hashes
 must match the completed import. Inspect `native-import-result.json`,
 `native-gameplay.json`, screenshots and the actual player log together: entering
 gameplay alone does not establish video visibility, scoring or synchronization.
+
+`Tests/RemoteLibrary/scenarios/crab-rave.json` contains the native UI scenario
+for the explicitly authorized video `LDU_Txk06tM`: create/connect YARG's existing
+bot, open Quickplay and YouTube Music, search, select the video, wait for normal
+library registration, and enter normal Quickplay. Set `duration_seconds` to 300
+to capture the song's gameplay and results. This requires inspecting the actual
+results, not merely checking the launch job's process status.
+
+### Authentication on hosted runners
+
+The actual anonymous Crab Rave test reached acquisition but YouTube rejected
+the GitHub runner with “Sign in to confirm you're not a bot.” The application
+already accepts an explicitly selected Netscape cookie file in native import
+settings. For the same authenticated path in CI, add a repository Actions secret
+named `YOUTUBE_COOKIES` containing a YouTube-only Netscape export, following
+[yt-dlp's official export instructions](https://github.com/yt-dlp/yt-dlp/wiki/Extractors#exporting-youtube-cookies).
+Do not put session cookies in workflow inputs, source files or issue comments.
+
+The setup step validates the file format and rejects non-YouTube domains. It
+writes the secret to runner temporary storage with mode 0600; only the file path
+reaches the player. A cleanup step removes it even when the test fails. Cookies
+and weights are excluded from evidence artifacts. An absent secret tests the
+anonymous path; an expired/rejected session still fails the real acquisition.
+Providing authentication does not guarantee that YouTube will accept a hosted
+runner. If it does not, an explicitly supplied authorized original can exercise
+the separate local-media acquisition source, but that must be reported as a
+local-media test rather than a successful YouTube download.

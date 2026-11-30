@@ -61,13 +61,22 @@ jobs:
           [[ "$build_commit" =~ ^[a-f0-9]{40}$ ]]
           gh run download "$BUILD_RUN" --repo "$GITHUB_REPOSITORY" --name "YARG-Linux-test-AppImage-$build_commit" --dir downloaded
           (cd downloaded && sha256sum --check SHA256SUMS)
+      - name: Prepare optional encrypted YouTube authentication
+        if: inputs.prepare_charting
+        env:
+          YOUTUBE_COOKIES: ${{ secrets.YOUTUBE_COOKIES }}
+        run: python3 Tests/RemoteLibrary/prepare-ci-auth.py
       - name: Launch the AppImage under software OpenGL and capture evidence
         env:
           YARG_UI_ACTIONS: ${{ inputs.navigation }}
           YARG_CI_PREPARE_CHARTING: ${{ inputs.prepare_charting }}
           YARG_CI_VIDEO_ID: ${{ inputs.authorized_video }}
           YARG_CI_LAUNCH_SECONDS: ${{ inputs.duration_seconds }}
+          YARG_CI_COOKIES_FILE: ${{ runner.temp }}/yarg-youtube-cookies.txt
         run: bash Tests/RemoteLibrary/launch-appimage.sh downloaded
+      - name: Remove temporary YouTube authentication
+        if: always()
+        run: rm -f "$RUNNER_TEMP/yarg-youtube-cookies.txt"
       - name: Upload launch log and virtual-display screenshot
         if: always()
         uses: actions/upload-artifact@v4

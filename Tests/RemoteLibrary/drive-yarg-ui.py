@@ -81,6 +81,11 @@ def wait_for_native_import(timeout):
                     'modelRevision': job.get('ModelRevision'), 'files': job.get('Files')}, indent=2) + '\n')
                 return
             if stage in (8, 9, 10, 'Failed', 'Cancelled', 'Interrupted'):
+                pathlib.Path('launch-evidence/native-import-failure.json').write_text(json.dumps({
+                    'videoId': expected, 'stage': stage, 'error': job.get('Error')}, indent=2) + '\n')
+                subprocess.run(['ffmpeg', '-nostdin', '-hide_banner', '-loglevel', 'error', '-y',
+                    '-f', 'x11grab', '-video_size', '1280x720', '-i', ':99', '-frames:v', '1',
+                    'launch-evidence/native-import-failure.png'], check=True)
                 raise RuntimeError('Actual native import failed: ' + str(job.get('Error')))
         elif time.monotonic() >= creation_deadline:
             raise RuntimeError('The native UI did not enqueue the selected video.')
