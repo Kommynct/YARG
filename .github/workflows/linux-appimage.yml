@@ -84,6 +84,12 @@ jobs:
         run: |
           dotnet build Tests/RemoteLibrary/Compatibility.csproj
           dotnet run --project Tests/RemoteLibrary/RemoteLibrary.Tests.csproj
+      - name: Restore exact Unity NuGet package cache
+        id: nuget-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: Assets/Packages
+          key: nuget-unity-v1-${{ runner.os }}-${{ hashFiles('Assets/packages.config', 'Assets/NuGet.config') }}
       - name: Restore actual Unity NuGet dependencies
         run: |
           dotnet tool install NuGetForUnity.Cli --version 4.5.0 --tool-path "$RUNNER_TEMP/nuget-cli"
@@ -94,6 +100,12 @@ jobs:
           done
         env:
           DOTNET_ROLL_FORWARD: Major
+      - name: Save verified Unity NuGet packages independently of the player build
+        if: steps.nuget-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: Assets/Packages
+          key: ${{ steps.nuget-cache.outputs.cache-primary-key }}
       - name: Restore Unity import and shader cache
         id: library-cache
         uses: actions/cache/restore@v4
