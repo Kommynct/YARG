@@ -97,7 +97,10 @@ for index, action in enumerate(actions, 1):
     elif operation == 'wait_import':
         wait_for_native_import(value)
     elif operation == 'type':
-        subprocess.run(['xdotool', 'type', '--clearmodifiers', '--delay', '150', '--', value], check=True)
+        # Paste through the real X11 clipboard. Unity's frame-based text input
+        # can miss synthetic press/release pairs during software rendering.
+        subprocess.run(['xclip', '-selection', 'clipboard'], input=value, text=True, check=True)
+        subprocess.run(['xdotool', 'key', '--clearmodifiers', '--delay', '150', 'ctrl+v'], check=True)
     else:
         time.sleep(value)
     time.sleep(1)
