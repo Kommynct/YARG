@@ -217,3 +217,27 @@ Smaller sources are not enlarged. Real FFmpeg progress feeds the existing import
 queue. A 4K fixture regression verifies output dimensions, aspect ratio and
 progress; the existing delayed-video test continues to check timing. This fix
 requires its cloud tests, updated player build and a fresh full gameplay run.
+
+The v2 NuGet restore subsequently timed out repeatedly. The exact installed
+NuGetForUnity 4.5.0 implements v3 feeds; the fork now uses the official v3 index
+and caches `Assets/Packages` by the pinned package/configuration hashes. The
+actual Unity player and AppImage at `ef97232` built successfully in
+[run 46399303493](https://github.com/minkytown/YARG/actions/runs/46399303493).
+
+The full native test
+[46401979409](https://github.com/minkytown/YARG/actions/runs/46401979409)
+downloaded the selected video in eight seconds, prepared its media in about
+5 minutes 28 seconds, ran real Fretformer generation in about 2 minutes 54
+seconds, and atomically published the song. It then timed out in Registration.
+The shorter five-minute probe ended during preparation; it did not establish
+that conversion was stuck. The full log supplies the actual stage timings.
+
+The registration defect is a null loading-screen context:
+`SongContainer.RunRefresh(false)` completes the scan, then calls
+`SongSources.LoadSprites(null)`, which unconditionally dereferenced that context
+before acknowledging the import. The next fix makes the loading-text update
+optional while keeping real source-icon loading. Registration failures become
+persistent retryable errors with logged exceptions, and retry reuses the valid
+completed package. Worker progress is journaled at a bounded rate so diagnostic
+readers can observe actual model-stage detail. The native registration/gameplay
+rerun remains required; no successful Crab Rave gameplay is claimed yet.

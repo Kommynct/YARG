@@ -310,11 +310,21 @@ namespace YARG.Menu.MusicLibrary
                 {
                     if (SongContainer.UnfilteredSongs.Any(song => Path.GetFullPath(song.SortBasedLocation).TrimEnd(Path.DirectorySeparatorChar) == Path.GetFullPath(job.SongDirectory).TrimEnd(Path.DirectorySeparatorChar)))
                         _remote.Queue.MarkRegistered(job.Id);
-                    else _remoteMessage = "YARG scanner rejected imported song: " + job.Track.Title + ". See badsongs log.";
+                    else
+                    {
+                        _remoteMessage = "YARG scanner rejected imported song: " + job.Track.Title + ". See badsongs.txt in the settings folder.";
+                        _remote.Queue.MarkRegistrationFailed(job.Id, _remoteMessage);
+                        YargLogger.LogError(_remoteMessage);
+                    }
                 }
                 if (this != null && isActiveAndEnabled) { YARG.Menu.Filters.FiltersMenu.RefreshActiveFilterPredicate(); UpdateSearch(true); }
             }
-            catch (Exception ex) { _remoteMessage = "Library registration failed: " + ex.Message; }
+            catch (Exception ex)
+            {
+                _remoteMessage = "Library registration failed: " + ex.Message;
+                foreach (var job in waiting) _remote.Queue.MarkRegistrationFailed(job.Id, _remoteMessage);
+                YargLogger.LogException(ex, "Remote song library registration failed.");
+            }
             finally { _remoteRegistering = false; RemoteChanged(); }
         }
         private void EnableRemoteLibrary()
