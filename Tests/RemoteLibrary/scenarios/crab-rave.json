@@ -126,6 +126,9 @@
     "key": "Return"
   },
   {
+    "wait_gameplay": 60
+  },
+  {
     "wait": 30
   },
   {
