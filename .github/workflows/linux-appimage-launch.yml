@@ -19,6 +19,11 @@ on:
         required: false
         default: false
         type: boolean
+      prepare_video_fixture:
+        description: Procedural local-song video playback regression only (not the real import test)
+        required: false
+        default: false
+        type: boolean
       authorized_video:
         description: Exact authorized video ID (required when preparing charting)
         required: false
@@ -70,6 +75,7 @@ jobs:
         env:
           YARG_UI_ACTIONS: ${{ inputs.navigation }}
           YARG_CI_PREPARE_CHARTING: ${{ inputs.prepare_charting }}
+          YARG_CI_VIDEO_FIXTURE: ${{ inputs.prepare_video_fixture }}
           YARG_CI_VIDEO_ID: ${{ inputs.authorized_video }}
           YARG_CI_LAUNCH_SECONDS: ${{ inputs.duration_seconds }}
           YARG_CI_COOKIES_FILE: ${{ runner.temp }}/yarg-youtube-cookies.txt

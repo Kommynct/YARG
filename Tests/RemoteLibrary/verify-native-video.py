@@ -8,7 +8,7 @@ import subprocess
 
 if os.environ.get('GITHUB_ACTIONS') != 'true':
     raise SystemExit('Run this check only in GitHub Actions.')
-if os.environ.get('YARG_CI_PREPARE_CHARTING') != 'true':
+if os.environ.get('YARG_CI_PREPARE_CHARTING') != 'true' and os.environ.get('YARG_CI_VIDEO_FIXTURE') != 'true':
     raise SystemExit(0)
 root = pathlib.Path('launch-evidence')
 frames = []

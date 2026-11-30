@@ -1,0 +1,92 @@
+[
+  {
+    "click": [
+      735,
+      537
+    ]
+  },
+  {
+    "click": [
+      205,
+      376
+    ]
+  },
+  {
+    "click": [
+      1015,
+      53
+    ]
+  },
+  {
+    "click": [
+      385,
+      185
+    ]
+  },
+  {
+    "click": [
+      35,
+      53
+    ]
+  },
+  {
+    "click": [
+      205,
+      285
+    ]
+  },
+  {
+    "click": [
+      635,
+      52
+    ]
+  },
+  {
+    "type": "Native Video Fixture"
+  },
+  {
+    "click": [
+      970,
+      500
+    ]
+  },
+  {
+    "click": [
+      100,
+      218
+    ]
+  },
+  {
+    "key": "Return"
+  },
+  {
+    "wait_gameplay": 60
+  },
+  {
+    "wait": 30
+  },
+  {
+    "key": "Escape"
+  },
+  {
+    "wait": 3
+  },
+  {
+    "key": "space"
+  },
+  {
+    "wait": 15
+  },
+  {
+    "key": "Escape"
+  },
+  {
+    "key": "Down"
+  },
+  {
+    "key": "Return"
+  },
+  {
+    "wait": 15
+  }
+]

@@ -60,6 +60,19 @@ gameplay alone does not establish video visibility, scoring or synchronization.
 The audio check measures non-silent output from the game's virtual PulseAudio
 sink during gameplay and stores only RMS levels, not a recording of the song.
 
+The video check requires visible detail and changes across multiple captured
+gameplay backgrounds. `native-video.json` also records opt-in native video/audio
+clock samples, including pause and restart. Its one-second maximum clock-error
+gate detects gross drift; it does not certify frame-perfect synchronization or
+physical display/audio latency. Inspect the actual video screenshots as well.
+
+For an independent playback regression, enable `prepare_video_fixture` instead
+of `prepare_charting`, and use `scenarios/video-playback.json`. This creates a
+procedural test-pattern video, tone and hand-authored chart in the isolated
+runner's normal song directory. It requires the same real native playback,
+audio and video checks. It does **not** test YouTube, importing or AI generation
+and cannot replace the real authorized Crab Rave workflow.
+
 `Tests/RemoteLibrary/scenarios/crab-rave.json` contains the native UI scenario
 for the explicitly authorized video `LDU_Txk06tM`: create/connect YARG's existing
 bot, open Quickplay and YouTube Music, search, select the video, wait for normal

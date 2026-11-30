@@ -21,6 +21,13 @@ mkdir -p launch-evidence
 log_file="$PWD/launch-evidence/Player.log"
 export YARG_CI_PROFILE_ROOT="$PWD/work/ci-player-profile"
 mkdir -p "$YARG_CI_PROFILE_ROOT"
+if [[ "${YARG_CI_VIDEO_FIXTURE:-false}" == true ]]; then
+    if [[ "${YARG_CI_PREPARE_CHARTING:-false}" == true ]]; then
+        echo 'Choose either the procedural playback test or real charting/import.' >&2
+        exit 1
+    fi
+    python3 Tests/RemoteLibrary/prepare-video-fixture.py "$YARG_CI_PROFILE_ROOT"
+fi
 if [[ "${YARG_CI_PREPARE_CHARTING:-false}" == true ]]; then
     mkdir -p work/ci-appimage-unpacked
     (cd work/ci-appimage-unpacked && env -u APPIMAGE_EXTRACT_AND_RUN "${images[0]}" --appimage-extract > /dev/null)
@@ -70,6 +77,8 @@ for (( attempt=1; attempt<=observation_seconds; attempt++ )); do
 done
 if [[ "${YARG_CI_PREPARE_CHARTING:-false}" == true ]]; then
     test -s launch-evidence/native-import-result.json
+fi
+if [[ "${YARG_CI_PREPARE_CHARTING:-false}" == true || "${YARG_CI_VIDEO_FIXTURE:-false}" == true ]]; then
     test -s launch-evidence/native-gameplay.json
     test -s launch-evidence/native-audio.json
     python3 Tests/RemoteLibrary/verify-native-video.py
@@ -83,7 +92,10 @@ if rg -n 'DllNotFoundException|EntryPointNotFoundException|TypeLoadException|Mis
     exit 1
 fi
 xdotool search --onlyvisible --name 'YARG' > launch-evidence/windows.txt
-if [[ "${YARG_CI_PREPARE_CHARTING:-false}" == true ]]; then
+if [[ "${YARG_CI_VIDEO_FIXTURE:-false}" == true ]]; then
+    printf '%s\n' 'Verified procedural local-song video playback, native audio, pause/restart and clock alignment.' \
+        'This fixture does not test YouTube search, acquisition or AI generation.' > launch-evidence/RESULT.txt
+elif [[ "${YARG_CI_PREPARE_CHARTING:-false}" == true ]]; then
     printf '%s\n' 'Verified exact-video native import, library registration, normal gameplay, non-silent native audio and visible moving video with pause/restart clock evidence.' \
         'Inspect screenshots and the player log for video visibility, scoring and synchronization.' > launch-evidence/RESULT.txt
 else
