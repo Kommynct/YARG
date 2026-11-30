@@ -38,3 +38,20 @@ then launches it for 90 seconds on a GitHub Ubuntu runner with an isolated Xvfb
 display and Mesa software OpenGL. Inspect the `Linux-AppImage-launch-<run>`
 artifact for screenshots and `Player.log`. A live process and visible window
 are startup evidence, not proof that search, generation or gameplay work.
+
+For an explicitly authorized end-to-end test, set `prepare_charting` and supply
+the exact source `authorized_video` ID. The runner installs the bundled
+adapter's real pinned runtime and Fretformer models into an isolated profile;
+neither weights nor downloaded media are uploaded as artifacts. Its downloader
+guard allows only that video's original URL. Pass a bounded `navigation` JSON
+array to operate the real native menus using `click`, `key`, `type`, `wait` and
+`wait_import` actions. Text is pasted through the X11 clipboard, and pointer
+press/release transitions span frames for software-rendered Unity input.
+
+`wait_import` rejects another video ID, duplicate jobs, failed/interrupted jobs
+and timeouts. A charting-enabled run also requires completed native library
+registration and YARG's existing `currentSong.json` gameplay export to identify
+that exact imported directory. The chart, media, artwork and INI file hashes
+must match the completed import. Inspect `native-import-result.json`,
+`native-gameplay.json`, screenshots and the actual player log together: entering
+gameplay alone does not establish video visibility, scoring or synchronization.

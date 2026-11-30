@@ -92,9 +92,9 @@ for index, action in enumerate(actions, 1):
     if operation == 'click':
         subprocess.run(['xdotool', 'mousemove', '--window', window, *map(str, value)], check=True)
         # Let Unity sample the new pointer position before pressing.
-        time.sleep(0.3)
+        time.sleep(0.5)
         subprocess.run(['xdotool', 'mousedown', '1'], check=True)
-        time.sleep(0.2)
+        time.sleep(0.5)
         subprocess.run(['xdotool', 'mouseup', '1'], check=True)
     elif operation == 'key':
         subprocess.run(['xdotool', 'key', '--clearmodifiers', '--delay', '150', value], check=True)
@@ -107,7 +107,7 @@ for index, action in enumerate(actions, 1):
         subprocess.run(['xdotool', 'key', '--clearmodifiers', '--delay', '150', 'ctrl+v'], check=True)
     else:
         time.sleep(value)
-    time.sleep(1)
+    time.sleep(3)
     subprocess.run(['ffmpeg', '-nostdin', '-hide_banner', '-loglevel', 'error', '-y',
                     '-f', 'x11grab', '-video_size', '1280x720', '-i', ':99', '-frames:v', '1',
                     f'launch-evidence/action-{index:02}.png'], check=True)
