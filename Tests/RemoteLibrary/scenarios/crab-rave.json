@@ -115,5 +115,32 @@
   },
   {
     "key": "Return"
+  },
+  {
+    "wait": 30
+  },
+  {
+    "key": "Escape"
+  },
+  {
+    "wait": 3
+  },
+  {
+    "key": "space"
+  },
+  {
+    "wait": 15
+  },
+  {
+    "key": "Escape"
+  },
+  {
+    "key": "Down"
+  },
+  {
+    "key": "Return"
+  },
+  {
+    "wait": 15
   }
 ]
