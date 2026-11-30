@@ -11,8 +11,8 @@ if os.environ.get('GITHUB_ACTIONS') != 'true' or os.environ.get('DISPLAY') != ':
 actions = json.loads(os.environ.get('YARG_UI_ACTIONS', '[]'))
 keys = {'Return', 'Escape', 'Up', 'Down', 'Left', 'Right', 'Tab', 'shift+Tab',
         'ctrl+a', 'ctrl+f', 'BackSpace', 'space', 'F1', 'F2'}
-if not isinstance(actions, list) or len(actions) > 20:
-    raise SystemExit('Expected at most 20 structured UI actions.')
+if not isinstance(actions, list) or len(actions) > 40:
+    raise SystemExit('Expected at most 40 structured UI actions.')
 wait_total = 0
 for action in actions:
     if not isinstance(action, dict) or len(action) != 1:
