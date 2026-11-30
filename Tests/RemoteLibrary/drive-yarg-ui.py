@@ -6,6 +6,7 @@ import pathlib
 import re
 import shutil
 import subprocess
+import sys
 import time
 
 if os.environ.get('GITHUB_ACTIONS') != 'true' or os.environ.get('DISPLAY') != ':99':
@@ -32,6 +33,9 @@ for action in actions:
     elif operation == 'wait_import':
         if type(value) is not int or not 30 <= value <= 3600:
             raise SystemExit('Import wait must be 30–3600 seconds.')
+    elif operation == 'wait_gameplay':
+        if type(value) is not int or not 30 <= value <= 120:
+            raise SystemExit('Gameplay entry wait must be 30–120 seconds.')
     elif operation == 'wait':
         if type(value) is not int or not 0 <= value <= 30:
             raise SystemExit('UI waits must be 0–30 seconds.')
@@ -191,6 +195,19 @@ def wait_for_native_import(timeout):
             'error': last_job.get('Error')}, indent=2) + '\n')
     raise RuntimeError('Native import did not complete within the test limit.')
 
+def wait_for_native_gameplay(timeout):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        os.kill(int(os.environ['YARG_CI_PLAYER_PID']), 0)
+        subprocess.run([sys.executable, 'Tests/RemoteLibrary/observe-native-gameplay.py'], check=True)
+        if pathlib.Path('launch-evidence/native-gameplay.json').is_file():
+            return
+        time.sleep(2)
+    subprocess.run(['ffmpeg', '-nostdin', '-hide_banner', '-loglevel', 'error', '-y',
+        '-f', 'x11grab', '-video_size', '1280x720', '-i', ':99', '-frames:v', '1',
+        'launch-evidence/gameplay-entry-failure.png'], check=True)
+    raise RuntimeError('The completed native import did not enter normal gameplay; inspect gameplay-entry-failure.png.')
+
 for index, action in enumerate(actions, 1):
     operation, value = next(iter(action.items()))
     if operation == 'click':
@@ -204,6 +221,8 @@ for index, action in enumerate(actions, 1):
         subprocess.run(['xdotool', 'key', '--clearmodifiers', '--delay', '150', value], check=True)
     elif operation == 'wait_import':
         wait_for_native_import(value)
+    elif operation == 'wait_gameplay':
+        wait_for_native_gameplay(value)
     elif operation == 'type':
         # Paste through the real X11 clipboard. Unity's frame-based text input
         # can miss synthetic press/release pairs during software rendering.
