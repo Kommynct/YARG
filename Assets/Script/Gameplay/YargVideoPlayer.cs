@@ -4,7 +4,6 @@
 
 using System;
 using System.Collections;
-using System.Threading.Tasks;
 using UnityEngine;
 using UnityEngine.Video;
 using YARG.Core.Logging;
@@ -29,6 +28,20 @@ public class YargVideoPlayer : MonoBehaviour
     private bool _isLooping = false;
     private bool _playerEnabled = true;
     private bool _preparing;
+    private double _unityPresentedTime = -1;
+
+    // Unity's time getter can retain the last seek position while video is
+    // playing. Diagnostics use the frameReady presentation index instead.
+    public double presentedTime
+    {
+        get
+        {
+#if VLC_SUPPORTED
+            if (_usingVLC) return time;
+#endif
+            return _unityPresentedTime >= 0 ? _unityPresentedTime : time;
+        }
+    }
 
     // ─── Properties matching VideoPlayer API ───
 
@@ -117,7 +130,7 @@ public class YargVideoPlayer : MonoBehaviour
     public double length
     {
 #if VLC_SUPPORTED
-        get => _usingVLC && _vlcPlayer != null ? _vlcPlayer.Duration / 1000.0 : _unityVideoPlayer.length;
+        get => _usingVLC && _vlcPlayer != null ? _vlcPlayer.MediaPlayer.Length / 1000000.0 : _unityVideoPlayer.length;
 #else
         get => _unityVideoPlayer.length;
 #endif
@@ -183,10 +196,15 @@ public class YargVideoPlayer : MonoBehaviour
     public void Prepare()
     {
         _preparing = true;
+        _unityPresentedTime = -1;
 #if VLC_SUPPORTED
         if (_usingVLC && _vlcPlayer != null)
         {
-            _ = PrepareVLCAsync();
+            // Local files do not need asynchronous metadata parsing. The
+            // bundled runtime supports Open/Play, but not the newer parser API
+            // used by this SDK's OpenAsync (libvlc_parser_queue).
+            try { _vlcPlayer.Open(_url); }
+            catch (Exception ex) { RecoverVideoPlayback("VLC could not open the video: " + ex.Message); }
             StartCoroutine(WatchVLCPreparation());
             return;
         }
@@ -197,6 +215,13 @@ public class YargVideoPlayer : MonoBehaviour
         _unityVideoPlayer.url = _url;
         _unityVideoPlayer.renderMode = VideoRenderMode.RenderTexture;
         _unityVideoPlayer.aspectRatio = VideoAspectRatio.FitInside;
+        _unityVideoPlayer.timeReference = VideoTimeReference.Freerun;
+        if (Environment.GetEnvironmentVariable("YARG_VIDEO_DIAGNOSTICS") == "1")
+        {
+            _unityVideoPlayer.sendFrameReadyEvents = true;
+            _unityVideoPlayer.frameReady -= OnUnityFrameReady;
+            _unityVideoPlayer.frameReady += OnUnityFrameReady;
+        }
         // (Re)wire native events idempotently so per-song Prepare() calls on a persisted
         // player don't stack seekCompleted handlers. OnUnityVideoPrepared self-unregisters
         // after the first fire; seekCompleted stays attached for every seek.
@@ -227,7 +252,7 @@ public class YargVideoPlayer : MonoBehaviour
 #if VLC_SUPPORTED
         if (_usingVLC && _vlcPlayer != null)
         {
-            _vlcPlayer.Pause();
+            _vlcPlayer.MediaPlayer.SetPause(true);
             return;
         }
 #endif
@@ -327,25 +352,11 @@ public class YargVideoPlayer : MonoBehaviour
 
         // Keep the decoder and its output texture alive. Stop tears down native
         // output; starting it again can resize the texture and repeat preparation.
-        if (_vlcPlayer.IsPlaying) _vlcPlayer.Pause();
+        _vlcPlayer.MediaPlayer.SetPause(true);
         _preparing = false;
         YargLogger.LogInfo($"[YargVideoPlayer] VLC video prepared: {texture.width}x{texture.height}");
 
         prepareCompleted?.Invoke(this);
-    }
-
-    private async Task PrepareVLCAsync()
-    {
-        try
-        {
-            await _vlcPlayer.OpenAsync(_url);
-            if (!_usingVLC && _vlcPlayer != null) _vlcPlayer.Stop();
-        }
-        catch (Exception ex)
-        {
-            if (this != null && _usingVLC)
-                RecoverVideoPlayback("VLC could not open the video: " + ex.Message);
-        }
     }
 
     private IEnumerator WatchVLCPreparation()
@@ -382,6 +393,22 @@ public class YargVideoPlayer : MonoBehaviour
         // path stays identical whether we got here via fallback or via a VLC-less build.
     }
 #endif
+
+    public void SynchronizeSourceTime(double sourceTime)
+    {
+#if VLC_SUPPORTED
+        if (_usingVLC) return;
+#endif
+        if (_unityVideoPlayer.timeReference != VideoTimeReference.ExternalTime)
+            _unityVideoPlayer.timeReference = VideoTimeReference.ExternalTime;
+        _unityVideoPlayer.externalReferenceTime = Math.Max(0, sourceTime);
+    }
+
+    private void OnUnityFrameReady(VideoPlayer player, long frameIndex)
+    {
+        if (frameIndex >= 0 && player.frameRate > 0)
+            _unityPresentedTime = frameIndex / player.frameRate;
+    }
 
     private void OnUnityVideoPrepared(VideoPlayer vp)
     {

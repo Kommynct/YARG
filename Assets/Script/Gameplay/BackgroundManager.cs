@@ -828,7 +828,8 @@ namespace YARG.Gameplay
                 YargLogger.LogInfo("[SongVideo] " + JsonConvert.SerializeObject(new
                 {
                     songSeconds = GameManager.GetAudioPlaybackTime(GameManager.SongTime),
-                    videoSeconds = _videoPlayer.time,
+                    videoSeconds = _videoPlayer.presentedTime,
+                    reportedVideoSeconds = _videoPlayer.time,
                     offsetSeconds = _videoStartTime,
                     speed = _videoPlayer.playbackSpeed,
                     paused = _videoPlayer.isPaused,
@@ -842,9 +843,12 @@ namespace YARG.Gameplay
                 return;
 
             double time = GameManager.GetAudioPlaybackTime(GameManager.SongTime);
+            if (_source == VenueSource.Song && _videoEndTime > 0)
+                _videoPlayer.SynchronizeSourceTime(time + _videoStartTime);
             // Start video
             if (!_videoStarted)
             {
+                if (GameManager.Paused) return;
                 // Don't start playing the video until the start of the song
                 if (time < 0.0)
                     return;
