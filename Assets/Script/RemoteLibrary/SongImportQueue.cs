@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Text;
@@ -161,6 +162,16 @@ namespace YARG.RemoteLibrary
             }
             Changed?.Invoke();
         }
+        public void MarkRegistrationFailed(string id, string message)
+        {
+            lock (_gate)
+            {
+                var job = _jobs.Single(j => j.Id == id);
+                if (job.Stage != ImportStage.Registration) return;
+                job.Error = message; job.Stage = ImportStage.Failed; Save(job);
+            }
+            Changed?.Invoke();
+        }
         public void Remove(string id)
         {
             lock (_gate)
@@ -287,12 +298,25 @@ namespace YARG.RemoteLibrary
             Changed?.Invoke();
         }
         private static bool IsActive(ImportStage stage) => stage >= ImportStage.Metadata && stage <= ImportStage.Registration;
+        private long _lastProgressWrite;
         private void Transition(ImportJob job, ImportStage stage)
         {
-            lock (_gate) { job.Stage = stage; job.Progress = 0; job.Detail = ""; Save(job); }
+            lock (_gate) { job.Stage = stage; job.Progress = 0; job.Detail = ""; _lastProgressWrite = 0; Save(job); }
             Changed?.Invoke();
         }
-        private void Report(ImportJob job, double value, string detail = "") { lock (_gate) { job.Progress = value; job.Detail = detail; } Changed?.Invoke(); }
+        private void Report(ImportJob job, double value, string detail = "")
+        {
+            lock (_gate)
+            {
+                job.Progress = value; job.Detail = detail;
+                long now = Stopwatch.GetTimestamp();
+                if (now - _lastProgressWrite >= Stopwatch.Frequency * 2)
+                {
+                    Save(job); _lastProgressWrite = now;
+                }
+            }
+            Changed?.Invoke();
+        }
         private void Save(ImportJob job) => SafePath.AtomicJson(SafePath.Child(JobsRoot, job.Id + ".json"), job);
         private static string Ini(string text) => (text ?? "").Replace("\r", " ").Replace("\n", " ").Replace("\0", "");
         private static void RejectTreeLinks(string root)

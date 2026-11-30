@@ -243,6 +243,14 @@ send({type:'error',message:'unsupported'});
         Check(Math.Abs((double)videoTiming["format"]["duration"] - (double)audioTiming["format"]["duration"]) < 0.05 &&
             Math.Abs((double)videoTiming["format"]["start_time"] - (double)audioTiming["format"]["start_time"]) < 0.05, "packaged audio/video timelines agree within 50 ms");
         Scan(queue.SongsRoot, 1);
+        var chartTime = File.GetLastWriteTimeUtc(Path.Combine(completed.SongDirectory, "notes.chart"));
+        queue.MarkRegistrationFailed(job.Id, "Scanner rejection fixture");
+        var rejected = JsonConvert.DeserializeObject<ImportJob>(File.ReadAllText(Path.Combine(settings.StorageRoot, "Jobs", job.Id + ".json")));
+        Check(rejected.Stage == ImportStage.Failed && rejected.Error.Contains("Scanner rejection"), "registration failure becomes a persistent retryable error instead of an endless rescan");
+        queue.Retry(job.Id);
+        await WaitFor(queue, ImportStage.Registration);
+        Check(File.GetLastWriteTimeUtc(Path.Combine(completed.SongDirectory, "notes.chart")) == chartTime,
+            "registration retry reuses the completed package without rerunning inference");
         queue.MarkRegistered(job.Id);
         Check(queue.Snapshot().Single().Stage == ImportStage.Completed, "library registration acknowledgement persisted");
         var recovered = new SongImportQueue(settings, new ChartPlugins(settings), acquire);
