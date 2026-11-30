@@ -9,6 +9,7 @@ using UnityEngine;
 using UnityEngine.Networking;
 using YARG.Core.Logging;
 using YARG.Helpers;
+using YARG.Menu.Persistent;
 using YARG.RemoteLibrary;
 using YARG.Song;
 
@@ -190,6 +191,11 @@ namespace YARG.Menu.MusicLibrary
                     list.Add(new RemoteLibraryViewType("remove:" + job.Id, "Remove managed import: " + job.Track.Title,
                         "Deletes only this generated import and its cache", () =>
                         { try { _remote.Queue.Remove(captured.Id); RefreshSongs(); } catch (Exception ex) { _remoteMessage = ex.Message; } RemoteChanged(); }));
+                if (!string.IsNullOrEmpty(job.Error))
+                    list.Add(new RemoteLibraryViewType("error:" + job.Id, "Show import error: " + job.Track.Title,
+                        "Select to read the full error and recovery instructions", () =>
+                        DialogManager.Instance.ShowMessage("Remote song import failed",
+                            captured.Error.Replace("<", "‹").Replace(">", "›"))));
             }
             return list;
         }

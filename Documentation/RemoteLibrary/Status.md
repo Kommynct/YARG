@@ -181,3 +181,20 @@ the selected video's exact URL. Charting-enabled tests must observe completed
 library registration and the existing gameplay-state export for that exact
 folder with unchanged file hashes. Full Crab Rave import, video playback and
 scoring remain unverified until the actual workflow and evidence pass.
+
+[Run 46368074823](https://github.com/minkytown/YARG/actions/runs/46368074823)
+confirmed the connected native bot, real Music search, selected identity
+`LDU_Txk06tM`, and creation of a real native import job. The journal moved from
+Acquisition (2) to Failed (8): YouTube required sign-in to confirm that the
+GitHub-hosted downloader was not a bot. Conversion, generation, registration and
+gameplay therefore did not run for this video. No replacement video or
+audio-only fallback was used.
+
+The follow-up adds an optional encrypted `YOUTUBE_COOKIES` secret path with
+YouTube-domain validation, private temporary-file permissions and unconditional
+cleanup. The original-video URL guard remains active. The native importer now
+provides authentication recovery instructions for the observed rejection, and
+failed jobs expose a full-error dialog through the existing music library.
+Regression coverage uses the recorded rejection as an error fixture, not as
+evidence of successful downloading. Authenticated acquisition and the complete
+Crab Rave gameplay test still require a supplied, accepted YouTube session.

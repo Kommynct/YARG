@@ -56,6 +56,7 @@ internal static class Program
         }
         await TestPathsAndProcesses();
         TestSearch();
+        await TestAuthenticationFailure();
         var settings = CreatePlugin();
         await TestPlugins(settings);
         await MakeVideo(Path.Combine(Root, "original.mkv"));
@@ -119,6 +120,26 @@ internal static class Program
         var next = YouTubeMusicProvider.Parse(new JObject { ["continuationContents"] = new JObject { ["musicShelfContinuation"] = shelf } });
         Check(next.Tracks.Count == 1, "continuation renderer parsed");
         Check(YouTubeMusicProvider.Parse(new JObject()).Tracks.Count == 0, "empty response handled");
+    }
+    private static async Task TestAuthenticationFailure()
+    {
+        // Recorded failure from actual GitHub-hosted Crab Rave acquisition.
+        // This tests error handling, not successful media acquisition.
+        var downloader = Path.Combine(Root, "authentication-required");
+        File.WriteAllText(downloader, "#!/bin/sh\nprintf '%s\\n' 'ERROR: [youtube] LDU_Txk06tM: Sign in to confirm you are not a bot.' >&2\nexit 1\n");
+        File.SetUnixFileMode(downloader, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        var settings = new RemoteLibrarySettings { YtDlpPath = downloader, NodePath = Node, DownloadPermissionConfirmed = true };
+        try
+        {
+            await new AuthorizedVideoAcquisition(settings).Acquire(new RemoteTrack { VideoId = "LDU_Txk06tM", Title = "Crab Rave" }, Root, null, Token);
+            throw new Exception("Authentication-required acquisition unexpectedly succeeded.");
+        }
+        catch (InvalidOperationException ex)
+        {
+            Check(ex.InnerException is IOException && ex.Message.Contains("Optional YouTube authentication file"),
+                "actual YouTube authentication rejection provides native recovery instructions");
+            Check(!File.Exists(Path.Combine(Root, "source.mkv")), "authentication failure does not create a completed media file");
+        }
     }
     private static RemoteLibrarySettings CreatePlugin()
     {

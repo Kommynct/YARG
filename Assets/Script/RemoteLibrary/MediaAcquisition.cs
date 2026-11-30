@@ -48,22 +48,32 @@ namespace YARG.RemoteLibrary
                 arguments.Add("--cookies"); arguments.Add(_settings.YtDlpCookiesFile);
             }
             arguments.Add("--"); arguments.Add("https://www.youtube.com/watch?v=" + track.VideoId);
-            await WorkerProcess.Run(_settings.YtDlpPath, arguments,
-                workspace, null, line =>
-                {
-                    if (line.Trim() == track.VideoId) resolvedId = track.VideoId;
-                    try
+            try
+            {
+                await WorkerProcess.Run(_settings.YtDlpPath, arguments,
+                    workspace, null, line =>
                     {
-                        var start = line.IndexOf('{');
-                        if (start >= 0)
+                        if (line.Trim() == track.VideoId) resolvedId = track.VideoId;
+                        try
                         {
-                            var status = JObject.Parse(line.Substring(start));
-                            var total = (double?)status["total"] ?? 0;
-                            progress?.Invoke("acquisition", total > 0 ? ((double?)status["downloaded"] ?? 0) / total : 0);
+                            var start = line.IndexOf('{');
+                            if (start >= 0)
+                            {
+                                var status = JObject.Parse(line.Substring(start));
+                                var total = (double?)status["total"] ?? 0;
+                                progress?.Invoke("acquisition", total > 0 ? ((double?)status["downloaded"] ?? 0) / total : 0);
+                            }
                         }
-                    }
-                    catch (Exception) { }
-                }, token, 3600);
+                        catch (Exception) { }
+                    }, token, 3600);
+            }
+            catch (IOException ex) when (ex.Message.IndexOf("Sign in to confirm", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                ex.Message.IndexOf("Sign in to verify", StringComparison.OrdinalIgnoreCase) >= 0)
+            {
+                throw new InvalidOperationException("YouTube requires authentication for this download. " +
+                    "Open Chart plugins and import settings, configure Optional YouTube authentication file with " +
+                    "an authorized Netscape cookie export, then retry this import. The selected video was not replaced.", ex);
+            }
             if (resolvedId != track.VideoId) throw new InvalidDataException("Acquired media identity was not confirmed by yt-dlp.");
             if (!File.Exists(source) || new FileInfo(source).Length == 0)
                 throw new InvalidDataException("The original video was not acquired. No audio-only fallback is allowed.");
