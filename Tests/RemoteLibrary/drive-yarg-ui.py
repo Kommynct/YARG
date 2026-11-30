@@ -45,6 +45,47 @@ window = windows[-1]
 subprocess.run(['xdotool', 'windowfocus', '--sync', window], check=True)
 trace = pathlib.Path('launch-evidence/actions.jsonl')
 
+def capture_import_diagnostics(profile, job, label):
+    # Only the isolated CI runner is accessible here. Save metadata/process
+    # counters, never media bytes, model weights, cookies or process environments.
+    processes = subprocess.run(['ps', '-eo', 'pid,ppid,stat,etimes,time,pcpu,pmem,comm', '--sort=-pcpu'],
+        capture_output=True, text=True, timeout=10, check=True)
+    pathlib.Path(f'launch-evidence/processes-{label}.txt').write_text(processes.stdout)
+    identity = job.get('Id', '')
+    if len(identity) != 32 or any(c not in '0123456789abcdef' for c in identity):
+        return
+    workspace = profile / 'RemoteSongs/Jobs' / identity
+    files = {str(path.relative_to(workspace)): path.stat().st_size
+             for path in [workspace / 'source.mkv', workspace / 'package/song.ogg', workspace / 'package/video.webm'] if path.is_file()}
+    pathlib.Path(f'launch-evidence/media-sizes-{label}.json').write_text(json.dumps(files, indent=2) + '\n')
+    source = workspace / 'source.mkv'
+    report = pathlib.Path('launch-evidence/acquired-media-probe.json')
+    if source.is_file() and not report.exists():
+        try:
+            result = subprocess.run(['ffprobe', '-v', 'error', '-show_streams', '-show_format', '-of', 'json', str(source)],
+                capture_output=True, text=True, timeout=15, check=True)
+            report.write_text(json.dumps(json.loads(result.stdout), indent=2) + '\n')
+        except (subprocess.SubprocessError, json.JSONDecodeError):
+            pathlib.Path('launch-evidence/acquired-media-probe-error.txt').write_text('The independent ffprobe did not complete successfully.\n')
+    commands = []
+    for process in pathlib.Path('/proc').iterdir():
+        if not process.name.isdigit():
+            continue
+        try:
+            if (process / 'comm').read_text().strip() not in ('ffmpeg', 'ffprobe'):
+                continue
+            args = (process / 'cmdline').read_bytes().decode('utf-8', errors='replace').split('\0')
+            private_next = False
+            safe = []
+            for arg in args:
+                redact = private_next or any(marker in arg for marker in ('http://', 'https://', '\r', '\n'))
+                private_next = arg in ('-cookies', '--cookies', '-headers', '--add-header')
+                safe.append('<redacted>' if redact else arg)
+            commands.append({'pid': int(process.name), 'args': safe})
+        except (OSError, ProcessLookupError):
+            continue
+    pathlib.Path(f'launch-evidence/media-processes-{label}.json').write_text(json.dumps(commands, indent=2) + '\n')
+
 def wait_for_native_import(timeout):
     profile = pathlib.Path(os.environ['YARG_CI_PROFILE_ROOT'])
     expected = os.environ.get('YARG_CI_VIDEO_ID', '')
@@ -79,6 +120,8 @@ def wait_for_native_import(timeout):
                     stream.write(json.dumps({'nativeImportStage': stage, 'videoId': expected}) + '\n')
                 print('Actual native import stage:', stage, flush=True)
                 last_stage = stage
+                if stage in (3, 'Preparation'):
+                    capture_import_diagnostics(profile, job, 'preparation-start')
             if (stage, progress_bucket) != last_progress:
                 print('Actual native import progress:', stage, progress_bucket * 5, '%', flush=True)
                 last_progress = (stage, progress_bucket)
@@ -103,6 +146,7 @@ def wait_for_native_import(timeout):
             raise RuntimeError('The native UI did not enqueue the selected video.')
         time.sleep(2)
     if last_job:
+        capture_import_diagnostics(profile, last_job, 'timeout')
         pathlib.Path('launch-evidence/native-import-timeout.json').write_text(json.dumps({
             'videoId': expected, 'stage': last_job.get('Stage'),
             'progress': last_job.get('Progress'), 'detail': last_job.get('Detail'),

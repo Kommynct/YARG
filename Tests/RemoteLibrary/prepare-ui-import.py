@@ -86,4 +86,9 @@ if cookies.is_file():
         raise RuntimeError('CI authentication file must have private permissions.')
     settings['YtDlpCookiesFile'] = str(cookies.resolve())
 (profile / 'remote-library.json').write_text(json.dumps(settings, indent=2) + '\n')
+# Use the game's actual frame-limit settings on the software-rendered CI
+# display, which has no physical vblank clock. Leave CPU for the real worker.
+(profile / 'settings.json').write_text(json.dumps({
+    'SettingsSchemaVersion': 1, 'VSync': False, 'FpsCap': 30, 'VenueFpsCap': 30
+}, indent=2) + '\n')
 print('Prepared the real plugin/model and an exact-video acquisition guard.', flush=True)
