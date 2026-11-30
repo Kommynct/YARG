@@ -70,6 +70,7 @@ done
 if [[ "${YARG_CI_PREPARE_CHARTING:-false}" == true ]]; then
     test -s launch-evidence/native-import-result.json
     test -s launch-evidence/native-gameplay.json
+    test -s launch-evidence/native-audio.json
 fi
 test -s "$log_file"
 # Reject loader and managed-code failures. MIDI hardware/device availability
@@ -80,5 +81,10 @@ if rg -n 'DllNotFoundException|EntryPointNotFoundException|TypeLoadException|Mis
     exit 1
 fi
 xdotool search --onlyvisible --name 'YARG' > launch-evidence/windows.txt
-printf '%s\n' 'The real player stayed alive for at least 90 seconds and exposed a visible YARG window.' \
-    'Inspect the captured screen and log; this check does not verify gameplay.' > launch-evidence/RESULT.txt
+if [[ "${YARG_CI_PREPARE_CHARTING:-false}" == true ]]; then
+    printf '%s\n' 'Verified exact-video native import, library registration, normal gameplay entry and non-silent native audio.' \
+        'Inspect screenshots and the player log for video visibility, scoring and synchronization.' > launch-evidence/RESULT.txt
+else
+    printf '%s\n' 'The real player stayed alive for at least 90 seconds and exposed a visible YARG window.' \
+        'Inspect the captured screen and log; this check does not verify gameplay.' > launch-evidence/RESULT.txt
+fi

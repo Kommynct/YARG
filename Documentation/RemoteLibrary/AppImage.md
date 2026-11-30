@@ -53,8 +53,10 @@ and timeouts. A charting-enabled run also requires completed native library
 registration and YARG's existing `currentSong.json` gameplay export to identify
 that exact imported directory. The chart, media, artwork and INI file hashes
 must match the completed import. Inspect `native-import-result.json`,
-`native-gameplay.json`, screenshots and the actual player log together: entering
+`native-gameplay.json`, `native-audio.json`, screenshots and the actual player log together: entering
 gameplay alone does not establish video visibility, scoring or synchronization.
+The audio check measures non-silent output from the game's virtual PulseAudio
+sink during gameplay and stores only RMS levels, not a recording of the song.
 
 `Tests/RemoteLibrary/scenarios/crab-rave.json` contains the native UI scenario
 for the explicitly authorized video `LDU_Txk06tM`: create/connect YARG's existing
