@@ -20,6 +20,13 @@ namespace YARG
 
         private void OnApplicationFocus(bool hasFocus)
         {
+            // Unity can deliver focus changes while the loading scene is still
+            // initializing settings, and again during shutdown.
+            if (SettingsManager.Settings == null)
+            {
+                return;
+            }
+
             if (!hasFocus)
             {
                 if (SettingsManager.Settings.MuteOnFocusLoss.Value && !_mutedFromFocusLoss)

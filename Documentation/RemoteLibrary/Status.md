@@ -145,3 +145,19 @@ The native result list now loads artwork for visible rows with at most eight
 concurrent requests and a 64-entry least-recently-used cache. It can reload
 images after reopening the menu and display images on later result pages;
 this UI fix still requires the next Unity build and interactive verification.
+
+
+## Actual Linux player launch
+
+The cloud AppImage build and package checks passed on commit `a45bd54`.
+The downloaded AppImage, source archive and build information also passed their
+published SHA-256 checks locally. An actual software-OpenGL launch then exposed
+a pre-existing MIDI startup crash when ALSA sequencer devices are absent: the
+old Minis backend registered update callbacks before its constructor could
+fail. The new package pin `c4f63221fe9bb5d431d50e0e42c1c76dfff30bbc`
+includes upstream initialization and device-queue fixes while retaining YARG's
+public MIDI API; its native Linux runtime requires glibc 2.34, compatible with
+the Ubuntu 22.04 baseline. A separate focus-event guard prevents access to
+settings before their initialization. These fixes require a new player build
+and repeated actual launch testing; the earlier binary is not a verified
+working release.
