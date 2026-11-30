@@ -80,6 +80,8 @@ namespace YARG.Gameplay
         private double _videoStartTime;
         // End time cannot be negative; a negative value means it is not set.
         private double _videoEndTime;
+        private readonly bool _videoDiagnostics = Environment.GetEnvironmentVariable("YARG_VIDEO_DIAGNOSTICS") == "1";
+        private float _nextVideoDiagnostic;
 
         private AssetBundle _characterBundle;
 
@@ -819,6 +821,23 @@ namespace YARG.Gameplay
 
         private void Update()
         {
+            if (_videoDiagnostics && _type == BackgroundType.Video && Time.unscaledTime >= _nextVideoDiagnostic)
+            {
+                _nextVideoDiagnostic = Time.unscaledTime + 5f;
+                var texture = _videoPlayer.targetTexture;
+                YargLogger.LogInfo("[SongVideo] " + JsonConvert.SerializeObject(new
+                {
+                    songSeconds = GameManager.GetAudioPlaybackTime(GameManager.SongTime),
+                    videoSeconds = _videoPlayer.time,
+                    offsetSeconds = _videoStartTime,
+                    speed = _videoPlayer.playbackSpeed,
+                    paused = _videoPlayer.isPaused,
+                    seeking = _videoSeeking,
+                    started = _videoStarted,
+                    width = texture != null ? texture.width : 0,
+                    height = texture != null ? texture.height : 0
+                }));
+            }
             if (_videoSeeking)
                 return;
 
@@ -874,7 +893,9 @@ namespace YARG.Gameplay
                 _videoStartTime = GameManager.Song.VideoStartTimeSeconds;
                 _videoEndTime = GameManager.Song.VideoEndTimeSeconds;
 
-                player.time = _videoStartTime;
+                // Preparation (including backend recovery) can finish after audio
+                // starts. Seek to the current source timeline instead of frame zero.
+                player.time = Math.Max(0, GameManager.GetAudioPlaybackTime(GameManager.SongTime) + _videoStartTime);
                 player.playbackSpeed = GameManager.SongSpeed;
 
                 // Only loop the video if it's not around the same length as the song

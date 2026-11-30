@@ -254,3 +254,21 @@ even though the scanned container correctly reported one song. Registration now
 uses the existing `Refresh(false)` method to invalidate that cache and update
 recommendations before rebuilding the menu. This correction still requires a
 new player build and a full gameplay rerun.
+
+The corrected `b28a9b7` player built in
+[run 46478420814](https://github.com/minkytown/YARG/actions/runs/46478420814).
+[Run 46484222052](https://github.com/minkytown/YARG/actions/runs/46484222052)
+passed the native import, registration, gameplay-folder/file-hash checks and
+audio measurement (-33.86 dB RMS). Screenshots show normal Expert guitar
+gameplay, pause/restart, and a completed bot result of 163,154 points with
+437/437 notes hit. **The full video objective is still incomplete:** gameplay
+screenshots show a black background. A green automated launch result does not
+establish working video playback.
+
+The video correction preserves VLC's decoder/output by pausing during first
+texture preparation instead of stopping it. Preparation errors or failure to
+produce a texture now retry the same local video through YARG's existing Unity
+VideoPlayer path. Late preparation seeks to the current song timeline. Optional
+`YARG_VIDEO_DIAGNOSTICS=1` logs native video/audio clock samples without media
+contents. The strengthened cloud test must reject black/static gameplay
+backgrounds; the corrected build and video rerun remain required.

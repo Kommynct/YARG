@@ -3,6 +3,8 @@
 #endif
 
 using System;
+using System.Collections;
+using System.Threading.Tasks;
 using UnityEngine;
 using UnityEngine.Video;
 using YARG.Core.Logging;
@@ -26,6 +28,7 @@ public class YargVideoPlayer : MonoBehaviour
     private string _url = "";
     private bool _isLooping = false;
     private bool _playerEnabled = true;
+    private bool _preparing;
 
     // ─── Properties matching VideoPlayer API ───
 
@@ -179,10 +182,12 @@ public class YargVideoPlayer : MonoBehaviour
 
     public void Prepare()
     {
+        _preparing = true;
 #if VLC_SUPPORTED
         if (_usingVLC && _vlcPlayer != null)
         {
-            _ = _vlcPlayer.OpenAsync(_url);
+            _ = PrepareVLCAsync();
+            StartCoroutine(WatchVLCPreparation());
             return;
         }
 #endif
@@ -283,6 +288,7 @@ public class YargVideoPlayer : MonoBehaviour
             _vlcPlayer.flipTextureY = true;
             _vlcPlayer.logPlayerActivity = false;
             _vlcPlayer.OnTextureResized += OnVLCTextureResized;
+            _vlcPlayer.OnPlayerStateChanged.AddListener(OnVLCStateChanged);
 
             if (!_vlcPlayer.enabled || !_vlcPlayer.didAwake || _vlcPlayer.MediaPlayer == null)
             {
@@ -314,15 +320,55 @@ public class YargVideoPlayer : MonoBehaviour
 
     private void OnVLCTextureResized(RenderTexture texture)
     {
-        if (texture.height == 0)
+        if (!_usingVLC || !_preparing || texture == null || texture.height == 0)
         {
             return;
         }
 
-        // OpenAsync() starts playing, so stop before handing over to the caller.
-        Stop();
+        // Keep the decoder and its output texture alive. Stop tears down native
+        // output; starting it again can resize the texture and repeat preparation.
+        if (_vlcPlayer.IsPlaying) _vlcPlayer.Pause();
+        _preparing = false;
+        YargLogger.LogInfo($"[YargVideoPlayer] VLC video prepared: {texture.width}x{texture.height}");
 
         prepareCompleted?.Invoke(this);
+    }
+
+    private async Task PrepareVLCAsync()
+    {
+        try
+        {
+            await _vlcPlayer.OpenAsync(_url);
+            if (!_usingVLC && _vlcPlayer != null) _vlcPlayer.Stop();
+        }
+        catch (Exception ex)
+        {
+            if (this != null && _usingVLC)
+                RecoverVideoPlayback("VLC could not open the video: " + ex.Message);
+        }
+    }
+
+    private IEnumerator WatchVLCPreparation()
+    {
+        yield return new WaitForSecondsRealtime(10f);
+        if (_usingVLC && _preparing)
+            RecoverVideoPlayback("VLC did not produce a video texture within ten seconds.");
+    }
+
+    private void OnVLCStateChanged(LibVLCSharp.VLCState state)
+    {
+        if (_usingVLC && state == LibVLCSharp.VLCState.Error)
+            RecoverVideoPlayback("VLC reported a video playback error.");
+    }
+
+    private void RecoverVideoPlayback(string reason)
+    {
+        YargLogger.LogWarning("[YargVideoPlayer] " + reason + " Retrying the same video with Unity VideoPlayer.");
+        _usingVLC = false;
+        _vlcPlayer.Stop();
+        _vlcPlayer.enabled = false;
+        SwitchToVideoPlayerFallback();
+        Prepare();
     }
 
     private void SwitchToVideoPlayerFallback()
@@ -339,7 +385,9 @@ public class YargVideoPlayer : MonoBehaviour
 
     private void OnUnityVideoPrepared(VideoPlayer vp)
     {
+        _preparing = false;
         _unityVideoPlayer.prepareCompleted -= OnUnityVideoPrepared;
+        YargLogger.LogInfo($"[YargVideoPlayer] Unity video prepared: {vp.width}x{vp.height}");
         prepareCompleted?.Invoke(this);
     }
 
