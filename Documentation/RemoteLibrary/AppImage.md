@@ -44,15 +44,17 @@ the exact source `authorized_video` ID. The runner installs the bundled
 adapter's real pinned runtime and Fretformer models into an isolated profile;
 neither weights nor downloaded media are uploaded as artifacts. Its downloader
 guard allows only that video's original URL. Pass a bounded `navigation` JSON
-array to operate the real native menus using `click`, `key`, `type`, `wait` and
-`wait_import` actions. Text is pasted through the X11 clipboard, and pointer
+array to operate the real native menus using `click`, `key`, `type`, `wait`,
+`wait_import` and `wait_gameplay` actions. Text is pasted through the X11 clipboard, and pointer
 press/release transitions span frames for software-rendered Unity input.
 
 `wait_import` rejects another video ID, duplicate jobs, failed/interrupted jobs
 and timeouts. A charting-enabled run also requires completed native library
 registration and YARG's existing `currentSong.json` gameplay export to identify
 that exact imported directory. The chart, media, artwork and INI file hashes
-must match the completed import. Inspect `native-import-result.json`,
+must match the completed import. `wait_gameplay` checks that export before
+pause/restart inputs and fails with a screenshot if gameplay never starts.
+Inspect `native-import-result.json`,
 `native-gameplay.json`, `native-audio.json`, screenshots and the actual player log together: entering
 gameplay alone does not establish video visibility, scoring or synchronization.
 The audio check measures non-silent output from the game's virtual PulseAudio

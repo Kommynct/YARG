@@ -51,6 +51,13 @@ window = windows[-1]
 subprocess.run(['xdotool', 'windowfocus', '--sync', window], check=True)
 trace = pathlib.Path('launch-evidence/actions.jsonl')
 
+def press_key(value):
+    # xdotool key --delay controls spacing between keys, not a guaranteed
+    # press duration. Keep both transitions in separate Unity input frames.
+    subprocess.run(['xdotool', 'keydown', '--clearmodifiers', value], check=True)
+    time.sleep(0.25)
+    subprocess.run(['xdotool', 'keyup', value], check=True)
+
 def capture_import_diagnostics(profile, job, label):
     # Only the isolated CI runner is accessible here. Save metadata/process
     # counters, never media bytes, model weights, cookies or process environments.
@@ -218,7 +225,7 @@ for index, action in enumerate(actions, 1):
         time.sleep(0.5)
         subprocess.run(['xdotool', 'mouseup', '1'], check=True)
     elif operation == 'key':
-        subprocess.run(['xdotool', 'key', '--clearmodifiers', '--delay', '150', value], check=True)
+        press_key(value)
     elif operation == 'wait_import':
         wait_for_native_import(value)
     elif operation == 'wait_gameplay':
@@ -227,7 +234,7 @@ for index, action in enumerate(actions, 1):
         # Paste through the real X11 clipboard. Unity's frame-based text input
         # can miss synthetic press/release pairs during software rendering.
         subprocess.run(['xclip', '-selection', 'clipboard'], input=value, text=True, check=True)
-        subprocess.run(['xdotool', 'key', '--clearmodifiers', '--delay', '150', 'ctrl+v'], check=True)
+        press_key('ctrl+v')
     else:
         time.sleep(value)
     time.sleep(3)
