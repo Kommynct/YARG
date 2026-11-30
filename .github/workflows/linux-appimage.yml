@@ -87,7 +87,11 @@ jobs:
       - name: Restore actual Unity NuGet dependencies
         run: |
           dotnet tool install NuGetForUnity.Cli --version 4.5.0 --tool-path "$RUNNER_TEMP/nuget-cli"
-          "$RUNNER_TEMP/nuget-cli/nugetforunity" restore "$GITHUB_WORKSPACE"
+          for attempt in 1 2 3; do
+            if "$RUNNER_TEMP/nuget-cli/nugetforunity" restore "$GITHUB_WORKSPACE"; then exit 0; fi
+            if (( attempt == 3 )); then exit 1; fi
+            sleep "$(( attempt * 5 ))"
+          done
         env:
           DOTNET_ROLL_FORWARD: Major
       - name: Restore Unity import and shader cache
