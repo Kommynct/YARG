@@ -91,7 +91,11 @@ for index, action in enumerate(actions, 1):
     operation, value = next(iter(action.items()))
     if operation == 'click':
         subprocess.run(['xdotool', 'mousemove', '--window', window, *map(str, value)], check=True)
-        subprocess.run(['xdotool', 'click', '1'], check=True)
+        # Let Unity sample the new pointer position before pressing.
+        time.sleep(0.3)
+        subprocess.run(['xdotool', 'mousedown', '1'], check=True)
+        time.sleep(0.2)
+        subprocess.run(['xdotool', 'mouseup', '1'], check=True)
     elif operation == 'key':
         subprocess.run(['xdotool', 'key', '--clearmodifiers', '--delay', '150', value], check=True)
     elif operation == 'wait_import':

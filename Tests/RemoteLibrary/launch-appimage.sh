@@ -60,12 +60,17 @@ for (( attempt=1; attempt<=observation_seconds; attempt++ )); do
     if (( attempt % 30 == 0 )); then
         ffmpeg -nostdin -hide_banner -loglevel error -y -f x11grab -video_size 1280x720 \
             -i "$DISPLAY" -frames:v 1 "launch-evidence/screen-${attempt}.png"
+        python3 Tests/RemoteLibrary/observe-native-gameplay.py
     fi
     if (( attempt == 30 )); then
         python3 Tests/RemoteLibrary/drive-yarg-ui.py
     fi
     sleep 1
 done
+if [[ "${YARG_CI_PREPARE_CHARTING:-false}" == true ]]; then
+    test -s launch-evidence/native-import-result.json
+    test -s launch-evidence/native-gameplay.json
+fi
 test -s "$log_file"
 # Reject loader and managed-code failures. MIDI hardware/device availability
 # is inspected separately in the log; this runner has no physical controllers.
