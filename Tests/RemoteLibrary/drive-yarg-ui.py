@@ -54,6 +54,8 @@ def wait_for_native_import(timeout):
     creation_deadline = time.monotonic() + 30
     last_stage = None
     last_progress = None
+    last_detail = None
+    last_job = None
     while time.monotonic() < deadline:
         os.kill(int(os.environ['YARG_CI_PLAYER_PID']), 0)
         jobs = []
@@ -69,6 +71,7 @@ def wait_for_native_import(timeout):
             if len(jobs) != 1:
                 raise RuntimeError('Expected one deduplicated native import job.')
             job = jobs[0]
+            last_job = job
             stage = job.get('Stage')
             progress_bucket = int(float(job.get('Progress') or 0) * 20)
             if stage != last_stage:
@@ -79,6 +82,10 @@ def wait_for_native_import(timeout):
             if (stage, progress_bucket) != last_progress:
                 print('Actual native import progress:', stage, progress_bucket * 5, '%', flush=True)
                 last_progress = (stage, progress_bucket)
+            detail = job.get('Detail')
+            if detail and detail != last_detail:
+                print('Actual native import detail:', detail, flush=True)
+                last_detail = detail
             # These are actual ImportStage values declared by SongImportQueue.
             if stage in (7, 'Completed'):
                 pathlib.Path('launch-evidence/native-import-result.json').write_text(json.dumps({
@@ -95,6 +102,11 @@ def wait_for_native_import(timeout):
         elif time.monotonic() >= creation_deadline:
             raise RuntimeError('The native UI did not enqueue the selected video.')
         time.sleep(2)
+    if last_job:
+        pathlib.Path('launch-evidence/native-import-timeout.json').write_text(json.dumps({
+            'videoId': expected, 'stage': last_job.get('Stage'),
+            'progress': last_job.get('Progress'), 'detail': last_job.get('Detail'),
+            'error': last_job.get('Error')}, indent=2) + '\n')
     raise RuntimeError('Native import did not complete within the test limit.')
 
 for index, action in enumerate(actions, 1):
