@@ -93,11 +93,11 @@ for index, action in enumerate(actions, 1):
         subprocess.run(['xdotool', 'mousemove', '--window', window, *map(str, value)], check=True)
         subprocess.run(['xdotool', 'click', '1'], check=True)
     elif operation == 'key':
-        subprocess.run(['xdotool', 'key', '--clearmodifiers', value], check=True)
+        subprocess.run(['xdotool', 'key', '--clearmodifiers', '--delay', '150', value], check=True)
     elif operation == 'wait_import':
         wait_for_native_import(value)
     elif operation == 'type':
-        subprocess.run(['xdotool', 'type', '--clearmodifiers', '--delay', '20', '--', value], check=True)
+        subprocess.run(['xdotool', 'type', '--clearmodifiers', '--delay', '150', '--', value], check=True)
     else:
         time.sleep(value)
     time.sleep(1)
