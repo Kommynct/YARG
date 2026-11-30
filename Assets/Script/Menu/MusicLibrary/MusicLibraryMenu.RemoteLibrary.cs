@@ -317,7 +317,13 @@ namespace YARG.Menu.MusicLibrary
                         YargLogger.LogError(_remoteMessage);
                     }
                 }
-                if (this != null && isActiveAndEnabled) { YARG.Menu.Filters.FiltersMenu.RefreshActiveFilterPredicate(); UpdateSearch(true); }
+                if (this != null && isActiveAndEnabled)
+                {
+                    YARG.Menu.Filters.FiltersMenu.RefreshActiveFilterPredicate();
+                    // A scan replaces SongEntry instances. Refresh also invalidates the
+                    // local search cache, including an empty pre-import library.
+                    Refresh(false);
+                }
             }
             catch (Exception ex)
             {
