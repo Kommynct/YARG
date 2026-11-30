@@ -24,6 +24,12 @@ on:
         required: false
         default: false
         type: boolean
+      graphics_backend:
+        description: Renderer to test (default uses the actual Linux player preference)
+        required: false
+        default: glcore
+        type: choice
+        options: [glcore, default, vulkan]
       authorized_video:
         description: Exact authorized video ID (required when preparing charting)
         required: false
@@ -54,7 +60,7 @@ jobs:
       - name: Install virtual display and software graphics
         run: |
           sudo apt-get update
-          sudo apt-get install -y xvfb xdotool xclip ffmpeg libgl1-mesa-dri libglx-mesa0 libegl1 libgtk-3-0 libnss3 libasound2 libpulse0 pulseaudio pulseaudio-utils libasound2-plugins x11-utils ripgrep
+          sudo apt-get install -y xvfb xdotool xclip ffmpeg libgl1-mesa-dri libglx-mesa0 libegl1 mesa-vulkan-drivers libgtk-3-0 libnss3 libasound2 libpulse0 pulseaudio pulseaudio-utils libasound2-plugins x11-utils ripgrep
       - name: Download the actual player artifact from this repository
         env:
           GH_TOKEN: ${{ github.token }}
@@ -76,6 +82,7 @@ jobs:
           YARG_UI_ACTIONS: ${{ inputs.navigation }}
           YARG_CI_PREPARE_CHARTING: ${{ inputs.prepare_charting }}
           YARG_CI_VIDEO_FIXTURE: ${{ inputs.prepare_video_fixture }}
+          YARG_CI_GRAPHICS_BACKEND: ${{ inputs.graphics_backend }}
           YARG_CI_VIDEO_ID: ${{ inputs.authorized_video }}
           YARG_CI_LAUNCH_SECONDS: ${{ inputs.duration_seconds }}
           YARG_CI_COOKIES_FILE: ${{ runner.temp }}/yarg-youtube-cookies.txt
