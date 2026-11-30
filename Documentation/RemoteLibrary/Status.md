@@ -161,3 +161,23 @@ the Ubuntu 22.04 baseline. A separate focus-event guard prevents access to
 settings before their initialization. These fixes require a new player build
 and repeated actual launch testing; the earlier binary is not a verified
 working release.
+
+## Native Crab Rave workflow verification
+
+The replacement player at `0a66d543` built and packaged successfully in
+[Actions run 46359731836](https://github.com/minkytown/YARG/actions/runs/46359731836).
+Its actual Linux software-OpenGL startup passed in
+[run 46361851179](https://github.com/minkytown/YARG/actions/runs/46361851179),
+without the earlier fatal MIDI callback crash or settings focus exception.
+
+The user selected video `LDU_Txk06tM` for the real search-to-gameplay test.
+The first charting-enabled runner installed the real pinned Autochart runtime
+and Fretformer model successfully, then correctly failed because simulated
+mouse input had not opened the remote library and no import job was created.
+The runner now waits for pointer movement and press/release transitions to be
+sampled by Unity, pastes the search query through the normal X11 clipboard, and
+installs EGL for the native VLC plugin. The authorized import guard requires
+the selected video's exact URL. Charting-enabled tests must observe completed
+library registration and the existing gameplay-state export for that exact
+folder with unchanged file hashes. Full Crab Rave import, video playback and
+scoring remain unverified until the actual workflow and evidence pass.
