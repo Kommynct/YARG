@@ -2,7 +2,10 @@
 """Verify gameplay through YARG's existing currentSong.json integration export."""
 import hashlib
 import json
+import math
 import os
+import re
+import subprocess
 from pathlib import Path
 
 if os.environ.get('GITHUB_ACTIONS') != 'true':
@@ -10,7 +13,8 @@ if os.environ.get('GITHUB_ACTIONS') != 'true':
 if os.environ.get('YARG_CI_PREPARE_CHARTING') != 'true':
     raise SystemExit(0)
 evidence = Path('launch-evidence/native-gameplay.json')
-if evidence.exists():
+audio_evidence = Path('launch-evidence/native-audio.json')
+if evidence.exists() and audio_evidence.exists():
     raise SystemExit(0)
 profile = Path(os.environ['YARG_CI_PROFILE_ROOT'])
 try:
@@ -36,3 +40,17 @@ evidence.write_text(json.dumps({'videoId': job['Track']['VideoId'],
     'currentSong': current, 'modelRevision': job['ModelRevision'],
     'files': job['Files']}, indent=2) + '\n')
 print('Verified normal gameplay entered with the exact completed native import.', flush=True)
+# Measure the actual native mixer through this runner's virtual PulseAudio
+# output. Keep only levels; do not upload the song's audio as an artifact.
+capture = subprocess.run(['ffmpeg', '-nostdin', '-hide_banner', '-f', 'pulse',
+    '-i', 'yarg_ci.monitor', '-t', '10', '-af', 'astats=metadata=0:reset=0',
+    '-f', 'null', '-'], stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+    text=True, timeout=30, check=True)
+levels = [float(value) for value in re.findall(r'RMS level dB:\s*(-?(?:\d+(?:\.\d+)?|inf))', capture.stderr)]
+audible = [level for level in levels if math.isfinite(level) and level > -80]
+if audible:
+    audio_evidence.write_text(json.dumps({'source': 'yarg_ci.monitor',
+        'seconds': 10, 'maximumRmsDb': max(audible)}, indent=2) + '\n')
+    print('Verified non-silent native audio output during imported-song gameplay.', flush=True)
+else:
+    print('Native mixer is silent in this sample; the next gameplay observation will retry.', flush=True)
