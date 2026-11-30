@@ -364,6 +364,7 @@ public class YargVideoPlayer : MonoBehaviour
 
     public void Prepare()
     {
+        _preparing = true;
 #if VLC_SUPPORTED
         if (usingVlc)
         {
@@ -873,6 +874,7 @@ public class YargVideoPlayer : MonoBehaviour
                 : "[YargVideoPlayer] VLC output: vlc-unity flip");
             _vlcPlayer.logPlayerActivity = false;
             _vlcPlayer.OnTextureResized += OnVLCTextureResized;
+            _vlcPlayer.OnPlayerStateChanged.AddListener(OnVLCStateChanged);
 
             bool playerNotReady = !_vlcPlayer.enabled ||
                                   !_vlcPlayer.didAwake ||
@@ -956,7 +958,9 @@ public class YargVideoPlayer : MonoBehaviour
 
     private void OnUnityVideoPrepared(VideoPlayer vp)
     {
+        _preparing = false;
         _unityVideoPlayer.prepareCompleted -= OnUnityVideoPrepared;
+        YargLogger.LogInfo($"[YargVideoPlayer] Unity video prepared: {vp.width}x{vp.height}");
         prepareCompleted?.Invoke(this);
     }
 
