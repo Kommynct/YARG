@@ -198,3 +198,22 @@ failed jobs expose a full-error dialog through the existing music library.
 Regression coverage uses the recorded rejection as an error fixture, not as
 evidence of successful downloading. Authenticated acquisition and the complete
 Crab Rave gameplay test still require a supplied, accepted YouTube session.
+
+The user subsequently authorized using their LibreWolf YouTube session. Only
+YouTube-domain cookies from the primary profile were uploaded directly to the
+encrypted Actions secret; no plaintext local export was saved. In
+[run 46369370905](https://github.com/minkytown/YARG/actions/runs/46369370905),
+the actual native journal reached Acquisition at 06:55:17 UTC and Preparation at
+06:55:25 UTC: authenticated exact-video acquisition succeeded. The run was
+superseded while preparation was still active after twelve minutes. The updated
+AppImage at `851a5ed6` built successfully in
+[run 46369049246](https://github.com/minkytown/YARG/actions/runs/46369049246),
+and the cloud suite passed 46 assertions plus two cookie-scope/permissions tests.
+
+The next production fix bounds prepared video height to 1080p, retains the
+original moving visuals, frame rate, display aspect ratio and native timing,
+and uses libvpx's faster `good`/`cpu-used=4` setting with two encoder threads.
+Smaller sources are not enlarged. Real FFmpeg progress feeds the existing import
+queue. A 4K fixture regression verifies output dimensions, aspect ratio and
+progress; the existing delayed-video test continues to check timing. This fix
+requires its cloud tests, updated player build and a fresh full gameplay run.

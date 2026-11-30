@@ -92,7 +92,8 @@ namespace YARG.RemoteLibrary
     {
         private readonly RemoteLibrarySettings _settings;
         public MediaPreparation(RemoteLibrarySettings settings) { _settings = settings; }
-        public async Task<PreparedMedia> Prepare(string original, string output, CancellationToken token)
+        public async Task<PreparedMedia> Prepare(string original, string output, CancellationToken token,
+            Action<string, double> progress = null)
         {
             var json = await WorkerProcess.Run(_settings.FfprobePath, new[]
             {
@@ -112,12 +113,18 @@ namespace YARG.RemoteLibrary
             // then preserve its original delay through YARG's native video_start_time metadata.
             await WorkerProcess.Run(_settings.FfmpegPath, new[]
             {
-                "-nostdin", "-hide_banner", "-loglevel", "error", "-y", "-i", original,
+                "-nostdin", "-hide_banner", "-loglevel", "error", "-nostats", "-progress", "pipe:1", "-y", "-i", original,
                 "-map", "0:a:0", "-vn", "-af", "aresample=async=1:first_pts=0", "-c:a", "libvorbis", "-q:a", "5", SafePath.Child(output, "song.ogg"),
-                "-map", "0:V:0", "-an", "-c:v", "libvpx", "-crf", "10", "-b:v", "2M",
-                "-vf", "setpts=PTS-STARTPTS,scale=trunc(iw*sar/2)*2:trunc(ih/2)*2,setsar=1", "-threads", "2",
+                "-map", "0:V:0", "-an", "-c:v", "libvpx", "-crf", "10", "-b:v", "2M", "-deadline", "good", "-cpu-used", "4",
+                // Keep the original moving visuals, frame rate and display aspect ratio.
+                // Bound texture/encoding cost on Linux; never enlarge smaller sources.
+                "-vf", "setpts=PTS-STARTPTS,scale=w='trunc(iw*sar*min(1,1080/ih)/2)*2':h='trunc(ih*min(1,1080/ih)/2)*2',setsar=1", "-threads", "2",
                 SafePath.Child(output, "video.webm")
-            }, output, null, null, token, 7200);
+            }, output, null, line =>
+            {
+                if (line.StartsWith("out_time_us=", StringComparison.Ordinal) && long.TryParse(line.Substring(12), out var time))
+                    progress?.Invoke("preparation", Math.Max(0, Math.Min(1, time / (duration * 1000000))));
+            }, token, 7200);
             await WorkerProcess.Run(_settings.FfmpegPath, new[]
             {
                 "-nostdin", "-hide_banner", "-loglevel", "error", "-y", "-i", original,

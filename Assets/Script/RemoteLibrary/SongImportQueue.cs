@@ -221,7 +221,7 @@ namespace YARG.RemoteLibrary
             Transition(job, ImportStage.Acquisition);
             var video = await _acquisition.Acquire(job.Track, workspace, (s, p) => Report(job, p), token);
             Transition(job, ImportStage.Preparation);
-            var media = await _preparation.Prepare(video, package, token);
+            var media = await _preparation.Prepare(video, package, token, (s, p) => Report(job, p, s));
             Transition(job, ImportStage.Generation);
             var result = await _plugins.Invoke(plugin, "generate", new JObject
             {
