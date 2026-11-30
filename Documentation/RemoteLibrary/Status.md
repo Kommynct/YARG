@@ -241,3 +241,16 @@ persistent retryable errors with logged exceptions, and retry reuses the valid
 completed package. Worker progress is journaled at a bounded rate so diagnostic
 readers can observe actual model-stage detail. The native registration/gameplay
 rerun remains required; no successful Crab Rave gameplay is claimed yet.
+
+The `9554a7e` Linux AppImage built successfully in
+[run 46412560807](https://github.com/minkytown/YARG/actions/runs/46412560807).
+The cloud regression suite passed 50 assertions and two cookie-handling tests.
+[Native run 46474567445](https://github.com/minkytown/YARG/actions/runs/46474567445)
+then completed the exact-video import and library registration with real
+Fretformer v2 inference. Its five packaged file hashes are recorded in the
+`native-import-result.json` artifact. Normal gameplay did not start: the open
+library's `SongSearching` cache still held the empty list from before import,
+even though the scanned container correctly reported one song. Registration now
+uses the existing `Refresh(false)` method to invalidate that cache and update
+recommendations before rebuilding the menu. This correction still requires a
+new player build and a full gameplay rerun.
