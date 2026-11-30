@@ -62,6 +62,7 @@ internal static class Program
         await MakeVideo(Path.Combine(Root, "original.mkv"));
         await TestImports(settings);
         await TestOffsetPreparation(settings);
+        await TestLargeVideoPreparation(settings);
         if (args.Contains("--real-import")) await RealImport();
         if (args.Contains("--live-search"))
         {
@@ -278,6 +279,20 @@ send({type:'error',message:'unsupported'});
         var prepared = await new MediaPreparation(settings).Prepare(original, output, Token);
         Check(Math.Abs(prepared.VideoStartMilliseconds + 500) <= 20, "source video delay preserved through native millisecond offset");
         Check(prepared.VideoEndMilliseconds > 2000 && prepared.VideoEndMilliseconds <= 3000, "normalized video end time measures actual prepared video");
+    }
+    private static async Task TestLargeVideoPreparation(RemoteLibrarySettings settings)
+    {
+        var original = Path.Combine(Root, "four-k.mkv");
+        await WorkerProcess.Run("ffmpeg", new[] { "-nostdin", "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=size=3840x2160:rate=1",
+            "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=44100", "-t", "1", "-c:v", "ffv1", "-threads", "2", "-c:a", "libvorbis", original }, Root, null, null, Token, 60);
+        var output = Path.Combine(Root, "four-k-package"); Directory.CreateDirectory(output);
+        double fraction = 0;
+        await new MediaPreparation(settings).Prepare(original, output, Token, (stage, value) => fraction = Math.Max(fraction, value));
+        var probe = JObject.Parse(await WorkerProcess.Run("ffprobe", new[] { "-v", "error", "-show_streams", "-of", "json", Path.Combine(output, "video.webm") }, Root, null, null, Token, 30));
+        var stream = probe["streams"].Single(s => (string)s["codec_type"] == "video");
+        Check((int)stream["width"] == 1920 && (int)stream["height"] == 1080 && (string)stream["sample_aspect_ratio"] == "1:1",
+            "4K original prepares as a bounded 1080p native video with preserved display aspect ratio");
+        Check(fraction > 0 && fraction <= 1, "real FFmpeg conversion reports bounded preparation progress");
     }
     private static void Scan(string songsRoot, int expected)
     {

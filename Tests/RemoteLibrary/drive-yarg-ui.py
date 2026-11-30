@@ -53,6 +53,7 @@ def wait_for_native_import(timeout):
     deadline = time.monotonic() + timeout
     creation_deadline = time.monotonic() + 30
     last_stage = None
+    last_progress = None
     while time.monotonic() < deadline:
         os.kill(int(os.environ['YARG_CI_PLAYER_PID']), 0)
         jobs = []
@@ -69,11 +70,15 @@ def wait_for_native_import(timeout):
                 raise RuntimeError('Expected one deduplicated native import job.')
             job = jobs[0]
             stage = job.get('Stage')
+            progress_bucket = int(float(job.get('Progress') or 0) * 20)
             if stage != last_stage:
                 with trace.open('a') as stream:
                     stream.write(json.dumps({'nativeImportStage': stage, 'videoId': expected}) + '\n')
                 print('Actual native import stage:', stage, flush=True)
                 last_stage = stage
+            if (stage, progress_bucket) != last_progress:
+                print('Actual native import progress:', stage, progress_bucket * 5, '%', flush=True)
+                last_progress = (stage, progress_bucket)
             # These are actual ImportStage values declared by SongImportQueue.
             if stage in (7, 'Completed'):
                 pathlib.Path('launch-evidence/native-import-result.json').write_text(json.dumps({
