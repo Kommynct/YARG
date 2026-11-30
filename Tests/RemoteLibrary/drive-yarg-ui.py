@@ -3,6 +3,8 @@
 import json
 import os
 import pathlib
+import re
+import shutil
 import subprocess
 import time
 
@@ -86,6 +88,33 @@ def capture_import_diagnostics(profile, job, label):
             continue
     pathlib.Path(f'launch-evidence/media-processes-{label}.json').write_text(json.dumps(commands, indent=2) + '\n')
 
+def capture_registration_diagnostics(profile, job):
+    for name in ('badsongs.txt', 'songcache.bin'):
+        path = profile / name
+        if path.is_file() and path.stat().st_size < 8 * 1024 * 1024:
+            shutil.copy2(path, pathlib.Path('launch-evidence') / name)
+    folder = pathlib.Path(job.get('SongDirectory') or '').resolve()
+    if not folder.is_relative_to((profile / 'RemoteSongs/Songs').resolve()):
+        return
+    for name in ('song.ini', 'metadata.json'):
+        path = folder / name
+        if path.is_file() and path.stat().st_size < 1024 * 1024:
+            shutil.copy2(path, pathlib.Path('launch-evidence') / ('generated-' + name))
+    chart = folder / 'notes.chart'
+    if chart.is_file():
+        text = chart.read_text(encoding='utf-8-sig')
+        sections = []
+        for match in re.finditer(r'\[([^\]\r\n]+)\]\s*\{([^}]*)\}', text):
+            name, body = match.groups()
+            notes = re.findall(r'^\s*\d+\s*=\s*N\s+\d+\s+\d+\s*$', body, re.M)
+            sections.append({'name': name, 'lines': len(body.splitlines()), 'notes': len(notes),
+                'header': body[:1200] if name == 'Song' else None,
+                'noteSyntaxSample': notes[:2]})
+        pathlib.Path('launch-evidence/generated-chart-structure.json').write_text(json.dumps(sections, indent=2) + '\n')
+    subprocess.run(['ffmpeg', '-nostdin', '-hide_banner', '-loglevel', 'error', '-y',
+        '-f', 'x11grab', '-video_size', '1280x720', '-i', ':99', '-frames:v', '1',
+        'launch-evidence/registration.png'], check=True)
+
 def wait_for_native_import(timeout):
     profile = pathlib.Path(os.environ['YARG_CI_PROFILE_ROOT'])
     expected = os.environ.get('YARG_CI_VIDEO_ID', '')
@@ -97,6 +126,7 @@ def wait_for_native_import(timeout):
     last_progress = None
     last_detail = None
     last_job = None
+    registration_deadline = None
     while time.monotonic() < deadline:
         os.kill(int(os.environ['YARG_CI_PLAYER_PID']), 0)
         jobs = []
@@ -129,6 +159,12 @@ def wait_for_native_import(timeout):
             if detail and detail != last_detail:
                 print('Actual native import detail:', detail, flush=True)
                 last_detail = detail
+            if stage in (6, 'Registration'):
+                if registration_deadline is None:
+                    registration_deadline = time.monotonic() + 90
+                elif time.monotonic() >= registration_deadline:
+                    capture_registration_diagnostics(profile, job)
+                    raise RuntimeError('Native library registration did not acknowledge this single completed import within 90 seconds; inspect badsongs.txt and registration evidence.')
             # These are actual ImportStage values declared by SongImportQueue.
             if stage in (7, 'Completed'):
                 pathlib.Path('launch-evidence/native-import-result.json').write_text(json.dumps({
@@ -147,6 +183,8 @@ def wait_for_native_import(timeout):
         time.sleep(2)
     if last_job:
         capture_import_diagnostics(profile, last_job, 'timeout')
+        if last_job.get('Stage') in (6, 'Registration'):
+            capture_registration_diagnostics(profile, last_job)
         pathlib.Path('launch-evidence/native-import-timeout.json').write_text(json.dumps({
             'videoId': expected, 'stage': last_job.get('Stage'),
             'progress': last_job.get('Progress'), 'detail': last_job.get('Detail'),
