@@ -27,6 +27,7 @@ if [[ "${YARG_CI_PREPARE_CHARTING:-false}" == true ]]; then
     python3 Tests/RemoteLibrary/prepare-ui-import.py "$PWD/work/ci-appimage-unpacked/squashfs-root" "$YARG_CI_PROFILE_ROOT"
 fi
 export DISPLAY=:99 LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=llvmpipe LP_NUM_THREADS=2
+export YARG_VIDEO_DIAGNOSTICS=1
 export APPIMAGE_EXTRACT_AND_RUN=1
 Xvfb "$DISPLAY" -screen 0 1280x720x24 -nolisten tcp -ac > launch-evidence/Xvfb.log 2>&1 &
 display_pid=$!
@@ -71,6 +72,7 @@ if [[ "${YARG_CI_PREPARE_CHARTING:-false}" == true ]]; then
     test -s launch-evidence/native-import-result.json
     test -s launch-evidence/native-gameplay.json
     test -s launch-evidence/native-audio.json
+    python3 Tests/RemoteLibrary/verify-native-video.py
 fi
 test -s "$log_file"
 # Reject loader and managed-code failures. MIDI hardware/device availability
@@ -82,7 +84,7 @@ if rg -n 'DllNotFoundException|EntryPointNotFoundException|TypeLoadException|Mis
 fi
 xdotool search --onlyvisible --name 'YARG' > launch-evidence/windows.txt
 if [[ "${YARG_CI_PREPARE_CHARTING:-false}" == true ]]; then
-    printf '%s\n' 'Verified exact-video native import, library registration, normal gameplay entry and non-silent native audio.' \
+    printf '%s\n' 'Verified exact-video native import, library registration, normal gameplay, non-silent native audio and visible moving video with pause/restart clock evidence.' \
         'Inspect screenshots and the player log for video visibility, scoring and synchronization.' > launch-evidence/RESULT.txt
 else
     printf '%s\n' 'The real player stayed alive for at least 90 seconds and exposed a visible YARG window.' \
