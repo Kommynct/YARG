@@ -35,6 +35,22 @@ if [[ "${YARG_CI_PREPARE_CHARTING:-false}" == true ]]; then
 fi
 export DISPLAY=:99 LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=llvmpipe LP_NUM_THREADS=2
 export YARG_VIDEO_DIAGNOSTICS=1
+graphics_args=()
+graphics_backend="${YARG_CI_GRAPHICS_BACKEND:-glcore}"
+case "$graphics_backend" in
+    glcore) graphics_args=(-force-glcore) ;;
+    default|vulkan)
+        mapfile -t vulkan_drivers < <(find /usr/share/vulkan/icd.d -maxdepth 1 -name 'lvp_icd*.json')
+        if [[ ${#vulkan_drivers[@]} != 1 ]]; then
+            echo 'Expected the isolated runner software Vulkan driver.' >&2
+            exit 1
+        fi
+        export VK_ICD_FILENAMES="${vulkan_drivers[0]}"
+        if [[ "$graphics_backend" == vulkan ]]; then graphics_args=(-force-vulkan); fi
+        ;;
+    *) echo 'Unsupported CI graphics backend.' >&2; exit 1 ;;
+esac
+printf '%s\n' "$graphics_backend" > launch-evidence/requested-graphics-backend.txt
 export APPIMAGE_EXTRACT_AND_RUN=1
 Xvfb "$DISPLAY" -screen 0 1280x720x24 -nolisten tcp -ac > launch-evidence/Xvfb.log 2>&1 &
 display_pid=$!
@@ -56,7 +72,7 @@ for attempt in {1..30}; do
     sleep 1
 done
 chmod +x "${images[0]}"
-"${images[0]}" -force-glcore -screen-fullscreen 0 -screen-width 1280 -screen-height 720 \
+"${images[0]}" "${graphics_args[@]}" -screen-fullscreen 0 -screen-width 1280 -screen-height 720 \
     -persistent-data-path "$YARG_CI_PROFILE_ROOT" -logFile "$log_file" > launch-evidence/launcher.log 2>&1 &
 player_pid=$!
 export YARG_CI_PLAYER_PID="$player_pid"
