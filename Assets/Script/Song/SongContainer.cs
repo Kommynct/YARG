@@ -178,7 +178,7 @@ namespace YARG.Song
             try
             {
                 var directories = new List<string>(SettingsManager.Settings.SongFolders);
-                var remoteSongs = YARG.RemoteLibrary.RemoteLibraryRuntime.ManagedSongsRoot;
+                var remoteSongs = YARG.RemoteLibrary.RemoteLibraryRuntime.DefaultManagedSongsRoot;
                 if (System.IO.Directory.Exists(remoteSongs) && !directories.Contains(remoteSongs))
                     directories.Add(remoteSongs);
                 string setlistPath = PathHelper.SetlistPath;

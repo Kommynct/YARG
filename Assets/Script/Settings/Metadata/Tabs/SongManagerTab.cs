@@ -6,7 +6,7 @@ using YARG.Menu.Settings;
 
 namespace YARG.Settings.Metadata
 {
-    public class SongManagerTab : MetadataTab
+    public partial class SongManagerTab : MetadataTab
     {
         // Prefabs needed for this tab type
         private static GameObject _songManagerHeader;
@@ -18,6 +18,12 @@ namespace YARG.Settings.Metadata
 
         public override void BuildSettingTab(Transform settingContainer, NavigationGroup navGroup)
         {
+            if (SettingsMenu.Instance.CurrentSection == "RemoteCharting")
+            {
+                BuildRemoteCharting(settingContainer, navGroup);
+                return;
+            }
+
             // Only SongFolders uses a custom directory UI; other sections in this tab render standard metadata
             if (SettingsMenu.Instance.CurrentSection != "SongFolders")
             {

@@ -96,7 +96,9 @@ run('tar', '-xJf', str(node_archive), '--strip-components=1', '-C', str(node_roo
 for name in ['node', 'npm', 'npx']:
     (bindir / name).symlink_to('../lib/node/bin/' + name)
 shutil.copy2(node_root / 'LICENSE', notices / 'Node-LICENSE')
-download(lock['yt-dlp'], bindir / 'yt-dlp').chmod(0o755)
+media_tools = appdir / 'usr/libexec/yarg'
+media_tools.mkdir(parents=True)
+download(lock['yt-dlp'], media_tools / 'yt-dlp.pyz')
 # The pinned zipapp includes Python code, not a second game or music-player UI.
 # Python 3 and git remain explicit host prerequisites for downloading/runtime installation.
 yt_version = lock['yt-dlp']['version']
@@ -203,18 +205,40 @@ for tool in ['ffmpeg', 'ffprobe']:
     location = shutil.which(tool)
     if not location:
         raise RuntimeError('Missing packaging dependency: ' + tool)
-    shutil.copy2(location, bindir / tool)
+    shutil.copy2(location, media_tools / tool)
     record_package(pathlib.Path(location).resolve())
     dependencies(location)
 for binary in (libdir / 'yarg').rglob('*'):
     if binary.is_file() and is_elf(binary):
         dependencies(binary)
 
+# FFmpeg needs the packaged codecs. yt-dlp uses the host Python and its OpenSSL.
+tool_launcher = '''#!/bin/sh
+set -eu
+root=$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)
+case "${0##*/}" in
+    yt-dlp)
+        if [ "${YARG_APPIMAGE_HOST_LIBRARY_PATH+x}" = x ]; then
+            export LD_LIBRARY_PATH="$YARG_APPIMAGE_HOST_LIBRARY_PATH"
+        fi
+        exec python3 "$root/usr/libexec/yarg/yt-dlp.pyz" "$@"
+        ;;
+    ffmpeg|ffprobe)
+        export LD_LIBRARY_PATH="$root/usr/lib:${YARG_APPIMAGE_HOST_LIBRARY_PATH-${LD_LIBRARY_PATH-}}"
+        exec "$root/usr/libexec/yarg/${0##*/}" "$@"
+        ;;
+esac
+'''
+for tool in ('yt-dlp', 'ffmpeg', 'ffprobe'):
+    (bindir / tool).write_text(tool_launcher)
+    (bindir / tool).chmod(0o755)
+
 launcher = '''#!/bin/sh
 set -eu
 APPDIR="${APPDIR:-$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)}"
 export APPDIR
 export PATH="$APPDIR/usr/bin:$PATH"
+export YARG_APPIMAGE_HOST_LIBRARY_PATH="${LD_LIBRARY_PATH-}"
 export LD_LIBRARY_PATH="$APPDIR/usr/lib:$APPDIR/usr/lib/yarg:$APPDIR/usr/lib/yarg/YARG_Data/Plugins:$APPDIR/usr/lib/yarg/YARG_Data/Plugins/vlc${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 export VLC_PLUGIN_PATH="$APPDIR/usr/lib/yarg/YARG_Data/Plugins/vlc/plugins"
 if [ "${1:-}" = "--yarg-package-check" ]; then

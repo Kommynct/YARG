@@ -51,8 +51,14 @@ async function installRuntime() {
   await fsp.mkdir(ROOT, { recursive: true });
   if (!fs.existsSync(path.join(UPSTREAM, '.git'))) {
     progress('runtime-source');
-    await run('git', ['clone', '--filter=blob:none', '--no-checkout', 'https://github.com/dvar0/autochart.git', UPSTREAM], ROOT);
-    await run('git', ['checkout', '--detach', PIN], UPSTREAM);
+    const staging = await fsp.mkdtemp(path.join(ROOT, 'source-'));
+    try {
+      await run('git', ['clone', '--filter=blob:none', '--no-checkout', 'https://github.com/dvar0/autochart.git', staging], ROOT);
+      await run('git', ['checkout', '--detach', PIN], staging);
+      await fsp.rename(staging, UPSTREAM);
+    } finally {
+      await fsp.rm(staging, { recursive: true, force: true });
+    }
   }
   const head = fs.readFileSync(path.join(UPSTREAM, '.git', 'HEAD'), 'utf8').trim();
   if (head !== PIN) throw Error('Autochart source revision mismatch. Remove runtime and reinstall the pinned source.');
@@ -79,12 +85,21 @@ function componentFor(modelId, catalog) {
   return component;
 }
 async function models(p, install) {
+  if (install) {
+    if (p.licenseAccepted !== true)
+      throw Error('Accept and comply with the model licenses before installing. See bundled notices and the upstream catalog.');
+    if (!fs.existsSync(path.join(UPSTREAM, 'engine', 'manifest.json')) ||
+        !fs.existsSync(path.join(ROOT, 'node_modules', 'onnxruntime-node', 'package.json')))
+      await installRuntime();
+  } else if (!fs.existsSync(path.join(UPSTREAM, 'engine', 'manifest.json'))) {
+    const manifest = JSON.parse(await fsp.readFile(path.join(__dirname, 'plugin.json'), 'utf8'));
+    return { models: manifest.Models.map(model => ({ id: model.Id, revision: model.Revision, installed: false })) };
+  }
   const { engine, catalog } = source();
   if (!install) return { models: engine.generators.filter(g => !g.capabilities?.inpaint).map(g => {
     const component = componentFor(g.id, catalog);
     return { id: g.id, revision: component.version, installed: component.files.every(f => fs.existsSync(contained(p.modelRoot, f.path))) };
   }) };
-  if (p.licenseAccepted !== true) throw Error('Accept and comply with the model licenses before installing. See bundled notices and the upstream catalog.');
   const component = componentFor(p.modelId, catalog);
   const pack = catalog.packs.find(pack => pack.components?.includes(component.id));
   if (!pack) throw Error('No model pack provides this model.');

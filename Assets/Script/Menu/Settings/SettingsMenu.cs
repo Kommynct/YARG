@@ -516,6 +516,13 @@ namespace YARG.Menu.Settings
             }
         }
 
+        public void SelectSection(string tabName, string section)
+        {
+            _categorySidebar.SelectCategory(tabName);
+            SelectTab(SettingsManager.GetTabByName(tabName), section);
+            FocusSections();
+        }
+
         public void SelectSetting(string tabName, string searchName)
         {
             var tab = (MetadataTab) SettingsManager.GetTabByName(tabName);

@@ -97,6 +97,7 @@ namespace YARG.Settings
             new SongManagerTab("SongManager", icon: "Songs")
             {
                 new HeaderMetadata("SongFolders"),
+                new HeaderMetadata("RemoteCharting"),
                 new HeaderMetadata("ScanningOptions"),
                 nameof(Settings.AllowDuplicateSongs),
                 nameof(Settings.UseFullDirectoryForPlaylists),
