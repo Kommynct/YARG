@@ -3,10 +3,12 @@ using System.IO;
 using System.Linq;
 using System.Net.Http;
 using Newtonsoft.Json;
+using Newtonsoft.Json.Linq;
 using YARG.Core;
 using YARG.Core.Chart;
 using YARG.Core.Game;
 using YARG.Helpers;
+using YARG.Settings;
 
 namespace YARG.RemoteLibrary
 {
@@ -21,18 +23,30 @@ namespace YARG.RemoteLibrary
         public SongImportQueue Queue { get; }
         public IRemoteSearchProvider Search { get; }
         private readonly string _settingsFile;
-        public static string ManagedSongsRoot
+        private string _sharedSongFolderPreference;
+
+        public void SetSharedSongFolder(string folder)
+        {
+            Queue.SetSharedSongFolder(folder);
+            _sharedSongFolderPreference = folder;
+            Save();
+        }
+
+        private static string ResolveSharedSongFolder(string preference) =>
+            preference == "" || SettingsManager.Settings.SongFolders.Contains(preference)
+                ? preference : SettingsManager.Settings.SongFolders.FirstOrDefault() ?? "";
+        public static string DefaultManagedSongsRoot
         {
             get
             {
-                if (_instance != null) return _instance.Queue.SongsRoot;
+                if (_instance != null) return Path.Combine(_instance.Settings.StorageRoot, "Songs");
                 var config = Path.Combine(PathHelper.PersistentDataPath, "remote-library.json");
                 try
                 {
                     if (File.Exists(config))
                     {
                         var settings = JsonConvert.DeserializeObject<RemoteLibrarySettings>(File.ReadAllText(config));
-                        if (!string.IsNullOrWhiteSpace(settings?.StorageRoot)) return Path.Combine(settings.StorageRoot, "Songs");
+                        if (settings != null && !string.IsNullOrWhiteSpace(settings.StorageRoot)) return Path.Combine(settings.StorageRoot, "Songs");
                     }
                 }
                 catch (Exception) { /* Runtime reports configuration errors when the remote source opens. */ }
@@ -48,6 +62,8 @@ namespace YARG.RemoteLibrary
                 : new RemoteLibrarySettings();
             if (string.IsNullOrWhiteSpace(Settings.StorageRoot)) Settings.StorageRoot = Path.Combine(PathHelper.PersistentDataPath, "RemoteSongs");
             if (string.IsNullOrWhiteSpace(Settings.PluginRoot)) Settings.PluginRoot = Path.Combine(PathHelper.PersistentDataPath, "ChartPlugins");
+            _sharedSongFolderPreference = Settings.SharedSongFolder;
+            Settings.SharedSongFolder = ResolveSharedSongFolder(_sharedSongFolderPreference);
             if (string.IsNullOrWhiteSpace(Settings.ModelRoot)) Settings.ModelRoot = Path.Combine(PathHelper.PersistentDataPath, "ChartModels");
             Directory.CreateDirectory(Settings.PluginRoot); Directory.CreateDirectory(Settings.ModelRoot);
             // Install only bundled adapter text; no worker starts and no models download until explicitly requested.
@@ -64,7 +80,12 @@ namespace YARG.RemoteLibrary
             Search = new YouTubeMusicProvider(Http);
             Queue = new SongImportQueue(Settings, Plugins, new AuthorizedVideoAcquisition(Settings), ValidateChart);
         }
-        public void Save() => SafePath.AtomicJson(_settingsFile, Settings);
+        public void Save()
+        {
+            var saved = JObject.FromObject(Settings);
+            saved[nameof(RemoteLibrarySettings.SharedSongFolder)] = _sharedSongFolderPreference;
+            SafePath.AtomicJson(_settingsFile, saved);
+        }
         public static void ValidateChart(string path, GenerationOptions options)
         {
             var chart = SongChart.FromFile(ParseSettings.Default_Chart, path);

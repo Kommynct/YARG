@@ -27,7 +27,7 @@ internal static class Program
     { try { await action(); } catch { Check(true, message); return; } throw new Exception("Did not reject: " + message); }
     private static async Task Main(string[] args)
     {
-        Root = Environment.GetEnvironmentVariable("YARG_TEST_ROOT") ?? Path.Combine(Path.GetTempPath(), "yarg-remote-tests-" + Guid.NewGuid().ToString("N"));
+        Root = Path.GetFullPath(Environment.GetEnvironmentVariable("YARG_TEST_ROOT") ?? Path.Combine(Path.GetTempPath(), "yarg-remote-tests-" + Guid.NewGuid().ToString("N")));
         Node = Environment.GetEnvironmentVariable("YARG_NODE") ?? "node";
         Directory.CreateDirectory(Root);
         Console.WriteLine("Test artifacts: " + Root);
@@ -61,6 +61,7 @@ internal static class Program
         await TestPlugins(settings);
         await MakeVideo(Path.Combine(Root, "original.mkv"));
         await TestImports(settings);
+        await TestSharedImports(settings);
         await TestOffsetPreparation(settings);
         await TestLargeVideoPreparation(settings);
         if (args.Contains("--real-import")) await RealImport();
@@ -83,6 +84,20 @@ internal static class Program
         var values = new[] { "spaces and 'quotes'", "double\"quote", "trailing\\", "$(touch nope)", "`noop`", "\\\"" };
         var output = await WorkerProcess.Run(Node, new[] { echo }.Concat(values), Root, null, null, Token, 10);
         Check(JArray.Parse(output).Select(t => (string)t).SequenceEqual(values), "process arguments remain literal, including shell syntax and quotes");
+        var bundledPath = Environment.GetEnvironmentVariable("LD_LIBRARY_PATH");
+        var hostPath = Environment.GetEnvironmentVariable("YARG_APPIMAGE_HOST_LIBRARY_PATH");
+        try
+        {
+            Environment.SetEnvironmentVariable("LD_LIBRARY_PATH", "/bundled/appimage/lib");
+            Environment.SetEnvironmentVariable("YARG_APPIMAGE_HOST_LIBRARY_PATH", "/host/lib");
+            var childPath = await WorkerProcess.Run(Node, new[] { "-p", "process.env.LD_LIBRARY_PATH" }, Root, null, null, Token, 10);
+            Check(childPath.Trim() == "/host/lib", "AppImage workers use the original host library path");
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable("LD_LIBRARY_PATH", bundledPath);
+            Environment.SetEnvironmentVariable("YARG_APPIMAGE_HOST_LIBRARY_PATH", hostPath);
+        }
         File.WriteAllText(echo, "process.stdout.write('x'.repeat(1024*1024+1)); setInterval(()=>{},1000);");
         await RejectAsync(() => WorkerProcess.Run(Node, new[] { echo }, Root, null, null, Token, 10), "oversized worker output rejected promptly");
         File.WriteAllText(echo, "console.log('ready'); setInterval(()=>{},1000);");
@@ -278,6 +293,56 @@ send({type:'error',message:'unsupported'});
         await crash.Recovery;
         Check(crash.Snapshot().Single().Stage == ImportStage.Interrupted, "crash journal transitions to retryable interrupted state");
     }
+    private static async Task TestSharedImports(RemoteLibrarySettings settings)
+    {
+        settings.StorageRoot = Path.Combine(Root, "shared-import-state");
+        settings.SharedSongFolder = Path.Combine(Root, "YARG and Clone Hero songs");
+        Directory.CreateDirectory(settings.SharedSongFolder);
+        var track = new RemoteTrack { VideoId = "SharedSong1", Title = "Shared Song", Artist = "Test artist" };
+        settings.LocalVideos[track.Identity] = Path.Combine(Root, "original.mkv");
+        var plugins = new ChartPlugins(settings);
+        var acquisition = new AuthorizedVideoAcquisition(settings);
+        var queue = new SongImportQueue(settings, plugins, acquisition, RemoteLibraryRuntime.ValidateChart);
+        var job = queue.Enqueue(track);
+        await WaitFor(queue, ImportStage.Registration);
+        var parent = settings.SharedSongFolder;
+        Check(Path.GetDirectoryName(job.SongDirectory) == Path.Combine(parent, "RemoteSongs", "Songs"),
+            "generated package lands in the folder scanned by both games");
+        Scan(parent, 1);
+        Check(!Directory.Exists(Path.Combine(parent, "RemoteSongs", "Jobs")),
+            "downloads, journals and inference work stay outside the shared song folder");
+
+        queue.SetSharedSongFolder(Path.Combine(Root, "New destination"));
+        Check(queue.Enqueue(track).Id == job.Id, "changing the destination live preserves deduplication");
+        var secondTrack = new RemoteTrack { VideoId = "SharedSong2", Title = "Second Shared Song", Artist = "Test artist" };
+        settings.LocalVideos[secondTrack.Identity] = Path.Combine(Root, "original.mkv");
+        var second = queue.Enqueue(secondTrack);
+        Check(Path.GetDirectoryName(second.SongDirectory) == queue.SongsRoot && second.SongDirectory != job.SongDirectory,
+            "new imports use the newly selected folder without restarting");
+        await WaitFor(queue, ImportStage.Registration);
+        queue.MarkRegistered(second.Id);
+        queue.Remove(second.Id);
+
+        // Simulate a stop after the destination rename but before chart publication.
+        var chart = Path.Combine(job.SongDirectory, "notes.chart");
+        File.Move(chart, Path.Combine(job.SongDirectory, "chart.pending"));
+        Scan(parent, 0);
+        settings.SharedSongFolder = Path.Combine(Root, "New destination");
+        var recovered = new SongImportQueue(settings, plugins, acquisition);
+        await recovered.Recovery;
+        Check(recovered.Snapshot().Single().SongDirectory == job.SongDirectory && File.Exists(chart),
+            "restart finishes a pending publication in its original destination");
+        Scan(parent, 1);
+        Check(recovered.Enqueue(track).Id == job.Id, "switching scan folders does not duplicate the same video");
+        recovered.MarkRegistered(job.Id);
+        var manual = Path.Combine(parent, "Manual Song");
+        Directory.CreateDirectory(manual);
+        File.WriteAllText(Path.Combine(manual, "keep"), "untouched");
+        recovered.Remove(job.Id);
+        Check(!Directory.Exists(job.SongDirectory) && File.Exists(Path.Combine(manual, "keep")),
+            "shared import removal preserves other files in the scan folder");
+    }
+
     private static async Task TestOffsetPreparation(RemoteLibrarySettings settings)
     {
         var original = Path.Combine(Root, "delayed-video.mkv");

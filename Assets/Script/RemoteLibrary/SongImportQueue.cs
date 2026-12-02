@@ -79,7 +79,8 @@ namespace YARG.RemoteLibrary
         private const int Capacity = 32;
         public event Action Changed;
         public Task Recovery { get; }
-        public string SongsRoot => Path.Combine(_settings.StorageRoot, "Songs");
+        public string SongsRoot { get; private set; }
+        private const string PendingChart = "chart.pending";
         private string JobsRoot => Path.Combine(_settings.StorageRoot, "Jobs");
         public SongImportQueue(RemoteLibrarySettings settings, ChartPlugins plugins, IMediaAcquisition acquisition,
             Action<string, GenerationOptions> validateChart = null)
@@ -88,11 +89,26 @@ namespace YARG.RemoteLibrary
             _preparation = new MediaPreparation(settings); _validateChart = validateChart;
             Directory.CreateDirectory(settings.StorageRoot);
             SafePath.RejectLinks(settings.StorageRoot);
-            Directory.CreateDirectory(JobsRoot); Directory.CreateDirectory(SongsRoot);
-            SafePath.RejectLinks(JobsRoot); SafePath.RejectLinks(SongsRoot);
+            Directory.CreateDirectory(JobsRoot);
+            SafePath.RejectLinks(JobsRoot);
+            SetSharedSongFolder(settings.SharedSongFolder);
             Recovery = Directory.EnumerateFiles(JobsRoot, "*.json").Any() ? Task.Run(Recover) : Task.CompletedTask;
             _ = Recovery.ContinueWith(task => Changed?.Invoke(), TaskScheduler.Default);
         }
+        public void SetSharedSongFolder(string folder)
+        {
+            // Capture this path separately for each job, so changing it only affects new imports.
+            var songs = string.IsNullOrWhiteSpace(folder)
+                ? SafePath.Child(_settings.StorageRoot, "Songs")
+                : SafePath.Child(folder, Path.Combine("RemoteSongs", "Songs"));
+            Directory.CreateDirectory(songs);
+            lock (_gate)
+            {
+                _settings.SharedSongFolder = folder;
+                SongsRoot = songs;
+            }
+        }
+
         public ImportJob[] Snapshot()
         {
             lock (_gate) return JsonConvert.DeserializeObject<ImportJob[]>(JsonConvert.SerializeObject(_jobs));
@@ -116,7 +132,7 @@ namespace YARG.RemoteLibrary
             lock (_gate)
             {
                 var existing = _jobs.LastOrDefault(j => j.Track.Identity == track.Identity);
-                if (existing != null && existing.Stage != ImportStage.Failed && existing.Stage != ImportStage.Cancelled && existing.Stage != ImportStage.Interrupted)
+                if (existing != null)
                 {
                     if (existing.Fingerprint == fingerprint) return existing;
                     throw new InvalidOperationException("This video already has an import with different chart settings. Remove its managed import before regenerating.");
@@ -125,6 +141,7 @@ namespace YARG.RemoteLibrary
                     throw new InvalidOperationException("Import queue is full (32 jobs).");
                 var job = new ImportJob { Track = track, Options = options, Fingerprint = fingerprint,
                     PluginVersion = plugin.Version, ModelRevision = model.Revision, Stage = ImportStage.Queued };
+                job.SongDirectory = SafePath.Child(SongsRoot, SafePath.Hash(track.Identity));
                 _jobs.Add(job); Save(job);
                 if (!_running) { _running = true; _ = Task.Run(ProcessQueue); }
                 Changed?.Invoke(); return job;
@@ -178,18 +195,20 @@ namespace YARG.RemoteLibrary
             {
                 var job = _jobs.Single(j => j.Id == id);
                 if (IsActive(job.Stage) || job.Stage == ImportStage.Queued) throw new InvalidOperationException("Cancel the import before removal.");
-                var target = SafePath.Child(SongsRoot, SafePath.Hash(job.Track.Identity));
+                var target = SongTarget(job);
                 if (Directory.Exists(target))
                 {
                     var marker = SafePath.Child(target, "metadata.json", true);
                     var metadata = JsonConvert.DeserializeObject<ImportJob>(File.ReadAllText(marker));
-                    if (metadata?.Track?.Identity != job.Track.Identity) throw new InvalidDataException("Refusing to remove an unowned song folder.");
+                    if (metadata?.Id != job.Id || metadata.Track?.Identity != job.Track.Identity)
+                        throw new InvalidDataException("Refusing to remove an unowned song folder.");
                     RejectTreeLinks(target); Directory.Delete(target, true);
                 }
-                _jobs.Remove(job);
-                File.Delete(SafePath.Child(JobsRoot, job.Id + ".json"));
                 var workspace = SafePath.Child(JobsRoot, job.Id);
                 if (Directory.Exists(workspace)) { RejectTreeLinks(workspace); Directory.Delete(workspace, true); }
+                RemoveIncoming(SafePath.Child(Path.GetDirectoryName(target), ".incoming-" + job.Id), job);
+                File.Delete(SafePath.Child(JobsRoot, job.Id + ".json"));
+                _jobs.Remove(job);
             }
             Changed?.Invoke();
         }
@@ -218,9 +237,10 @@ namespace YARG.RemoteLibrary
             var model = plugin.Models.Single(m => m.Id == job.Options.ModelId);
             if (Fingerprint(job.Track, job.Options, plugin, model) != job.Fingerprint)
                 throw new InvalidOperationException("Plugin/model/settings changed; enqueue a new import.");
-            var target = SafePath.Child(SongsRoot, SafePath.Hash(job.Track.Identity));
+            var target = SongTarget(job);
             if (Directory.Exists(target))
             {
+                FinishSharedPublication(target, job);
                 VerifyCompleted(target, job.Fingerprint);
                 job.SongDirectory = target; Transition(job, ImportStage.Registration); return;
             }
@@ -246,7 +266,7 @@ namespace YARG.RemoteLibrary
             Transition(job, ImportStage.Packaging);
             token.ThrowIfCancellationRequested();
             File.WriteAllText(SafePath.Child(package, "song.ini"),
-                "[song]\nname = " + Ini(job.Track.Title) + "\nartist = " + Ini(job.Track.Artist) + "\nalbum = " + Ini(job.Track.Album) +
+                "[song]\nname = " + Ini(job.Track.Title) + "\nartist = " + Ini(string.IsNullOrWhiteSpace(job.Track.Artist) ? "Unknown Artist" : job.Track.Artist) + "\nalbum = " + Ini(job.Track.Album) +
                 "\ncharter = Generated by " + Ini(plugin.Id) + "\nsource = yarg_remote\nsong_length = " + (long)(media.DurationSeconds * 1000) +
                 "\nvideo = video.webm\nvideo_start_time = " + media.VideoStartMilliseconds + "\nvideo_end_time = " + media.VideoEndMilliseconds + "\nvideo_loop = false\n");
             job.Files = new[] { "song.ini", "notes.chart", "song.ogg", "video.webm", "album.jpg" }
@@ -255,20 +275,107 @@ namespace YARG.RemoteLibrary
             SafePath.AtomicJson(SafePath.Child(package, "metadata.json"), job);
             VerifyCompleted(package, job.Fingerprint);
             token.ThrowIfCancellationRequested();
-            Directory.Move(package, target); // same-volume atomic publication; scanner never sees partial songs
+            if (Path.GetDirectoryName(target) == Path.GetFullPath(Path.Combine(_settings.StorageRoot, "Songs")))
+                Directory.Move(package, target);
+            else
+                PublishSharedPackage(package, target, job, token);
             try { RejectTreeLinks(workspace); Directory.Delete(workspace, true); }
             catch (IOException) { /* Retain removable scratch if a tool still holds a handle. */ }
             Transition(job, ImportStage.Registration);
         }
-        public static void VerifyCompleted(string folder, string fingerprint)
+        private string SongTarget(ImportJob job)
         {
-            var metadata = JsonConvert.DeserializeObject<ImportJob>(File.ReadAllText(SafePath.Child(folder, "metadata.json", true)));
+            var name = SafePath.Hash(job.Track.Identity);
+            var legacy = SafePath.Child(Path.Combine(_settings.StorageRoot, "Songs"), name);
+            if (string.IsNullOrEmpty(job.SongDirectory) || job.SongDirectory == legacy) return legacy;
+            var current = SafePath.Child(SongsRoot, name);
+            if (job.SongDirectory == current) return current;
+
+            // Recovered destinations are limited to the exact managed hierarchy and require
+            // a matching journal marker before an existing directory can be touched.
+            var songs = Path.GetDirectoryName(job.SongDirectory);
+            var managed = Path.GetDirectoryName(songs);
+            if (Path.GetFileName(songs) != "Songs" || Path.GetFileName(managed) != "RemoteSongs" ||
+                job.SongDirectory != SafePath.Child(Path.GetDirectoryName(managed), Path.Combine("RemoteSongs", "Songs", name)))
+                throw new InvalidDataException("Invalid managed export path in import journal.");
+            if (Directory.Exists(job.SongDirectory))
+            {
+                var marker = ReadMarker(job.SongDirectory);
+                if (marker?.Id != job.Id || marker.Track?.Identity != job.Track.Identity)
+                    throw new InvalidDataException("Export directory belongs to a different import.");
+            }
+            return job.SongDirectory;
+        }
+
+        private static ImportJob ReadMarker(string directory) =>
+            JsonConvert.DeserializeObject<ImportJob>(File.ReadAllText(SafePath.Child(directory, "metadata.json", true)));
+
+        private static void PublishSharedPackage(string package, string target, ImportJob job, CancellationToken token)
+        {
+            // All data is prepared privately. The destination may be on another filesystem.
+            // A pending chart filename keeps the transfer invisible as a song to scanners.
+            var incoming = SafePath.Child(Path.GetDirectoryName(target), ".incoming-" + job.Id);
+            RemoveIncoming(incoming, job);
+            Directory.CreateDirectory(incoming);
+            try
+            {
+                File.Copy(SafePath.Child(package, "metadata.json", true), SafePath.Child(incoming, "metadata.json"));
+                foreach (var name in job.Files.Keys)
+                {
+                    token.ThrowIfCancellationRequested();
+                    File.Copy(SafePath.Child(package, name, true),
+                        SafePath.Child(incoming, name == "notes.chart" ? PendingChart : name));
+                }
+                token.ThrowIfCancellationRequested();
+                Directory.Move(incoming, target);
+                FinishSharedPublication(target, job);
+            }
+            finally
+            {
+                RemoveIncoming(incoming, job);
+            }
+        }
+
+        private static void RemoveIncoming(string incoming, ImportJob job)
+        {
+            if (!Directory.Exists(incoming)) return;
+            if (!Directory.EnumerateFileSystemEntries(incoming).Any())
+            {
+                Directory.Delete(incoming);
+                return;
+            }
+
+            var marker = ReadMarker(incoming);
+            if (marker?.Id != job.Id || marker.Track?.Identity != job.Track.Identity)
+                throw new InvalidDataException("Refusing to remove an unowned incoming export.");
+            RejectTreeLinks(incoming);
+            Directory.Delete(incoming, true);
+        }
+
+        private static void FinishSharedPublication(string target, ImportJob job)
+        {
+            var chart = SafePath.Child(target, "notes.chart");
+            var pending = SafePath.Child(target, PendingChart);
+            if (File.Exists(chart) || !File.Exists(pending)) return;
+            var marker = ReadMarker(target);
+            if (marker?.Id != job.Id || marker.Track?.Identity != job.Track.Identity)
+                throw new InvalidDataException("Pending export belongs to a different import.");
+            VerifyCompleted(target, job.Fingerprint, PendingChart);
+            File.Move(pending, chart);
+        }
+
+        public static void VerifyCompleted(string folder, string fingerprint) =>
+            VerifyCompleted(folder, fingerprint, "notes.chart");
+
+        private static void VerifyCompleted(string folder, string fingerprint, string chartName)
+        {
+            var metadata = ReadMarker(folder);
             if (metadata == null || metadata.Fingerprint != fingerprint || metadata.Files == null || metadata.Files.Count != 5)
                 throw new InvalidDataException("Cached song fingerprint/manifest is invalid.");
             foreach (var name in new[] { "song.ini", "notes.chart", "song.ogg", "video.webm", "album.jpg" })
-                if (!metadata.Files.TryGetValue(name, out var hash) || SafePath.FileHash(SafePath.Child(folder, name, true)) != hash)
+                if (!metadata.Files.TryGetValue(name, out var hash) || SafePath.FileHash(SafePath.Child(folder, name == "notes.chart" ? chartName : name, true)) != hash)
                     throw new InvalidDataException("Cached song is incomplete or modified: " + name);
-            ChartValidation.Validate(SafePath.Child(folder, "notes.chart", true), metadata.Options);
+            ChartValidation.Validate(SafePath.Child(folder, chartName, true), metadata.Options);
         }
         private void Recover()
         {
@@ -282,9 +389,10 @@ namespace YARG.RemoteLibrary
                     if (job == null || !Regex.IsMatch(job.Id ?? "", "^[a-f0-9]{32}$") || Path.GetFileName(file) != job.Id + ".json") continue;
                     job.Track.Validate();
                     if (recovered.Any(j => j.Track.Identity == job.Track.Identity)) continue;
-                    var target = SafePath.Child(SongsRoot, SafePath.Hash(job.Track.Identity));
+                    var target = SongTarget(job);
                     if (Directory.Exists(target))
                     {
+                        FinishSharedPublication(target, job);
                         VerifyCompleted(target, job.Fingerprint);
                         job.SongDirectory = target; job.Stage = ImportStage.Registration;
                     }

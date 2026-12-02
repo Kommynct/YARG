@@ -7,3 +7,16 @@ namespace YARG.Helpers
         public static string StreamingAssetsPath { get; set; }
     }
 }
+
+namespace YARG.Settings
+{
+    public static class SettingsManager
+    {
+        public static TestSettings Settings { get; } = new TestSettings();
+
+        public sealed class TestSettings
+        {
+            public System.Collections.Generic.List<string> SongFolders { get; } = new System.Collections.Generic.List<string>();
+        }
+    }
+}

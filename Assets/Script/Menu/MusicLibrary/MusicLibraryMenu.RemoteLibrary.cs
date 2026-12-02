@@ -4,12 +4,12 @@ using System.IO;
 using System.Linq;
 using System.Threading;
 using Cysharp.Threading.Tasks;
-using Newtonsoft.Json.Linq;
 using UnityEngine;
 using UnityEngine.Networking;
 using YARG.Core.Logging;
 using YARG.Helpers;
 using YARG.Menu.Persistent;
+using YARG.Menu.Settings;
 using YARG.RemoteLibrary;
 using YARG.Song;
 
@@ -35,12 +35,11 @@ namespace YARG.Menu.MusicLibrary
 
     public partial class MusicLibraryMenu
     {
-        private bool _remoteSource, _remoteManagement, _remoteSearching, _remoteOperation, _remoteRegistering;
+        private bool _remoteSource, _remoteSearching, _remotePageFailed, _remoteRegistering;
         private string _remoteQuery = "", _remoteContinuation, _remoteMessage = "";
         private int _remoteDirty;
         private float _remoteRegistrationRetryAt;
         private CancellationTokenSource _remoteSearchCancellation;
-        private CancellationTokenSource _remoteOperationCancellation;
         private readonly List<RemoteTrack> _remoteTracks = new List<RemoteTrack>();
         private readonly Dictionary<string, Sprite> _remoteArtwork = new Dictionary<string, Sprite>();
         private readonly Dictionary<string, long> _remoteArtworkUse = new Dictionary<string, long>();
@@ -56,7 +55,7 @@ namespace YARG.Menu.MusicLibrary
                 _remote ??= RemoteLibraryRuntime.Instance;
                 _remote.Queue.Changed -= RemoteChanged;
                 _remote.Queue.Changed += RemoteChanged;
-                _remoteSource = true; _remoteManagement = false;
+                _remoteSource = true;
                 UpdateSearch(true);
             }
             catch (Exception ex) { _remoteMessage = ex.Message; YargLogger.LogException(ex); }
@@ -81,24 +80,30 @@ namespace YARG.Menu.MusicLibrary
             if (continuation && (_remoteSearching || string.IsNullOrEmpty(_remoteContinuation))) return;
             _remoteSearchCancellation?.Cancel(); _remoteSearchCancellation?.Dispose();
             var cancel = _remoteSearchCancellation = new CancellationTokenSource();
+            var previousContinuation = continuation ? _remoteContinuation : null;
+            _remotePageFailed = false;
             _remoteSearching = true; _remoteMessage = "Searching YouTube Music…";
             RemoteChanged();
             try
             {
                 if (!continuation) await UniTask.Delay(400, cancellationToken: cancel.Token);
-                var page = await _remote.Search.Search(_remoteQuery, continuation ? _remoteContinuation : null, cancel.Token);
+                var page = await _remote.Search.Search(_remoteQuery, previousContinuation, cancel.Token);
                 cancel.Token.ThrowIfCancellationRequested();
                 foreach (var track in page.Tracks)
                 {
                     if (_remoteTracks.Any(t => t.Identity == track.Identity)) continue;
                     _remoteTracks.Add(track);
                 }
-                _remoteContinuation = page.Continuation;
+                _remoteContinuation = page.Continuation == previousContinuation ? null : page.Continuation;
                 _remoteMessage = string.IsNullOrWhiteSpace(_remoteQuery) ? "Enter a song or artist in the existing search field." :
                     _remoteTracks.Count == 0 ? "No video results found." : _remoteTracks.Count + " videos · select to import";
             }
-            catch (OperationCanceledException) { }
-            catch (Exception ex) { _remoteMessage = "Search failed: " + ex.Message; }
+            catch (Exception) when (cancel.IsCancellationRequested) { }
+            catch (Exception ex)
+            {
+                _remotePageFailed = continuation;
+                _remoteMessage = "Search failed: " + ex.Message;
+            }
             finally { if (_remoteSearchCancellation == cancel) { _remoteSearching = false; RemoteChanged(); } }
         }
         private Sprite GetRemoteArtwork(RemoteTrack track)
@@ -157,27 +162,22 @@ namespace YARG.Menu.MusicLibrary
             {
                 new RemoteLibraryViewType("local", "Library source: YouTube Music", "Select to return to local songs", () =>
                 { _remoteSource = false; _remoteSearchCancellation?.Cancel(); UpdateSearch(true); }),
-                new RemoteLibraryViewType("manage", "Chart plugins and import settings", _remoteManagement ? "Select to return to search results" : "Models, download permission, devices and difficulties", () =>
-                { _remoteManagement = !_remoteManagement; RemoteChanged(); })
+                new RemoteLibraryViewType("manage", "Charting settings", "Choose a plugin, model or song folder", OpenChartingSettings)
             };
-            list.Add(new RemoteLibraryViewType("status", _remote.Queue.Recovery.IsCompleted ? _remoteMessage : "Verifying cached imports…", _remoteOperation ? "Select to cancel the model operation" : "", () => _remoteOperationCancellation?.Cancel()));
-            if (_remoteManagement) AddRemoteManagement(list);
-            else
+            list.Add(new RemoteLibraryViewType("status", _remote.Queue.Recovery.IsCompleted ? _remoteMessage : "Verifying cached imports…", ""));
+            foreach (var track in _remoteTracks)
             {
-                foreach (var track in _remoteTracks)
-                {
-                    var captured = track;
-                    var cached = jobs.LastOrDefault(j => j.Track.Identity == track.Identity);
-                    var status = cached == null ? "Import" : cached.Stage.ToString();
-                    var duration = TimeSpan.FromSeconds(track.DurationSeconds).ToString(@"m\:ss");
-                    list.Add(new RemoteLibraryViewType(track.Identity, track.Title,
-                        track.Artist + " · " + track.Album + " · " + duration + " · " + status,
-                        () => { try { _remote.Queue.Enqueue(captured); } catch (Exception ex) { _remoteMessage = ex.Message; } RemoteChanged(); },
-                        art: () => GetRemoteArtwork(captured)));
-                }
-                if (!string.IsNullOrEmpty(_remoteContinuation))
-                    list.Add(new RemoteLibraryViewType("more", _remoteSearching ? "Loading…" : "More videos", "Results load as you scroll", () => SearchRemote(true).Forget()));
+                var captured = track;
+                var cached = jobs.LastOrDefault(j => j.Track.Identity == track.Identity);
+                var status = cached == null ? "Import" : cached.Stage.ToString();
+                var duration = TimeSpan.FromSeconds(track.DurationSeconds).ToString(@"m\:ss");
+                list.Add(new RemoteLibraryViewType(track.Identity, track.Title,
+                    track.Artist + " · " + track.Album + " · " + duration + " · " + status,
+                    () => { try { _remote.Queue.Enqueue(captured); } catch (Exception ex) { _remoteMessage = ex.Message; } RemoteChanged(); },
+                    art: () => GetRemoteArtwork(captured)));
             }
+            if (!string.IsNullOrEmpty(_remoteContinuation))
+                list.Add(new RemoteLibraryViewType("more", _remoteSearching ? "Loading…" : "More videos", _remotePageFailed ? "Select to retry this page" : "Results load as you scroll", () => SearchRemote(true).Forget()));
             foreach (var job in jobs)
             {
                 var captured = job;
@@ -199,102 +199,18 @@ namespace YARG.Menu.MusicLibrary
             }
             return list;
         }
-        private void AddRemoteManagement(List<ViewType> list)
+        private static void OpenChartingSettings()
         {
-            var settings = _remote.Settings;
-            list.Add(new RemoteLibraryViewType("permission", "Download permission: " + (settings.DownloadPermissionConfirmed ? "confirmed" : "required"),
-                "Select only if you have permission to download the selected videos", () =>
-                { settings.DownloadPermissionConfirmed = !settings.DownloadPermissionConfirmed; _remote.Save(); RemoteChanged(); }));
-            list.Add(new RemoteLibraryViewType("storage", "Imported song storage", settings.StorageRoot + " · select to change for next restart", () =>
-            {
-                FileExplorerHelper.OpenChooseFolder(settings.StorageRoot, folder =>
-                { settings.StorageRoot = folder; _remote.Save(); _remoteMessage = "Storage saved. Restart YARG before importing more songs."; RemoteChanged(); });
-            }));
-            list.Add(new RemoteLibraryViewType("open-config", "Open plugin and settings folder", "Review plugin source and configure executable paths", () => FileExplorerHelper.OpenFolder(PathHelper.PersistentDataPath)));
-            list.Add(new RemoteLibraryViewType("cookies", "Optional YouTube authentication file", string.IsNullOrEmpty(settings.YtDlpCookiesFile) ? "Select your exported Netscape cookies file when authorized access requires login" : "Configured · select to replace", () =>
-            {
-                FileExplorerHelper.OpenChooseFile(PathHelper.PersistentDataPath, "txt", file =>
-                { settings.YtDlpCookiesFile = file; _remote.Save(); RemoteChanged(); });
-            }));
-            list.Add(new RemoteLibraryViewType("config", "Advanced settings: remote-library.json", "Paths and local video mappings · restart after changing storage"));
-            var devices = new[] { "auto", "cpu", "webgpu", "cuda" };
-            list.Add(new RemoteLibraryViewType("device", "Inference device: " + settings.Generation.Device, "Select to cycle; GPU availability depends on your drivers", () =>
-            { settings.Generation.Device = devices[(Array.IndexOf(devices, settings.Generation.Device) + 1) % devices.Length]; _remote.Save(); RemoteChanged(); }));
-            foreach (var difficulty in new[] { "easy", "medium", "hard", "expert" })
-            {
-                var captured = difficulty;
-                list.Add(new RemoteLibraryViewType("difficulty:" + difficulty, difficulty + ": " + settings.Generation.Difficulties.Contains(difficulty), "Select to toggle generated difficulty", () =>
-                {
-                    var values = settings.Generation.Difficulties.ToList();
-                    if (values.Contains(captured)) { if (values.Count > 1) values.Remove(captured); } else values.Add(captured);
-                    settings.Generation.Difficulties = values.ToArray(); _remote.Save(); RemoteChanged();
-                }));
-            }
-            var discovered = _remote.Plugins.Discover(message => _remoteMessage = message);
-            var activeModel = discovered.FirstOrDefault(p => p.Id == settings.Generation.PluginId)?.Models.FirstOrDefault(m => m.Id == settings.Generation.ModelId);
-            if (activeModel != null)
-            {
-                foreach (var instrument in activeModel.Instruments)
-                {
-                    var selectedInstrument = instrument;
-                    list.Add(new RemoteLibraryViewType("instrument:" + instrument, instrument + ": " + settings.Generation.Instruments.Contains(instrument), "Select to toggle generated instrument", () =>
-                    {
-                        var values = settings.Generation.Instruments.ToList();
-                        if (values.Contains(selectedInstrument)) { if (values.Count > 1) values.Remove(selectedInstrument); }
-                        else values.Add(selectedInstrument);
-                        settings.Generation.Instruments = values.ToArray(); _remote.Save(); RemoteChanged();
-                    }));
-                }
-            }
-            foreach (var plugin in discovered)
-            {
-                var captured = plugin;
-                list.Add(new RemoteLibraryViewType("plugin:" + plugin.Id, plugin.Id + " " + plugin.Version,
-                    _remote.Plugins.IsTrusted(plugin) ? "Enabled · select to disable" : "Select to trust executable code with your user privileges; review its files first", () =>
-                    {
-                        if (_remote.Plugins.IsTrusted(captured)) settings.TrustedPlugins.Remove(captured.Id);
-                        else settings.TrustedPlugins[captured.Id] = captured.Digest;
-                        _remote.Save(); RemoteChanged();
-                    }));
-                list.Add(new RemoteLibraryViewType("runtime:" + plugin.Id, "Install or repair plugin runtime", "Downloads pinned source and runtime dependencies separately from model weights", () => PluginOperation(captured, "installRuntime", null).Forget()));
-                foreach (var model in plugin.Models)
-                {
-                    var selected = model;
-                    list.Add(new RemoteLibraryViewType("model:" + model.Id, model.Label + " " + model.Revision +
-                        (settings.Generation.ModelId == model.Id && settings.Generation.PluginId == plugin.Id ? " · selected" : ""),
-                        string.Join(", ", model.Instruments) + " · " + model.Requirements, () =>
-                        {
-                            settings.Generation.PluginId = captured.Id; settings.Generation.ModelId = selected.Id;
-                            settings.Generation.Instruments = selected.Instruments.Take(1).ToArray();
-                            settings.Generation.Difficulties = settings.Generation.Difficulties.Intersect(selected.Difficulties).ToArray();
-                            if (settings.Generation.Difficulties.Length == 0) settings.Generation.Difficulties = selected.Difficulties.Take(1).ToArray();
-                            _remote.Save(); RemoteChanged();
-                        }));
-                    list.Add(new RemoteLibraryViewType("install:" + model.Id, "Install / verify / update " + model.Label,
-                        "Select to accept and comply with " + model.License + " · weights download separately", () => PluginOperation(captured, "installModel", selected).Forget()));
-                }
-                list.Add(new RemoteLibraryViewType("models:" + plugin.Id, "Check installed models", "Report model installation status", () => PluginOperation(captured, "listModels", null).Forget()));
-            }
+            var menu = SettingsMenu.Instance;
+            menu.gameObject.SetActive(true);
+            menu.SelectSection("SongManager", "RemoteCharting");
         }
-        private async UniTaskVoid PluginOperation(PluginManifest plugin, string method, ChartModel model)
-        {
-            if (_remoteOperation) return;
-            _remoteOperation = true; _remoteOperationCancellation = new CancellationTokenSource(); RemoteChanged();
-            try
-            {
-                var result = await _remote.Plugins.Invoke(plugin, method, new JObject
-                { ["modelRoot"] = _remote.Settings.ModelRoot, ["modelId"] = model?.Id, ["licenseAccepted"] = true },
-                    (stage, fraction) => { _remoteMessage = stage + " " + (int)(fraction * 100) + "%"; RemoteChanged(); }, _remoteOperationCancellation.Token);
-                _remoteMessage = result.ToString(Newtonsoft.Json.Formatting.None);
-            }
-            catch (Exception ex) { _remoteMessage = ex.Message; }
-            finally { _remoteOperation = false; _remoteOperationCancellation.Dispose(); _remoteOperationCancellation = null; RemoteChanged(); }
-        }
+
         private void UpdateRemoteLibrary()
         {
             if (_remote == null) return;
             if (Interlocked.Exchange(ref _remoteDirty, 0) != 0 && _remoteSource) RequestViewListUpdate();
-            if (_remoteSource && !_remoteManagement && !_remoteSearching && CurrentSelection is RemoteLibraryViewType row && row.StableId == "Remote:more")
+            if (_remoteSource && !_remoteSearching && !_remotePageFailed && CurrentSelection is RemoteLibraryViewType row && row.StableId == "Remote:more")
                 SearchRemote(true).Forget();
             if (!_remoteRegistering && Time.unscaledTime >= _remoteRegistrationRetryAt && _remote.Queue.Snapshot().Any(j => j.Stage == ImportStage.Registration)) RegisterRemoteSongs().Forget();
         }

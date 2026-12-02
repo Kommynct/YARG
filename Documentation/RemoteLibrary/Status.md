@@ -293,3 +293,11 @@ through its supported external-reference-time API; diagnostic timestamps use
 `frameReady` frame positions for the prepared constant-frame-rate test media.
 The clock gate is unchanged. New player build and both playback/full original
 video tests are still required.
+
+## Settings and shared-folder continuation
+
+- **Source audit and integration.** Continued the existing remote-library branch after matching the supplied artifact to `dc1fff1d`. Reviewed the upstream YARG and Core entry points, Autochart’s pinned headless pipeline and licenses, and ArchiveTune’s pinned Kotlin Core search, authentication and playback interfaces.
+- **Plugin and model setup.** Moved charting controls to Settings → Song Manager → Remote Songs and Charting. The section discovers drop-in worker manifests and defaults to a compatible model when one plugin is enabled. Autochart’s model action installs its pinned runtime when needed. The real Fretformer 2 CPU test generated Hard and Expert charts and loaded the output through YARG.Core. Unity’s bundled Linux Mono also passed UTF-8 and whole-process-group cancellation checks after the NixOS process lookup fix.
+- **Search and import.** Live anonymous YouTube Music search and pagination passed. Host integration used an authorized local test video and the actual Fretformer 2 model. An authenticated YouTube download and GPU inference were outside those results.
+- **Shared destination and recovery.** New imports use a selected scan folder immediately, with per-job destinations captured when queued. Test coverage includes a regular nested song package, re-scanning, recovery between file transfer and chart publication, deduplication across destination changes, and removal limited to managed folders.
+- **Linux checks.** 65 host assertions, two cookie-handling tests and the .NET Standard 2.1 compatibility build passed. The supplied artifact’s archive checksums matched. Its original launcher failed to start yt-dlp on NixOS due to a bundled OpenSSL conflicting with host Python. The revised launcher passed the package helper check against the unpacked artifact. The supplied player failed before gameplay in isolated OpenGL and Vulkan launch attempts. Audio/video playback and timing need a passing native gameplay run.

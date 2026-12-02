@@ -53,6 +53,7 @@ namespace YARG.RemoteLibrary
         public string Id = "";
         public string Version = "";
         public string EntryPoint = "";
+        public bool SupportsRuntimeInstall;
         public ChartModel[] Models = Array.Empty<ChartModel>();
         [JsonIgnore] public string Directory;
         [JsonIgnore] public string Digest;
@@ -71,7 +72,7 @@ namespace YARG.RemoteLibrary
                 if (string.IsNullOrWhiteSpace(model.Id) || string.IsNullOrWhiteSpace(model.Revision) ||
                     model.Instruments == null || model.Instruments.Length == 0 ||
                     model.Difficulties == null || model.Difficulties.Length == 0 ||
-                    model.InputFormats == null || model.InputFormats.Length == 0 ||
+                    model.InputFormats == null || model.InputFormats.Length == 0 || model.Devices == null ||
                     model.Difficulties.Any(d => !new[] { "easy", "medium", "hard", "expert" }.Contains(d)))
                     throw new InvalidDataException("Incomplete model capabilities.");
             }
@@ -86,6 +87,15 @@ namespace YARG.RemoteLibrary
         public string[] Difficulties = { "expert" };
         public string Device = "auto";
         public int Seed = 12345;
+
+        public void SelectModel(PluginManifest plugin, ChartModel model)
+        {
+            PluginId = plugin.Id;
+            ModelId = model.Id;
+            Instruments = Instruments.Intersect(model.Instruments).DefaultIfEmpty(model.Instruments[0]).ToArray();
+            Difficulties = Difficulties.Intersect(model.Difficulties).DefaultIfEmpty(model.Difficulties[0]).ToArray();
+            if (model.Devices.Length > 0 && !model.Devices.Contains(Device)) Device = model.Devices[0];
+        }
     }
 
     public sealed class RemoteLibrarySettings
@@ -93,6 +103,7 @@ namespace YARG.RemoteLibrary
         public string PluginRoot = "";
         public string ModelRoot = "";
         public string StorageRoot = "";
+        public string SharedSongFolder;
         public string NodePath = "node";
         public string YtDlpPath = "yt-dlp";
         public string YtDlpCookiesFile = "";

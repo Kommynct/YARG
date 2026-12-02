@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
+using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
@@ -19,12 +20,12 @@ namespace YARG.RemoteLibrary
             using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token);
             deadline.CancelAfter(TimeSpan.FromSeconds(timeoutSeconds));
             var argumentList = arguments.ToArray();
-            bool processGroup = System.Runtime.InteropServices.RuntimeInformation.IsOSPlatform(System.Runtime.InteropServices.OSPlatform.Linux)
-                && File.Exists("/usr/bin/setsid");
+            string setsid = FindLinuxSetsid();
+            bool processGroup = setsid != null;
             if (processGroup)
             {
                 argumentList = new[] { "--wait", executable }.Concat(argumentList).ToArray();
-                executable = "/usr/bin/setsid";
+                executable = setsid;
             }
             var info = new ProcessStartInfo(executable)
             {
@@ -36,6 +37,14 @@ namespace YARG.RemoteLibrary
                 RedirectStandardOutput = true,
                 RedirectStandardError = true
             };
+            // AppImage's bundled Unity/VLC libraries are incompatible with some host runtimes.
+            // The bundled FFmpeg launcher adds its codec library path when invoked.
+            var hostLibraryPath = Environment.GetEnvironmentVariable("YARG_APPIMAGE_HOST_LIBRARY_PATH");
+            if (hostLibraryPath != null)
+            {
+                if (hostLibraryPath.Length == 0) info.EnvironmentVariables.Remove("LD_LIBRARY_PATH");
+                else info.EnvironmentVariables["LD_LIBRARY_PATH"] = hostLibraryPath;
+            }
             // Do not propagate common authentication secrets to third-party workers.
             foreach (var name in new[] { "GITHUB_TOKEN", "GH_TOKEN", "OPENAI_API_KEY", "YOUTUBE_COOKIE", "HTTP_COOKIE" })
                 info.EnvironmentVariables.Remove(name);
@@ -102,12 +111,7 @@ namespace YARG.RemoteLibrary
             try
             {
                 if (process.HasExited) return;
-                if (processGroup)
-                {
-                    using var killer = Process.Start(new ProcessStartInfo("/bin/kill", "-KILL -- -" + process.Id)
-                    { UseShellExecute = false, CreateNoWindow = true, RedirectStandardError = true });
-                    killer?.WaitForExit(1000);
-                }
+                if (processGroup) KillLinuxProcessGroup(-process.Id, 9);
                 // Available in modern .NET; Unity/Mono may only expose Kill(). Worker must terminate its children too.
                 var treeKill = typeof(Process).GetMethod("Kill", new[] { typeof(bool) });
                 if (treeKill != null) treeKill.Invoke(process, new object[] { true });
@@ -116,6 +120,17 @@ namespace YARG.RemoteLibrary
             catch (InvalidOperationException) { }
             catch (System.Reflection.TargetInvocationException) { }
         }
+        [DllImport("libc.so.6", EntryPoint = "kill")]
+        private static extern int KillLinuxProcessGroup(int groupId, int signal);
+
+        private static string FindLinuxSetsid()
+        {
+            if (!RuntimeInformation.IsOSPlatform(OSPlatform.Linux)) return null;
+            if (File.Exists("/usr/bin/setsid")) return "/usr/bin/setsid";
+            try { return ResolveExecutable("setsid"); }
+            catch (FileNotFoundException) { return null; }
+        }
+
         public static string ResolveExecutable(string configured)
         {
             if (string.IsNullOrWhiteSpace(configured)) throw new FileNotFoundException("An executable path is required.");
