@@ -28,6 +28,19 @@ Download/extract the artifact, check `sha256sum -c SHA256SUMS`, make the AppImag
 
 AppImage launches use Unity's native Wayland backend in a Wayland session. If XWayland is needed for troubleshooting, launch with `SDL_VIDEODRIVER=x11`.
 
+## Santroller input on Linux
+
+If the USB Santroller `1209:2882` appears in YARG but frets and strums do not register, check whether the active desktop user can open its `/dev/hidraw*` device. An `EACCES` message from HIDrogen can indicate missing host permissions. The build artifact includes `65-santroller-hidraw.rules`, which grants access to that controller only for the active local seat.
+
+On most Linux distributions, install the rule from the extracted artifact, reload udev, then reconnect the controller and restart YARG.
+
+```sh
+sudo install -m 0644 65-santroller-hidraw.rules /etc/udev/rules.d/65-santroller-hidraw.rules
+sudo udevadm control --reload-rules
+```
+
+On NixOS, add the file through `services.udev.packages` at `/lib/udev/rules.d/65-santroller-hidraw.rules`, then activate the system configuration.
+
 The workflow's `--yarg-package-check` verifies package contents and helper startup without launching gameplay. Passing this check is not proof of frame-perfect video synchronization, UI navigation or inference quality. Those require a separate actual gameplay test. A workflow stopped at activation has not built an AppImage; no substitute or placeholder game is uploaded.
 
 

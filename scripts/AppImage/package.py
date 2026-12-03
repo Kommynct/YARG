@@ -338,6 +338,7 @@ run(str(tool), '--runtime-file', str(runtime), str(appdir), str(appimage), env=e
 source_archive = output / ('YARG-RemoteLibrary-' + commit[:8] + '-Corresponding-Source.tar.gz')
 with tarfile.open(source_archive, 'w:gz') as archive:
     archive.add(source_root, arcname='corresponding-source')
+shutil.copy2(repo / 'scripts/AppImage/65-santroller-hidraw.rules', output)
 # Basenames allow verification after extracting the downloaded artifact.
 (output / 'SHA256SUMS').write_text('\n'.join(sha256(path) + '  ' + path.name
     for path in sorted(output.iterdir()) if path.is_file() and path.name != 'SHA256SUMS') + '\n')
