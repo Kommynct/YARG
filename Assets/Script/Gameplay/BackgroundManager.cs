@@ -22,6 +22,7 @@ using YARG.Venue;
 using YARG.Venue.Characters;
 using YARG.Core.Logging;
 using YARG.Helpers;
+using YARG.Player;
 using YARG.Song;
 using Random = UnityEngine.Random;
 
@@ -893,18 +894,30 @@ namespace YARG.Gameplay
             const double endTimeThreshold = 0;
             const double dontLoopThreshold = 0.85;
 
-            if (_source == VenueSource.Song && !GameManager.Song.VideoLoop)
+            bool isSongVideo = _source == VenueSource.Song;
+            bool songForcesLoop = isSongVideo && GameManager.Song.VideoLoop == true;
+            bool songForbidsLoop = isSongVideo && GameManager.Song.VideoLoop == false;
+
+            if (isSongVideo && !songForcesLoop)
             {
                 _videoStartTime = GameManager.Song.VideoStartTimeSeconds;
                 _videoEndTime = GameManager.Song.VideoEndTimeSeconds;
 
-                // Preparation (including backend recovery) can finish after audio
-                // starts. Seek to the current source timeline instead of frame zero.
-                player.time = Math.Max(0, GameManager.GetAudioPlaybackTime(GameManager.SongTime) + _videoStartTime);
+                if (Math.Abs(_videoStartTime) < startTimeThreshold)
+                    _videoStartTime = 0;
+
+                // Late preparation needs to catch up to the song. Avoid a near-zero
+                // seek, which can freeze a freshly prepared Unity video.
+                var audioTime = Math.Max(0, GameManager.GetAudioPlaybackTime(GameManager.SongTime));
+                var videoTime = audioTime + _videoStartTime;
+                if (videoTime >= startTimeThreshold)
+                    player.time = videoTime;
+
                 player.playbackSpeed = GameManager.SongSpeed;
 
                 // Only loop the video if it's not around the same length as the song
-                if (Math.Abs(_videoStartTime) < startTimeThreshold &&
+                if (!songForbidsLoop &&
+                    Math.Abs(_videoStartTime) < startTimeThreshold &&
                     _videoEndTime <= endTimeThreshold &&
                     player.length < GameManager.SongLength * dontLoopThreshold)
                 {
@@ -1168,26 +1181,34 @@ namespace YARG.Gameplay
             return character;
         }
 
-        // gender is a fallback in case the user's specified character fails to load
-        private async UniTask<GameObject> GetCustomVocalsCharacter()
+        private CustomCharacterInfo? GetReplayCharacter(VenueCharacter.CharacterType slotType)
         {
-            if (SettingsManager.Settings.CustomCharacters.TryGetValue(VenueCharacter.CharacterType.Vocals,
-                out var characterInfo))
+            var player = ProfileCustomization.GetPlayerForSlot(GameManager.YargPlayers, slotType);
+
+            // A replay pins the character that was actually used when it was recorded
+            return player is { IsReplay: true }
+                ? ProfileCustomization.GetUsedCharacter(player.Profile)
+                : null;
+        }
+
+        private static CustomCharacterInfo? GetGlobalCharacter(VenueCharacter.CharacterType slotType)
+        {
+            return SettingsManager.Settings.CustomCharacters.TryGetValue(slotType, out var info) &&
+                info.Source != CustomCharacterSource.None
+                    ? info
+                    : null;
+        }
+
+        private async UniTask<GameObject> GetCharacterPrefab(CustomCharacterInfo characterInfo)
+        {
+            if (characterInfo.Source == CustomCharacterSource.File)
             {
-                if (characterInfo.Source == CustomCharacterSource.None)
-                {
-                    return null;
-                }
+                return GetCustomCharacterFromBundle(characterInfo.Identifier);
+            }
 
-                if (characterInfo.Source == CustomCharacterSource.File)
-                {
-                    return GetCustomCharacterFromBundle(characterInfo.Identifier);
-                }
-
-                if (characterInfo.Source == CustomCharacterSource.Addressable)
-                {
-                    return await GetAddressableCharacter(characterInfo.Identifier);
-                }
+            if (characterInfo.Source == CustomCharacterSource.Addressable)
+            {
+                return await GetAddressableCharacter(characterInfo.Identifier);
             }
 
             return null;
@@ -1200,12 +1221,55 @@ namespace YARG.Gameplay
                 return false;
             }
 
-            var character = await GetAddressableCharacter(hint);
+            // Don't let a previous song's character leak into this song's replay
+            ResetUsedCharacters();
 
-            // Hint failed, try user's custom character
+            var slotType = VenueCharacter.CharacterType.Vocals;
+
+            CustomCharacterInfo? characterInfo = null;
+            GameObject character = null;
+
+            if (GetReplayCharacter(slotType) is { } replayInfo)
+            {
+                character = await GetCharacterPrefab(replayInfo);
+                if (character != null)
+                {
+                    characterInfo = replayInfo;
+                }
+                else
+                {
+                    YargLogger.LogFormatWarning("Replay character {0} is unavailable; falling back",
+                        replayInfo.Identifier);
+                }
+            }
+
             if (character == null)
             {
-                character = await GetCustomVocalsCharacter();
+                character = await GetAddressableCharacter(hint);
+                if (character != null)
+                {
+                    characterInfo = new CustomCharacterInfo
+                    {
+                        Source = CustomCharacterSource.Addressable,
+                        Identifier = hint,
+                    };
+                }
+            }
+
+            // Hint failed, try the player's own choice, then the global band slot
+            if (character == null)
+            {
+                var custom = ProfileCustomization.GetCharacterForSlot(GameManager.YargPlayers, slotType)
+                    ?? GetGlobalCharacter(slotType);
+
+                if (custom is { } customInfo)
+                {
+                    character = await GetCharacterPrefab(customInfo);
+                    if (character != null)
+                    {
+                        characterInfo = customInfo;
+                    }
+                }
             }
 
             // Couldn't get a custom character, try gender
@@ -1215,7 +1279,43 @@ namespace YARG.Gameplay
             }
 
             var usingCustomChar = LoadCharacter(venueRoot, character);
+
+            if (usingCustomChar && characterInfo != null)
+            {
+                RecordUsedCharacter(slotType, characterInfo);
+            }
+
             return usingCustomChar;
+        }
+
+        private void ResetUsedCharacters()
+        {
+            foreach (var player in GameManager.YargPlayers)
+            {
+                if (player.IsReplay)
+                {
+                    continue;
+                }
+
+                ProfileCustomization.SetUsedCharacter(player.Profile, null);
+            }
+        }
+
+        private void RecordUsedCharacter(VenueCharacter.CharacterType slotType,
+            CustomCharacterInfo? characterInfo)
+        {
+            foreach (var player in ProfileCustomization.GetAssignablePlayers(GameManager.YargPlayers))
+            {
+                if (player.IsReplay)
+                {
+                    continue;
+                }
+
+                if (ProfileCustomization.GetSlotForInstrument(player.Profile.CurrentInstrument) == slotType)
+                {
+                    ProfileCustomization.SetUsedCharacter(player.Profile, characterInfo);
+                }
+            }
         }
 
         private static bool HasCharacter(GameObject venueRoot, VenueCharacter.CharacterType type)

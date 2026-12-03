@@ -148,7 +148,6 @@ namespace YARG.Settings
                 nameof(Settings.MetronomeVolume),
 
                 new HeaderMetadata("Customization"),
-                nameof(Settings.AutomaticPlaybackBuffer),
                 nameof(Settings.PlaybackBufferLength),
 
                 new HeaderMetadata("Input"),
