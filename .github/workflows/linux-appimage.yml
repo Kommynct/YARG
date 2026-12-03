@@ -49,6 +49,7 @@ jobs:
         with:
           lfs: true
           submodules: recursive
+          persist-credentials: false
       - name: Free space on this disposable GitHub runner
         run: sudo rm -rf /usr/local/lib/android /usr/share/swift /opt/ghc
       - uses: actions/setup-dotnet@v4
