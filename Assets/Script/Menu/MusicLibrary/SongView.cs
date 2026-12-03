@@ -1,6 +1,7 @@
 using System;
 using TMPro;
 using UnityEngine;
+using UnityEngine.EventSystems;
 using UnityEngine.UI;
 using YARG.Menu.Data;
 using YARG.Core.Game;
@@ -10,9 +11,9 @@ using YARG.Song;
 
 namespace YARG.Menu.MusicLibrary
 {
-    public class SongView : ViewObject<ViewType>
+    public class SongView : ViewObject<ViewType>, IPointerClickHandler
     {
-        private static readonly Type[] MarqueeScrollTypes = { typeof(SongViewType) };
+        private static readonly Type[] MarqueeScrollTypes = { typeof(SongViewType), typeof(RemoteLibraryViewType) };
 
         protected override bool AllowMarqueeScroll => true;
         protected override Type[] AllowedMarqueeScrollTypes => MarqueeScrollTypes;
@@ -86,10 +87,13 @@ namespace YARG.Menu.MusicLibrary
         private Sprite _starGoldSprite;
         [SerializeField]
         private Sprite _starWhiteSprite;
+        private Button _remoteStatusButton;
 
         public override void Show(bool selected, ViewType viewType)
         {
+            _selected = selected;
             base.Show(selected, viewType);
+            if (_hovering && viewType is RemoteLibraryViewType { Hover: not null }) SetMarqueeActive(true);
 
             if (viewType is SecondaryHeaderViewType && viewType.GetIcon() == null)
             {
@@ -155,6 +159,17 @@ namespace YARG.Menu.MusicLibrary
             {
                 _buttonHelpText.text = viewType.GetSideText(selected);
             }
+            if (viewType is RemoteLibraryViewType && _remoteStatusButton == null)
+            {
+                _remoteStatusButton = _buttonHelpText.gameObject.AddComponent<Button>();
+                _remoteStatusButton.transition = Selectable.Transition.None;
+                _remoteStatusButton.navigation = new UnityEngine.UI.Navigation { mode = UnityEngine.UI.Navigation.Mode.None };
+                _remoteStatusButton.onClick.AddListener(() =>
+                {
+                    if (Showing && ViewType is RemoteLibraryViewType remote) remote.SecondaryTextClick();
+                });
+            }
+            if (_remoteStatusButton != null) _remoteStatusButton.enabled = viewType is RemoteLibraryViewType;
 
             _scoreText.gameObject.SetActive(scoreInfoMode == HighScoreInfoMode.Score && viewType is SongViewType);
             if (scoreInfoMode == HighScoreInfoMode.Score)
@@ -305,9 +320,27 @@ namespace YARG.Menu.MusicLibrary
             ViewType.PrimaryButtonClick();
         }
 
+        private bool _hovering;
+        private bool _selected;
+
+        internal RemoteLibraryViewType RemoteTrackView => Showing ? ViewType as RemoteLibraryViewType : null;
+
+        internal void SetRemoteHover(bool active)
+        {
+            _hovering = active;
+            if (Showing) SetMarqueeActive(active || (_selected && ViewType is SongViewType or RemoteLibraryViewType));
+        }
+
+        public void OnPointerClick(PointerEventData eventData)
+        {
+            if (Showing && ViewType is RemoteLibraryViewType && eventData.button == PointerEventData.InputButton.Left)
+                ViewType.PrimaryButtonClick();
+        }
+
         public void SecondaryTextClick()
         {
             if (!Showing) return;
+            if (ViewType is RemoteLibraryViewType) return;
 
             ViewType.SecondaryTextClick();
         }

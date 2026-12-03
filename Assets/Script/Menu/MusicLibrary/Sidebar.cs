@@ -96,6 +96,7 @@ namespace YARG.Menu.MusicLibrary
         private readonly List<DifficultyRing> _difficultyRings = new();
         private CancellationTokenSource _cancellationToken;
         private ViewType _currentView;
+        private Texture2D _borrowedRemoteArtwork;
 
         private MusicLibraryMenu _musicLibraryMenu;
         private SongSearchingField _songSearchingField;
@@ -168,6 +169,21 @@ namespace YARG.Menu.MusicLibrary
             {
                 case SongViewType songViewType:
                     ShowSongInfo(songViewType);
+                    break;
+                case RemoteLibraryViewType { Track: not null } remote:
+                    ClearSidebar();
+                    var track = remote.Track;
+                    SetWrappedText(_albumTitleContainer, _album, RemoteLibraryViewType.Clean(track.Title), ref _albumBaseFontSize);
+                    SetWrappedText(_sourceContainer, _source, RemoteLibraryViewType.Clean(track.Artist), ref _sourceBaseFontSize);
+                    SetWrappedText(_charterContainer, _charter, RemoteLibraryViewType.Clean(track.Album), ref _charterBaseFontSize);
+                    if (track.DurationSeconds > 0)
+                    {
+                        _timeContainer.SetActive(true);
+                        _length.text = TimeSpan.FromSeconds(track.DurationSeconds).ToString(@"m\:ss");
+                    }
+                    _borrowedRemoteArtwork = remote.GetIcon()?.texture;
+                    SetAlbumCover(_albumCoverSmall, _borrowedRemoteArtwork, 1f);
+                    _albumCoverSmall.uvRect = new Rect(0, 0, 1, 1);
                     break;
                 case CategoryViewType categoryViewType:
                     ClearSidebar();
@@ -519,6 +535,13 @@ namespace YARG.Menu.MusicLibrary
 
         public void UpdatePlayButtonLabel(bool setListNotEmpty)
         {
+            if (_musicLibraryMenu.CurrentSelection is RemoteLibraryViewType { ActionLabel: not null } remote)
+            {
+                _playButton.SetInfoFromSchemeEntry(new NavigationScheme.Entry(MenuAction.Green, remote.ActionLabel, remote.PrimaryButtonClick));
+                _playButton.SetDefaultButtonState(HelpBarButton.ButtonState.HOVER);
+                _playButton.EnableButton();
+                return;
+            }
             string key;
             bool enableButton;
             Action<NavigationContext> holdHandler = null;
@@ -621,18 +644,19 @@ namespace YARG.Menu.MusicLibrary
             var mainTexture = _albumCover.texture;
             var smallTexture = _albumCoverSmall.texture;
 
-            if (mainTexture != null)
+            if (mainTexture != null && mainTexture != _borrowedRemoteArtwork)
             {
                 Destroy(mainTexture);
             }
 
-            if (smallTexture != null && !ReferenceEquals(mainTexture, smallTexture))
+            if (smallTexture != null && smallTexture != _borrowedRemoteArtwork && !ReferenceEquals(mainTexture, smallTexture))
             {
                 Destroy(smallTexture);
             }
 
             SetAlbumCover(_albumCover, null, 0.05f);
             SetAlbumCover(_albumCoverSmall, null, 1f);
+            _borrowedRemoteArtwork = null;
         }
 
         private static void SetAlbumCover(RawImage image, Texture2D texture, float alpha)

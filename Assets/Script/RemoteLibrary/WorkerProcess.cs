@@ -15,11 +15,31 @@ namespace YARG.RemoteLibrary
     {
         public static async Task<string> Run(string executable, IEnumerable<string> arguments, string directory,
             string input, Action<string> onLine, CancellationToken token, int timeoutSeconds = 7200,
-            IDictionary<string, string> environment = null)
+            IDictionary<string, string> environment = null, bool background = false, bool limitCpu = false,
+            Action<string> onErrorLine = null, bool mediaWorker = false)
         {
             using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token);
             deadline.CancelAfter(TimeSpan.FromSeconds(timeoutSeconds));
             var argumentList = arguments.ToArray();
+            executable = ResolveExecutable(executable);
+            if (background && RuntimeInformation.IsOSPlatform(OSPlatform.Linux))
+            {
+                if (limitCpu && FindHostTool("taskset") is { } taskset && GetBackgroundCpus(mediaWorker) is { } cpus)
+                {
+                    argumentList = new[] { "--cpu-list", cpus, executable }.Concat(argumentList).ToArray();
+                    executable = taskset;
+                }
+                if (FindHostTool("nice") is { } nice)
+                {
+                    argumentList = new[] { "-n", "12", executable }.Concat(argumentList).ToArray();
+                    executable = nice;
+                }
+                if (FindHostTool("ionice") is { } ionice)
+                {
+                    argumentList = new[] { "-t", "-c", "3", executable }.Concat(argumentList).ToArray();
+                    executable = ionice;
+                }
+            }
             string setsid = FindLinuxSetsid();
             bool processGroup = setsid != null;
             if (processGroup)
@@ -47,8 +67,14 @@ namespace YARG.RemoteLibrary
             if (environment != null) foreach (var entry in environment) info.EnvironmentVariables[entry.Key] = entry.Value;
             using var process = new Process { StartInfo = info };
             if (!process.Start()) throw new IOException("Could not start worker.");
+            if (background && RuntimeInformation.IsOSPlatform(OSPlatform.Windows))
+            {
+                try { process.PriorityClass = ProcessPriorityClass.BelowNormal; }
+                catch (System.ComponentModel.Win32Exception) { }
+                catch (InvalidOperationException) { }
+            }
             using var registration = deadline.Token.Register(() => Kill(process, processGroup));
-            var stderr = ReadLines(process.StandardError, null, deadline.Token);
+            var stderr = ReadLines(process.StandardError, onErrorLine, deadline.Token);
             var stdout = ReadLines(process.StandardOutput, onLine, deadline.Token);
             _ = stdout.ContinueWith(t => Kill(process, processGroup), CancellationToken.None, TaskContinuationOptions.OnlyOnFaulted, TaskScheduler.Default);
             _ = stderr.ContinueWith(t => Kill(process, processGroup), CancellationToken.None, TaskContinuationOptions.OnlyOnFaulted, TaskScheduler.Default);
@@ -130,9 +156,39 @@ namespace YARG.RemoteLibrary
         private static string FindLinuxSetsid()
         {
             if (!RuntimeInformation.IsOSPlatform(OSPlatform.Linux)) return null;
-            if (File.Exists("/usr/bin/setsid")) return "/usr/bin/setsid";
-            try { return ResolveExecutable("setsid"); }
+            return FindHostTool("setsid");
+        }
+
+        private static string FindHostTool(string name)
+        {
+            var standard = "/usr/bin/" + name;
+            if (File.Exists(standard)) return standard;
+            try { return ResolveExecutable(name); }
             catch (FileNotFoundException) { return null; }
+        }
+
+        private static string GetBackgroundCpus(bool mediaWorker)
+        {
+            try
+            {
+                const string field = "Cpus_allowed_list:";
+                var line = File.ReadLines("/proc/self/status").FirstOrDefault(value => value.StartsWith(field, StringComparison.Ordinal));
+                if (line == null) return null;
+                var allowed = line.Substring(field.Length).Trim().Split(',').SelectMany(value =>
+                {
+                    var bounds = value.Split('-');
+                    var first = int.Parse(bounds[0]);
+                    var last = int.Parse(bounds[bounds.Length - 1]);
+                    return Enumerable.Range(first, last - first + 1);
+                }).ToArray();
+                // Keep encoders and inference off each other's CPUs and leave most CPUs available for the game.
+                var chartCpus = Math.Max(1, Math.Min(4, allowed.Length / 4));
+                if (!mediaWorker || allowed.Length < 4) return string.Join(",", allowed.TakeLast(chartCpus));
+                var mediaCpus = Math.Min(2, Math.Max(1, allowed.Length / 8));
+                return string.Join(",", allowed.Skip(allowed.Length - chartCpus - mediaCpus).Take(mediaCpus));
+            }
+            catch (IOException) { return null; }
+            catch (UnauthorizedAccessException) { return null; }
         }
 
         public static string ResolveExecutable(string configured)

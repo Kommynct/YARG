@@ -54,6 +54,8 @@ namespace YARG.RemoteLibrary
         public string Version = "";
         public string EntryPoint = "";
         public bool SupportsRuntimeInstall;
+        public bool SupportsAutomaticModelInstall;
+        [JsonIgnore] public bool CanInstallModelOnDemand => SupportsRuntimeInstall || SupportsAutomaticModelInstall;
         public ChartModel[] Models = Array.Empty<ChartModel>();
         [JsonIgnore] public string Directory;
         [JsonIgnore] public string Digest;
@@ -109,8 +111,12 @@ namespace YARG.RemoteLibrary
         public string YtDlpCookiesFile = "";
         public string FfmpegPath = "ffmpeg";
         public string FfprobePath = "ffprobe";
+        public int VideoMaxHeight = 1080;
+        public bool PreviewPermissionConfirmed;
+        public bool PreviewOnHover = true;
         public bool DownloadPermissionConfirmed;
         public Dictionary<string, string> TrustedPlugins = new Dictionary<string, string>();
+        public HashSet<string> AcceptedModelLicenses = new HashSet<string>();
         public GenerationOptions Generation = new GenerationOptions();
         // Explicit mapping to an authorized original file, never title/artist matching.
         public Dictionary<string, string> LocalVideos = new Dictionary<string, string>();

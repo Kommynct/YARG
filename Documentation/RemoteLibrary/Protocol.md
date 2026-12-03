@@ -18,6 +18,7 @@ A worker is an ordinary user process, NOT a privilege sandbox. It can access fil
   "Id": "example.community.generator",
   "Version": "1.0.0",
   "EntryPoint": "worker",
+  "SupportsAutomaticModelInstall": true,
   "Models": [{
     "Id": "example-model",
     "Revision": "1.0.0",
@@ -64,18 +65,18 @@ Fractions are clamped to 0..1. The UI also reports the enclosing import stage; i
 ## Methods
 
 - `listModels`: params `{ "modelRoot": "/models" }`; result `{ "models": [{ "id": "...", "revision": "...", "installed": true }] }`. Discovery/manifest capabilities are available without executing this method.
-- `installModel`, `updateModel`: params `{ "modelRoot": "/models", "modelId": "...", "licenseAccepted": true }`; report progress, return installed ID/revision. Plugins must verify file hashes and licenses before publication. Installation is distinct from plugin installation. Updates mean the plugin's declared revision, not arbitrary unpinned newest weights.
+- `installModel`, `updateModel`: params `{ "modelRoot": "/models", "modelId": "...", "modelRevision": "1.0.0", "licenseAccepted": true }`; report progress, return installed ID/revision. Plugins must verify file hashes and licenses before publication. Installation is distinct from plugin installation. Updates mean the plugin's declared revision, not arbitrary unpinned newest weights.
 - `generate`: the complete request above; return a relative `.chart` path confined to outputDirectory. The host validates requested nonempty difficulties, timing headers, audio references, size limits, paths and YARG.Core chart parsing. Core then writes its own song.ini, hashes and provenance; plugin-supplied metadata cannot redirect a song folder.
-- `installRuntime`: optional. Set the manifest’s `SupportsRuntimeInstall` to `true` to expose a separate runtime install and repair button. Autochart uses this method to restore the pinned headless runtime without downloading weights.
+- `installRuntime`: optional. `SupportsRuntimeInstall` declares that the worker has an installable runtime. Workers with this flag or `SupportsAutomaticModelInstall` can receive `listModels` and then `installModel` during an import. Return the exact installed revision from `listModels`. `installModel` must be idempotent and may install required runtime components as well.
 
 Cancellation closes the request's process lifetime and terminates the worker group/tree. No inference checkpoint is promised. The Autochart adapter also handles termination signals and stops engine children. A retried job retains partial downloads; preparation/generation restart. Workers must not leave background daemons.
 
 ## Autochart adapter
 
-Bundled under Assets/StreamingAssets/ChartPlugins/Autochart and copied as text into the writable plugin root on first opening the remote library. Nothing executes automatically. Review and enable it, select a model and install that model. The model operation prepares the pinned headless runtime if it is missing. Standalone Node >=24, npm and git are required for runtime installation. FFmpeg/FFprobe and yt-dlp are separately installed executables. `YARG_NPM_PATH` can identify npm when it is not on PATH.
+Bundled under Assets/StreamingAssets/ChartPlugins/Autochart and copied as text into the writable plugin root on first opening the remote library. Review and enable the adapter. After the user accepts the model license, YARG installs the selected weights on the first import that needs them. The model operation prepares the pinned headless runtime if it is missing. Standalone Node >=24, npm and git are required for runtime installation. FFmpeg/FFprobe and yt-dlp are separately installed executables. `YARG_NPM_PATH` can identify npm when it is not on PATH.
 
 The adapter invokes the actual `engine/bin/autochart-engine.cjs generate --job ...` from pinned Autochart source. Demucs workspaces come from upstream's `resolveDemucsWorkspace`; engine progress is translated to generic events. Each requested difficulty is generated independently against the same audio/timing cache. SyncTracks must match before sections merge. No fabricated notes or alternate inference implementation is used.
 
-Fretformer 1 and Fretformer 2 audio generation are exposed. The inpaint-only interaction and lite model are not exposed in this first adapter. CPU is the portability baseline; CUDA/WebGPU remain subject to upstream runtime/driver availability. No GPU performance claim is made without a device test.
+Fretformer 2 is the built-in choice for new charting. Existing Fretformer 1 jobs retain their declared model. Inpaint and Lite are outside the menu. CPU is the portability baseline; CUDA/WebGPU remain subject to upstream runtime/driver availability. No GPU performance claim is made without a device test.
 
 Source attribution and weights licenses are in the adapter LICENSE and separately installed upstream source. Autochart is AGPL-3.0-or-later, Fretformer weights CC-BY-NC-SA-4.0, and Demucs/Beat This MIT. The adapter is MIT; YARG remains under its upstream LGPL license. No weights or downloaded runtime binaries are committed or redistributed in this fork.

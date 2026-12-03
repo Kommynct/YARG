@@ -16,12 +16,15 @@ namespace YARG.RemoteLibrary
     public sealed class RemoteLibraryRuntime
     {
         private static RemoteLibraryRuntime _instance;
+        internal static volatile bool GameplayActive;
+        internal static int ActiveImportJobs => _instance?.Queue.ActiveJobs ?? 0;
         public static RemoteLibraryRuntime Instance => _instance ??= new RemoteLibraryRuntime();
         private static readonly HttpClient Http = new HttpClient { Timeout = TimeSpan.FromSeconds(45) };
         public RemoteLibrarySettings Settings { get; }
         public ChartPlugins Plugins { get; }
         public SongImportQueue Queue { get; }
         public IRemoteSearchProvider Search { get; }
+        public AuthorizedVideoAcquisition Media { get; }
         private readonly string _settingsFile;
         private string _sharedSongFolderPreference;
 
@@ -66,7 +69,7 @@ namespace YARG.RemoteLibrary
             Settings.SharedSongFolder = ResolveSharedSongFolder(_sharedSongFolderPreference);
             if (string.IsNullOrWhiteSpace(Settings.ModelRoot)) Settings.ModelRoot = Path.Combine(PathHelper.PersistentDataPath, "ChartModels");
             Directory.CreateDirectory(Settings.PluginRoot); Directory.CreateDirectory(Settings.ModelRoot);
-            // Install only bundled adapter text; no worker starts and no models download until explicitly requested.
+            // Copy only the bundled adapter. Model installation starts when an authorized import needs it.
             var bundled = Path.Combine(PathHelper.StreamingAssetsPath, "ChartPlugins", "Autochart");
             var destination = Path.Combine(Settings.PluginRoot, "Autochart");
             if (!Directory.Exists(destination) && Directory.Exists(bundled))
@@ -75,10 +78,17 @@ namespace YARG.RemoteLibrary
                 foreach (var name in new[] { "plugin.json", "worker.cjs", "LICENSE" })
                     File.Copy(Path.Combine(bundled, name), SafePath.Child(destination, name));
             }
-            Save();
             Plugins = new ChartPlugins(Settings);
+            if (Settings.Generation.PluginId == "org.yarg.autochart" && Settings.Generation.ModelId == "autochart.fretformer.v1-onnx")
+            {
+                var adapter = Plugins.Discover().FirstOrDefault(plugin => plugin.Id == Settings.Generation.PluginId);
+                var currentModel = adapter?.Models.FirstOrDefault(model => model.Id == "autochart.fretformer.v2-onnx");
+                if (currentModel != null) Settings.Generation.SelectModel(adapter, currentModel);
+            }
+            Save();
             Search = new YouTubeMusicProvider(Http);
-            Queue = new SongImportQueue(Settings, Plugins, new AuthorizedVideoAcquisition(Settings), ValidateChart);
+            Media = new AuthorizedVideoAcquisition(Settings);
+            Queue = new SongImportQueue(Settings, Plugins, Media, ValidateChart, () => GameplayActive);
         }
         public void Save()
         {

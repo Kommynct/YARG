@@ -12,6 +12,7 @@ namespace YARG.RemoteLibrary
     public sealed class ChartPlugins
     {
         private readonly RemoteLibrarySettings _settings;
+        private readonly SemaphoreSlim _modelOperations = new SemaphoreSlim(1, 1);
         public ChartPlugins(RemoteLibrarySettings settings) { _settings = settings; }
         public IReadOnlyList<PluginManifest> Discover(Action<string> diagnostic = null)
         {
@@ -36,7 +37,64 @@ namespace YARG.RemoteLibrary
             }
             return results;
         }
-        public bool IsTrusted(PluginManifest plugin) => _settings.TrustedPlugins.TryGetValue(plugin.Id, out var digest) && digest == plugin.Digest;
+        public bool IsTrusted(PluginManifest plugin)
+        {
+            lock (_settings.TrustedPlugins)
+                return _settings.TrustedPlugins.TryGetValue(plugin.Id, out var digest) && digest == plugin.Digest;
+        }
+
+        public void SetTrust(PluginManifest plugin, bool enabled)
+        {
+            lock (_settings.TrustedPlugins)
+            {
+                if (enabled) _settings.TrustedPlugins[plugin.Id] = plugin.Digest;
+                else _settings.TrustedPlugins.Remove(plugin.Id);
+            }
+        }
+
+        private static string LicenseKey(PluginManifest plugin, ChartModel model) => plugin.Id + "\n" + model.License;
+        public bool HasModelConsent(PluginManifest plugin, ChartModel model)
+        {
+            lock (_settings.AcceptedModelLicenses)
+                return _settings.AcceptedModelLicenses.Contains(LicenseKey(plugin, model));
+        }
+        public void AcceptModelLicense(PluginManifest plugin, ChartModel model)
+        {
+            lock (_settings.AcceptedModelLicenses)
+                _settings.AcceptedModelLicenses.Add(LicenseKey(plugin, model));
+        }
+
+        public async Task<JObject> ManageModels(PluginManifest plugin, string method, ChartModel model,
+            Action<string, double> progress, CancellationToken token)
+        {
+            await _modelOperations.WaitAsync(token);
+            try
+            {
+                var parameters = new JObject
+                {
+                    ["modelRoot"] = _settings.ModelRoot,
+                    ["modelId"] = model?.Id,
+                    ["modelRevision"] = model?.Revision,
+                    ["licenseAccepted"] = model != null && HasModelConsent(plugin, model),
+                };
+                if (method == "ensureModel")
+                {
+                    progress?.Invoke("Checking charting model", 0);
+                    var listed = await Invoke(plugin, "listModels", parameters, null, token);
+                    if (listed["models"] is JArray models && models.Any(entry =>
+                        (string)entry["id"] == model.Id && (string)entry["revision"] == model.Revision && (bool?)entry["installed"] == true))
+                        return listed;
+                    if ((bool?)parameters["licenseAccepted"] != true)
+                        throw new InvalidOperationException("Accept the model license before installing " + model.Label + ".");
+                    method = "installModel";
+                }
+                var result = await Invoke(plugin, method, parameters, progress, token);
+                if (method == "installModel" && (bool?)result["installed"] != true)
+                    throw new InvalidDataException("The plugin could not confirm model installation.");
+                return result;
+            }
+            finally { _modelOperations.Release(); }
+        }
 
         public async Task<JObject> Invoke(PluginManifest plugin, string method, JObject parameters,
             Action<string, double> progress, CancellationToken token)
@@ -68,7 +126,7 @@ namespace YARG.RemoteLibrary
                         case "error": error = (string)message["message"] ?? "Plugin failed."; terminal = true; break;
                         default: throw new InvalidDataException("Unknown worker response type.");
                     }
-                }, token, method == "generate" ? 7200 : 3600);
+                }, token, method == "generate" ? 7200 : 3600, background: true, limitCpu: method == "generate");
             if (error != null) throw new InvalidOperationException(error);
             return result ?? throw new InvalidDataException("Worker exited without a result.");
         }
