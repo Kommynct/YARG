@@ -25,6 +25,8 @@ namespace YARG.RemoteLibrary
         public async Task<SearchPage> Search(string query, string continuation, CancellationToken token)
         {
             if (string.IsNullOrWhiteSpace(query)) return new SearchPage();
+            if (TryGetVideoId(query.Trim(), out var videoId))
+                return string.IsNullOrEmpty(continuation) ? await LookupVideo(videoId, token) : new SearchPage();
             var body = new JObject
             {
                 ["context"] = new JObject { ["client"] = new JObject
@@ -49,6 +51,40 @@ namespace YARG.RemoteLibrary
             token.ThrowIfCancellationRequested();
             if (text.Length > 8 * 1024 * 1024) throw new System.IO.InvalidDataException("Search response too large.");
             return Parse(JObject.Parse(text));
+        }
+
+        internal static bool TryGetVideoId(string query, out string videoId)
+        {
+            videoId = null;
+            if (!Uri.TryCreate(query, UriKind.Absolute, out var url) || url.Scheme != Uri.UriSchemeHttps ||
+                !url.IsDefaultPort || !string.IsNullOrEmpty(url.UserInfo))
+                return false;
+
+            if (url.Host == "youtu.be")
+                videoId = url.AbsolutePath.TrimStart('/');
+            else if ((url.Host == "youtube.com" || url.Host == "www.youtube.com" || url.Host == "music.youtube.com") &&
+                url.AbsolutePath == "/watch")
+                videoId = url.Query.TrimStart('?').Split('&').FirstOrDefault(p => p.StartsWith("v=", StringComparison.Ordinal))?.Substring(2);
+
+            return videoId != null && Regex.IsMatch(videoId, "^[A-Za-z0-9_-]{11}$");
+        }
+
+        private async Task<SearchPage> LookupVideo(string id, CancellationToken token)
+        {
+            var watch = Uri.EscapeDataString("https://www.youtube.com/watch?v=" + id);
+            using var response = await _http.GetAsync("https://www.youtube.com/oembed?format=json&url=" + watch, token);
+            response.EnsureSuccessStatusCode();
+            var info = JObject.Parse(await response.Content.ReadAsStringAsync());
+            token.ThrowIfCancellationRequested();
+            var track = new RemoteTrack
+            {
+                VideoId = id,
+                Title = (string)info["title"] ?? "",
+                Artist = (string)info["author_name"] ?? "",
+                ArtworkUrl = (string)info["thumbnail_url"] ?? ""
+            };
+            track.Validate();
+            return new SearchPage { Tracks = { track } };
         }
 
         public static SearchPage Parse(JObject response)

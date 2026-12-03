@@ -368,6 +368,7 @@ public class YargVideoPlayer : MonoBehaviour
         _unityPresentedTime = -1;
         _unitySeekDeadline = 0;
         _nextClockCorrection = 0;
+        _clockSeekStarted = null;
 #if VLC_SUPPORTED
         if (usingVlc)
         {
