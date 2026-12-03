@@ -257,6 +257,15 @@ if [ "${1:-}" = "--yarg-package-check" ]; then
     printf '%s\\n' 'Package files and helper executables verified; gameplay has not been tested by this check.'
     exit 0
 fi
+# The desktop's ALSA plugins must run with the host's libasound ABI.
+# Keep the copy in the image for systems without a host ALSA installation.
+export YARG_APPIMAGE_HOST_PRELOAD="${LD_PRELOAD-}"
+for host_alsa in /usr/lib/x86_64-linux-gnu/libasound.so.2 /lib/x86_64-linux-gnu/libasound.so.2 /usr/lib64/libasound.so.2 /usr/lib/libasound.so.2; do
+    if [ -r "$host_alsa" ]; then
+        export LD_PRELOAD="$host_alsa${LD_PRELOAD:+:$LD_PRELOAD}"
+        break
+    fi
+done
 cd "$APPDIR/usr/lib/yarg"
 exec ./YARG "$@"
 '''

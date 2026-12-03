@@ -39,12 +39,8 @@ namespace YARG.RemoteLibrary
             };
             // AppImage's bundled Unity/VLC libraries are incompatible with some host runtimes.
             // The bundled FFmpeg launcher adds its codec library path when invoked.
-            var hostLibraryPath = Environment.GetEnvironmentVariable("YARG_APPIMAGE_HOST_LIBRARY_PATH");
-            if (hostLibraryPath != null)
-            {
-                if (hostLibraryPath.Length == 0) info.EnvironmentVariables.Remove("LD_LIBRARY_PATH");
-                else info.EnvironmentVariables["LD_LIBRARY_PATH"] = hostLibraryPath;
-            }
+            RestoreHostEnvironment(info, "LD_LIBRARY_PATH", "YARG_APPIMAGE_HOST_LIBRARY_PATH");
+            RestoreHostEnvironment(info, "LD_PRELOAD", "YARG_APPIMAGE_HOST_PRELOAD");
             // Do not propagate common authentication secrets to third-party workers.
             foreach (var name in new[] { "GITHUB_TOKEN", "GH_TOKEN", "OPENAI_API_KEY", "YOUTUBE_COOKIE", "HTTP_COOKIE" })
                 info.EnvironmentVariables.Remove(name);
@@ -74,6 +70,14 @@ namespace YARG.RemoteLibrary
                 token.ThrowIfCancellationRequested();
                 throw;
             }
+        }
+
+        private static void RestoreHostEnvironment(ProcessStartInfo info, string name, string savedName)
+        {
+            var saved = Environment.GetEnvironmentVariable(savedName);
+            if (saved == null) return;
+            if (saved.Length == 0) info.EnvironmentVariables.Remove(name);
+            else info.EnvironmentVariables[name] = saved;
         }
 
         private static async Task<string> ReadLines(StreamReader reader, Action<string> onLine, CancellationToken token)

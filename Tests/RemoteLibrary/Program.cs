@@ -58,6 +58,7 @@ internal static class Program
         }
         await TestPathsAndProcesses();
         TestSearch();
+        await TestLinkedVideo();
         await TestAuthenticationFailure();
         var settings = CreatePlugin();
         await TestPlugins(settings);
@@ -117,6 +118,37 @@ internal static class Program
         await RejectAsync(() => WorkerProcess.Run(Node, new[] { echo }, Root, null, null, cancel.Token), "worker cancellation terminates process");
         await RejectAsync(() => WorkerProcess.Run(Node, new[] { echo }, Root, null, null, Token, 1), "worker timeout terminates process");
     }
+    private sealed class LinkedVideoResponse : HttpMessageHandler
+    {
+        public Uri RequestUri { get; private set; }
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            RequestUri = request.RequestUri;
+            var response = new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent("{\"title\":\"Crab Rave\",\"author_name\":\"Noisestorm\"}")
+            };
+            return Task.FromResult(response);
+        }
+    }
+
+    private static async Task TestLinkedVideo()
+    {
+        const string id = "cE0wfjsybIQ";
+        Check(YouTubeMusicProvider.TryGetVideoId("https://youtu.be/" + id + "?si=example", out var shortId) &&
+            shortId == id, "short YouTube links preserve exact video identity");
+        Check(!YouTubeMusicProvider.TryGetVideoId("https://youtube.com.example/watch?v=" + id, out _),
+            "lookalike hosts are excluded from exact-video lookup");
+        using var handler = new LinkedVideoResponse();
+        using var http = new HttpClient(handler);
+        var page = await new YouTubeMusicProvider(http).Search(
+            "https://www.youtube.com/watch?v=" + id + "&list=RD" + id, null, Token);
+        Check(page.Tracks.Count == 1 && page.Tracks[0].VideoId == id && page.Tracks[0].Artist == "Noisestorm" &&
+            page.Continuation == null && handler.RequestUri.Host == "www.youtube.com" &&
+            Uri.UnescapeDataString(handler.RequestUri.Query).EndsWith("watch?v=" + id, StringComparison.Ordinal),
+            "native exact-link lookup ignores playlist selection and returns only the supplied video");
+    }
+
     private static void TestSearch()
     {
         JObject Row(string id) => new JObject { ["musicResponsiveListItemRenderer"] = new JObject

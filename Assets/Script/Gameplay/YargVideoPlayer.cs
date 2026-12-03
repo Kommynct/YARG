@@ -33,6 +33,8 @@ public class YargVideoPlayer : MonoBehaviour
     private double _unityPresentedTime = -1;
     private double _unitySeekDeadline;
     private double _nextClockCorrection;
+    private double? _clockSeekStarted;
+    private double _clockSeekLatency = 0.25;
 
     public bool isResynchronizing => Time.realtimeSinceStartupAsDouble < _unitySeekDeadline;
 
@@ -206,6 +208,7 @@ public class YargVideoPlayer : MonoBehaviour
         _unityPresentedTime = -1;
         _unitySeekDeadline = 0;
         _nextClockCorrection = 0;
+        _clockSeekStarted = null;
 #if VLC_SUPPORTED
         if (_usingVLC && _vlcPlayer != null)
         {
@@ -435,7 +438,11 @@ public class YargVideoPlayer : MonoBehaviour
         if (Math.Abs(_unityPresentedTime - targetTime) <= MaximumUnityClockDrift) return;
 
         _nextClockCorrection = now + UnityClockCorrectionInterval;
-        time = targetTime;
+        _clockSeekStarted = now;
+        // The audio clock keeps running while the decoder seeks. Compensate only
+        // for clock corrections, leaving explicit player seeks at the requested time.
+        var predictedTime = targetTime + _clockSeekLatency * _unityVideoPlayer.playbackSpeed;
+        time = Math.Min(predictedTime, _unityVideoPlayer.length - 1 / Math.Max(1, _unityVideoPlayer.frameRate));
     }
 
     private void OnUnityFrameReady(VideoPlayer player, long frameIndex)
@@ -455,6 +462,12 @@ public class YargVideoPlayer : MonoBehaviour
     private void OnUnitySeekCompleted(VideoPlayer vp)
     {
         _unitySeekDeadline = 0;
+        if (_clockSeekStarted is double start)
+        {
+            var elapsed = Math.Min(0.75, Time.realtimeSinceStartupAsDouble - start);
+            _clockSeekLatency = (_clockSeekLatency + elapsed) / 2;
+            _clockSeekStarted = null;
+        }
         seekCompleted?.Invoke(this);
     }
 

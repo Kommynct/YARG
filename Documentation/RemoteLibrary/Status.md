@@ -306,3 +306,11 @@ video tests are still required.
 ### Native playback verification
 
 The supplied AppImage entered normal gameplay after using matching host ALSA libraries. Its VLC backend rejected the llvmpipe software renderer, then Unity’s fallback showed a maximum stable clock error of 12.207 seconds. The updated build selects Unity’s video backend immediately on this renderer and applies bounded corrections against presented frames. The same fixture showed moving video after restart and five paused clock samples. The maximum stable error fell to 1.344 seconds, which still exceeds the regression’s one-second limit. The bundled BASS library decoded non-silent audio from the real shared-folder import in decode-only mode. The isolated PulseAudio monitor remained silent during the gameplay run, so audible in-game output remains unverified in this environment.
+
+### Exact-link import on the NixOS desktop
+
+The installed `0a66d543` AppImage failed its package check because bundled OpenSSL shadowed the host Python dependency. The rebuilt AppImage passed its package check and used the host ALSA library, allowing BASS to initialize and create a stream in the desktop’s PipeWire session. The test sent only that stream to a temporary PipeWire sink.
+
+Pasting the full requested YouTube watch URL in the native library produced the single Noisestorm upload `cE0wfjsybIQ`. The AppImage acquired the original video and audio anonymously, ran Fretformer 2 for Hard and Expert guitar, published the five hashed song files under the configured scan folder and registered the result. Gameplay opened the exact installed folder and verified all five hashes. The PipeWire monitor captured ten seconds of non-silent game output at up to −53.19 dBFS RMS with the test stream volume already set to 47 percent.
+
+On software OpenGL, native playback passed the moving-image, pause, restart and one-second clock checks. The largest sampled clock difference during steady play was 0.295 seconds at 1× speed. The Linux Unity player built successfully and 70 host assertions passed, including exact-link handling and playlist exclusion.
