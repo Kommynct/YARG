@@ -13,6 +13,8 @@ using YARG.Core;
 using YARG.Core.Chart;
 using YARG.Core.Song.Cache;
 using YARG.Core.Venue;
+using YARG.Helpers;
+using YARG.Settings;
 
 internal static class Program
 {
@@ -62,6 +64,7 @@ internal static class Program
         await MakeVideo(Path.Combine(Root, "original.mkv"));
         await TestImports(settings);
         await TestSharedImports(settings);
+        TestDestinationSettings();
         await TestOffsetPreparation(settings);
         await TestLargeVideoPreparation(settings);
         if (args.Contains("--real-import")) await RealImport();
@@ -343,6 +346,23 @@ send({type:'error',message:'unsupported'});
             "shared import removal preserves other files in the scan folder");
     }
 
+    private static void TestDestinationSettings()
+    {
+        PathHelper.PersistentDataPath = Path.Combine(Root, "runtime-settings");
+        PathHelper.StreamingAssetsPath = Path.Combine(Root, "streaming-assets");
+        var scanFolders = SettingsManager.Settings.SongFolders;
+        scanFolders.Add(Path.Combine(Root, "first scanned folder"));
+        scanFolders.Add(Path.Combine(Root, "second scanned folder"));
+        var runtime = RemoteLibraryRuntime.Instance;
+        Check(runtime.Queue.SongsRoot == Path.Combine(scanFolders[0], "RemoteSongs", "Songs"),
+            "charting defaults to the first configured scan folder");
+        runtime.SetSharedSongFolder(scanFolders[1]);
+        var saved = JObject.Parse(File.ReadAllText(Path.Combine(PathHelper.PersistentDataPath, "remote-library.json")));
+        Check((string)saved["SharedSongFolder"] == scanFolders[1] &&
+            runtime.Queue.SongsRoot == Path.Combine(scanFolders[1], "RemoteSongs", "Songs"),
+            "chosen scan folder is applied immediately and persisted");
+    }
+
     private static async Task TestOffsetPreparation(RemoteLibrarySettings settings)
     {
         var original = Path.Combine(Root, "delayed-video.mkv");
@@ -457,6 +477,7 @@ send({type:'error',message:'unsupported'});
         await WorkerProcess.Run("ffmpeg", new[] { "-nostdin", "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=size=320x180:rate=24", "-i", demo,
             "-shortest", "-c:v", "libvpx", "-b:v", "200k", "-c:a", "libvorbis", Path.Combine(Root, "original.mkv") }, Root, null, null, Token, 120);
         var settings = new RemoteLibrarySettings { PluginRoot = pluginsRoot, ModelRoot = modelsRoot, StorageRoot = Path.Combine(Root, "real-import"), NodePath = Node };
+        settings.SharedSongFolder = Environment.GetEnvironmentVariable("YARG_REAL_SONG_FOLDER");
         settings.Generation.Device = "cpu";
         settings.Generation.Difficulties = new[] { "hard", "expert" };
         var plugins = new ChartPlugins(settings); var plugin = plugins.Discover().Single(p => p.Id == "org.yarg.autochart");
@@ -467,7 +488,7 @@ send({type:'error',message:'unsupported'});
         queue.Changed += () => { var j = queue.Snapshot().LastOrDefault(); if (j != null) Console.WriteLine("REAL " + j.Stage + " " + j.Progress.ToString("F2")); };
         queue.Enqueue(track);
         await WaitFor(queue, ImportStage.Registration);
-        Scan(queue.SongsRoot, 1);
+        Scan(settings.SharedSongFolder ?? queue.SongsRoot, 1);
         Check(true, "real Autochart CPU inference -> original video package -> YARG scanner/loader");
     }
 }

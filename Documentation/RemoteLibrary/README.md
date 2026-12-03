@@ -71,7 +71,7 @@ YARG_NODE=/path/to/node \
 dotnet run --project Tests/RemoteLibrary/RemoteLibrary.Tests.csproj -- --real-only
 ```
 
-Install the Autochart runtime/models first through its protocol or native management. The real test uses the actual adapter, downloaded model, procedural original video, FFmpeg, Core scanning and chart/video selection. CPU integration is slow. It is separate from Unity UI and gameplay playback checks.
+Install the Autochart runtime/models first through its protocol or native management. The real test uses the actual adapter, downloaded model, procedural original video, FFmpeg, Core scanning and chart/video selection. Set `YARG_REAL_SONG_FOLDER` to a disposable scan folder to exercise the shared destination with real inference. CPU integration is slow. It is separate from Unity UI and gameplay playback checks.
 
 Before a release, run Unity on Linux and verify: source selection and controller navigation; scrolling/cancel/retry; real authorized yt-dlp acquisition; plugin errors during navigation; both video backends; 4:3, 16:9 and portrait fit; positive/negative offsets; pause/resume, seeking before/after start/end, practice restart, 50/100/150% speed; audible/visible synchronization through a full song; installation and failure recovery on an actual GPU. None of these Unity-only checks can be replaced by container tests.
 
