@@ -109,8 +109,8 @@ for name in ['LICENSE', 'THIRD_PARTY_LICENSES.txt']:
 packages = set()
 visited = set()
 # Keep the host's loader, glibc and GPU driver stack. In particular, bundling an
-# older libstdc++ can break a newer Mesa/NVIDIA driver on the test machine.
-excluded = re.compile(r'^(ld-linux|lib(c|m|dl|pthread|rt|resolv|util|nss_[^.]+)\.so|libstdc\+\+|libgcc_s|libGL|libEGL|libGLES|libvulkan|libdrm|libgbm)')
+# older libstdc++ or libwayland can break a newer Mesa/NVIDIA driver.
+excluded = re.compile(r'^(ld-linux|lib(c|m|dl|pthread|rt|resolv|util|nss_[^.]+)\.so|libstdc\+\+|libgcc_s|libGL|libEGL|libGLES|libvulkan|libdrm|libgbm|libwayland-)')
 
 
 def record_package(path):
@@ -242,6 +242,12 @@ export YARG_APPIMAGE_HOST_LIBRARY_PATH="${LD_LIBRARY_PATH-}"
 export LD_LIBRARY_PATH="$APPDIR/usr/lib:$APPDIR/usr/lib/yarg:$APPDIR/usr/lib/yarg/YARG_Data/Plugins:$APPDIR/usr/lib/yarg/YARG_Data/Plugins/vlc${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 export VLC_PLUGIN_PATH="$APPDIR/usr/lib/yarg/YARG_Data/Plugins/vlc/plugins"
 if [ "${1:-}" = "--yarg-package-check" ]; then
+    for bundled_wayland in "$APPDIR"/usr/lib/libwayland-*.so*; do
+        if [ -e "$bundled_wayland" ] || [ -L "$bundled_wayland" ]; then
+            printf '%s\\n' 'The AppImage must use the host Wayland libraries.' >&2
+            exit 1
+        fi
+    done
     test -x "$APPDIR/usr/lib/yarg/YARG"
     test -f "$APPDIR/usr/lib/yarg/UnityPlayer.so"
     test -f "$APPDIR/usr/lib/yarg/YARG_Data/StreamingAssets/ChartPlugins/Autochart/worker.cjs"
@@ -266,6 +272,22 @@ for host_alsa in /usr/lib/x86_64-linux-gnu/libasound.so.2 /lib/x86_64-linux-gnu/
         break
     fi
 done
+# Unity needs an explicit Wayland flag when both display backends are available.
+case ${SDL_VIDEODRIVER:-wayland} in
+    wayland)
+        if [ -n "${WAYLAND_DISPLAY:-}${WAYLAND_SOCKET:-}" ]; then
+            native_wayland=1
+            for argument do
+                case "$argument" in
+                    -force-wayland|-nographics) native_wayland=0; break ;;
+                esac
+            done
+            if [ "$native_wayland" = 1 ]; then
+                set -- "$@" -force-wayland
+            fi
+        fi
+        ;;
+esac
 cd "$APPDIR/usr/lib/yarg"
 exec ./YARG "$@"
 '''
