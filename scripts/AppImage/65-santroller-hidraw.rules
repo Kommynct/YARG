@@ -1,0 +1,2 @@
+# The active local seat can open the Santroller's raw HID interface.
+SUBSYSTEM=="hidraw", ATTRS{idVendor}=="1209", ATTRS{idProduct}=="2882", ATTRS{product}=="Santroller", TAG+="uaccess"
