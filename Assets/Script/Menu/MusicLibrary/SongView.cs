@@ -91,9 +91,7 @@ namespace YARG.Menu.MusicLibrary
 
         public override void Show(bool selected, ViewType viewType)
         {
-            _selected = selected;
             base.Show(selected, viewType);
-            if (_hovering && viewType is RemoteLibraryViewType { Hover: not null }) SetMarqueeActive(true);
 
             if (viewType is SecondaryHeaderViewType && viewType.GetIcon() == null)
             {
@@ -318,17 +316,6 @@ namespace YARG.Menu.MusicLibrary
             if (!Showing) return;
 
             ViewType.PrimaryButtonClick();
-        }
-
-        private bool _hovering;
-        private bool _selected;
-
-        internal RemoteLibraryViewType RemoteTrackView => Showing ? ViewType as RemoteLibraryViewType : null;
-
-        internal void SetRemoteHover(bool active)
-        {
-            _hovering = active;
-            if (Showing) SetMarqueeActive(active || (_selected && ViewType is SongViewType or RemoteLibraryViewType));
         }
 
         public void OnPointerClick(PointerEventData eventData)

@@ -40,6 +40,13 @@ namespace YARG.Menu.MusicLibrary
             UpdateSearchText();
         }
 
+        public void RestoreRemoteQuery(string query)
+        {
+            _fullSearchQuery = query;
+            _searchField.SetTextWithoutNotify(query);
+            UpdateSearchText();
+        }
+
         public event Action<bool> OnSearchQueryUpdated;
 
         private void OnEnable()

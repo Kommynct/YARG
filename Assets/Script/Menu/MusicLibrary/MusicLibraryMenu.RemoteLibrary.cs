@@ -6,8 +6,6 @@ using System.Runtime.InteropServices;
 using System.Threading;
 using Cysharp.Threading.Tasks;
 using UnityEngine;
-using UnityEngine.EventSystems;
-using UnityEngine.InputSystem;
 using UnityEngine.Networking;
 using YARG.Core.Audio;
 using YARG.Core.Logging;
@@ -27,17 +25,17 @@ namespace YARG.Menu.MusicLibrary
         private readonly Action _action;
         private readonly Action _secondaryAction;
         private readonly Func<Sprite> _art;
-        public Action<bool> Hover { get; }
+        public ImportJob Job { get; }
         public RemoteTrack Track { get; }
         public string ActionLabel { get; }
         public override BackgroundType Background => BackgroundType.Normal;
         public override string StableId => "Remote:" + _id;
         public RemoteLibraryViewType(string id, string primary, string secondary, Action action = null,
-            string side = "", Func<Sprite> art = null, Action<bool> hover = null, Action secondaryAction = null,
-            RemoteTrack track = null, string actionLabel = null)
+            string side = "", Func<Sprite> art = null, Action secondaryAction = null,
+            RemoteTrack track = null, ImportJob job = null, string actionLabel = null)
         {
             _id = id; _primary = Clean(primary); _secondary = Clean(secondary); _side = Clean(side);
-            _action = action; _art = art; Hover = hover; _secondaryAction = secondaryAction; Track = track;
+            _action = action; _art = art; _secondaryAction = secondaryAction; Track = track; Job = job;
             ActionLabel = actionLabel;
         }
         internal static string Clean(string value) => (value ?? "").Replace("<", "‹").Replace(">", "›");
@@ -66,16 +64,24 @@ namespace YARG.Menu.MusicLibrary
         private long _remoteArtworkClock;
         private RemoteLibraryRuntime _remote;
         private CancellationTokenSource _remotePreview;
+        private CancellationTokenSource _remotePreviewWarmup;
         private string _remotePreviewTrack;
         private string _remotePreviewSuppressed;
-        private bool _remoteExplicitPreview, _remotePreviewPlaying, _remotePreviewFailed;
+        private bool _remotePreviewPlaying, _remotePreviewFailed;
+        private string _lastRemotePreviewSelection;
         private PushStream _remotePreviewStream;
-        private readonly List<RaycastResult> _remotePointerHits = new List<RaycastResult>();
-        private SongView _remoteHoveredRow;
-        private RemoteLibraryViewType _remoteHoveredTrack;
-        private float _remoteNextHoverCheck;
         private static readonly bool PreviewDiagnostics = Environment.GetEnvironmentVariable("YARG_PREVIEW_DIAGNOSTICS") == "1";
-        private Vector2 _lastLoggedPreviewPointer = new Vector2(-1, -1);
+        private bool _selectFirstRemoteResult;
+
+        private sealed class RemotePlaybackView
+        {
+            public MusicLibraryMode Mode;
+            public bool Downloads;
+            public string Query, Continuation, SelectedIdentity;
+            public RemoteTrack[] Tracks;
+        }
+        private static RemotePlaybackView _remotePlaybackView;
+
         private void OpenRemoteLibrary()
         {
             try
@@ -100,6 +106,8 @@ namespace YARG.Menu.MusicLibrary
             if (query != _remoteQuery || force && _remoteTracks.Count == 0)
             {
                 StopRemotePreview();
+                _remotePreviewWarmup?.Cancel();
+                _lastRemotePreviewSelection = null;
                 if (query != _remoteQuery) _remoteQueueView = false;
                 _remoteQuery = query;
                 _remoteTracks.Clear(); _remoteContinuation = null; _remoteArtworkFailed.Clear();
@@ -128,6 +136,7 @@ namespace YARG.Menu.MusicLibrary
                     _remoteTracks.Add(track);
                 }
                 _remoteContinuation = page.Continuation == previousContinuation ? null : page.Continuation;
+                _selectFirstRemoteResult = !continuation && _remoteTracks.Count != 0;
                 _remoteMessage = string.IsNullOrWhiteSpace(_remoteQuery) ? "Enter a song or artist in the existing search field." :
                     _remoteTracks.Count == 0 ? "No video results found." : "";
             }
@@ -226,7 +235,7 @@ namespace YARG.Menu.MusicLibrary
                 list.Add(new RemoteLibraryViewType("more", _remoteSearching ? "Loading…" : "More videos",
                     _remotePageFailed ? "Select to retry this page" : "", () => SearchRemote(true).Forget()));
             if (!_remote.Settings.PreviewPermissionConfirmed && !_remote.Settings.DownloadPermissionConfirmed)
-                list.Add(new RemoteLibraryViewType("previews", "Enable hover previews", "Play a short sample of the selected video",
+                list.Add(new RemoteLibraryViewType("previews", "Enable song previews", "Play a short sample of the selected video",
                     () => ShowImportActions("YouTube previews", "Enable short previews for media you are authorized to access.",
                         ("Enable previews", () => { _remote.Settings.PreviewPermissionConfirmed = true; _remote.Save(); RemoteChanged(); }))));
             return list;
@@ -272,10 +281,9 @@ namespace YARG.Menu.MusicLibrary
             };
             return new RemoteLibraryViewType(track.Identity, track.Title, metadata,
                 () => ActivateRemoteTrack(track), side: status, art: () => GetRemoteArtwork(track),
-                hover: entered => HoverRemoteTrack(track, job, entered),
                 secondaryAction: job?.Stage == ImportStage.Completed ? () => ManageRemoteSong(job) :
                     cancellable ? () => CancelRemoteImport(job) : canStartPreview ? () => ToggleRemotePreview(track) : null,
-                track: track, actionLabel: action);
+                track: track, job: job, actionLabel: action);
         }
 
         private void CancelRemoteImport(ImportJob job)
@@ -295,55 +303,77 @@ namespace YARG.Menu.MusicLibrary
 
         private void ToggleRemotePreview(RemoteTrack track)
         {
+            SetIndexToStableId("Remote:" + track.Identity);
+            _lastRemotePreviewSelection = track.Identity;
             if (_remotePreviewTrack == track.Identity)
             {
-                if (_remoteExplicitPreview || _remotePreviewPlaying)
-                {
-                    _remotePreviewSuppressed = track.Identity;
-                    StopRemotePreview();
-                }
-                else _remoteExplicitPreview = true;
+                _remotePreviewSuppressed = track.Identity;
+                StopRemotePreview();
                 return;
             }
-            if (CanRequestPreview(track, null)) StartRemotePreview(track, null, explicitRequest: true);
-        }
-
-        private void HoverRemoteTrack(RemoteTrack track, ImportJob job, bool entered)
-        {
-            if (!entered)
+            if (CanRequestPreview(track, null))
             {
-                if (!_remoteExplicitPreview && _remotePreviewTrack == track.Identity) StopRemotePreview();
-                if (_remotePreviewSuppressed == track.Identity)
-                {
-                    _remotePreviewSuppressed = null;
-                    _remotePreviewFailed = false;
-                    RemoteChanged();
-                }
-                return;
+                _remotePreviewSuppressed = null;
+                StartRemotePreview(track, null, delay: false);
             }
-            if (_remoteExplicitPreview || _remotePreviewSuppressed == track.Identity ||
-                !_remote.Settings.PreviewOnHover || !CanRequestPreview(track, job)) return;
-            StartRemotePreview(track, job, explicitRequest: false);
         }
 
-        private void StartRemotePreview(RemoteTrack track, ImportJob job, bool explicitRequest)
+        private void UpdateRemoteSelectionPreview()
+        {
+            var selection = _remoteSource && MenuState == MenuState.Library &&
+                !DialogManager.Instance.IsDialogShowing ? CurrentSelection as RemoteLibraryViewType : null;
+            var track = selection?.Track;
+            if (track?.Identity == _lastRemotePreviewSelection) return;
+            var previous = _lastRemotePreviewSelection;
+            _lastRemotePreviewSelection = track?.Identity;
+            if (_remotePreviewSuppressed == previous)
+            {
+                _remotePreviewSuppressed = null;
+                _remotePreviewFailed = false;
+            }
+            StopRemotePreview();
+            if (track != null && _remotePreviewSuppressed != track.Identity &&
+                _remote.Settings.PreviewOnSelection && CanRequestPreview(track, selection.Job))
+                StartRemotePreview(track, selection.Job, delay: true);
+        }
+
+        private void StartRemotePreview(RemoteTrack track, ImportJob job, bool delay)
         {
             StopRemotePreview();
             _remotePreviewFailed = false;
-            _remoteExplicitPreview = explicitRequest;
             _remotePreviewTrack = track.Identity;
             var cancellation = _remotePreview = new CancellationTokenSource();
             RemoteChanged();
-            PlayRemotePreview(track, job, cancellation).Forget();
+            PlayRemotePreview(track, job, delay, cancellation).Forget();
+            if (_remotePreviewWarmup == null && !_remoteQueueView)
+            {
+                var next = ViewList.Skip(SelectedIndex + 1).OfType<RemoteLibraryViewType>()
+                    .FirstOrDefault(row => row.Track != null && row.Job == null);
+                if (next != null) WarmRemotePreview(next.Track).Forget();
+            }
         }
 
-        private async UniTaskVoid PlayRemotePreview(RemoteTrack track, ImportJob job, CancellationTokenSource cancellation)
+        private async UniTaskVoid WarmRemotePreview(RemoteTrack track)
         {
-            var token = cancellation.Token;
-            string scratch = null;
+            var warmup = _remotePreviewWarmup = new CancellationTokenSource();
             try
             {
-                if (!_remoteExplicitPreview) await UniTask.Delay(650, ignoreTimeScale: true, cancellationToken: token);
+                await _remote.Media.WarmPreview(track, PathHelper.PersistentDataPath, warmup.Token);
+            }
+            catch (Exception) { /* A selected result still has its own playback error handling. */ }
+            finally
+            {
+                if (_remotePreviewWarmup == warmup) _remotePreviewWarmup = null;
+                warmup.Dispose();
+            }
+        }
+
+        private async UniTaskVoid PlayRemotePreview(RemoteTrack track, ImportJob job, bool delay, CancellationTokenSource cancellation)
+        {
+            var token = cancellation.Token;
+            try
+            {
+                if (delay) await UniTask.Delay(175, ignoreTimeScale: true, cancellationToken: token);
                 if (!_remote.Queue.CanPreview(track.Identity)) return;
                 var song = job?.Stage == ImportStage.Completed
                     ? SongContainer.UnfilteredSongs.FirstOrDefault(entry => SameSongFolder(entry.SortBasedLocation, job.SongDirectory)) : null;
@@ -354,29 +384,30 @@ namespace YARG.Menu.MusicLibrary
                     return;
                 }
 
-                scratch = Path.Combine(Application.temporaryCachePath, "YargPreview-" + Guid.NewGuid().ToString("N"));
-                Directory.CreateDirectory(scratch);
-                await _remote.Media.PreparePreview(track, scratch, token);
-                token.ThrowIfCancellationRequested();
-                var audio = await File.ReadAllBytesAsync(Path.Combine(scratch, "preview.pcm"), token);
-                token.ThrowIfCancellationRequested();
-                if (!_remote.Queue.CanPreview(track.Identity)) return;
-                if (audio.Length == 0 || audio.Length % (sizeof(float) * AuthorizedVideoAcquisition.PreviewChannels) != 0)
-                    throw new InvalidDataException("The preview file contains no usable samples.");
-                _remotePreviewStream = GlobalAudioHandler.CreatePushStream(AuthorizedVideoAcquisition.PreviewSampleRate,
+                var stream = _remotePreviewStream = GlobalAudioHandler.CreatePushStream(AuthorizedVideoAcquisition.PreviewSampleRate,
                     AuthorizedVideoAcquisition.PreviewChannels);
-                _remotePreviewStream.SetVolume(volume);
-                var buffer = GCHandle.Alloc(audio, GCHandleType.Pinned);
-                try
+                stream.SetVolume(volume);
+                const int bytesPerSecond = sizeof(float) * AuthorizedVideoAcquisition.PreviewChannels * AuthorizedVideoAcquisition.PreviewSampleRate;
+                var requestTime = System.Diagnostics.Stopwatch.StartNew();
+                double firstFrameAt = -1;
+                int totalBytes = 0;
+                await _remote.Media.StreamPreview(track, PathHelper.PersistentDataPath, (audio, count) =>
                 {
-                    _remotePreviewStream.Push(buffer.AddrOfPinnedObject(), audio.Length);
-                }
-                finally { buffer.Free(); }
-                _remotePreviewPlaying = true;
-                RemoteChanged();
-                if (PreviewDiagnostics) YargLogger.LogInfo("Started YouTube Music preview for " + track.Identity);
-                var seconds = (double)audio.Length / (sizeof(float) * AuthorizedVideoAcquisition.PreviewChannels * AuthorizedVideoAcquisition.PreviewSampleRate);
-                await UniTask.Delay(TimeSpan.FromSeconds(seconds + .1), ignoreTimeScale: true, cancellationToken: token);
+                    token.ThrowIfCancellationRequested();
+                    var buffer = GCHandle.Alloc(audio, GCHandleType.Pinned);
+                    try { stream.Push(buffer.AddrOfPinnedObject(), count); }
+                    finally { buffer.Free(); }
+                    totalBytes += count;
+                    if (firstFrameAt >= 0) return;
+                    firstFrameAt = requestTime.Elapsed.TotalSeconds;
+                    _remotePreviewPlaying = true;
+                    RemoteChanged();
+                    if (PreviewDiagnostics) YargLogger.LogInfo($"Started YouTube Music preview for {track.Identity} at {firstFrameAt:F2}s");
+                }, token);
+                if (totalBytes == 0) throw new InvalidDataException("The preview stream contained no audio.");
+                var remaining = totalBytes / (double)bytesPerSecond - (requestTime.Elapsed.TotalSeconds - firstFrameAt);
+                if (remaining > 0)
+                    await UniTask.Delay(TimeSpan.FromSeconds(remaining + .15), ignoreTimeScale: true, cancellationToken: token);
             }
             catch (OperationCanceledException) { }
             catch (Exception ex)
@@ -390,11 +421,6 @@ namespace YARG.Menu.MusicLibrary
             }
             finally
             {
-                if (scratch != null)
-                {
-                    try { Directory.Delete(scratch, true); }
-                    catch (IOException) { }
-                }
                 if (_remotePreview == cancellation)
                 {
                     _remotePreview = null;
@@ -409,58 +435,20 @@ namespace YARG.Menu.MusicLibrary
             var cancellation = _remotePreview;
             _remotePreview = null;
             cancellation?.Cancel();
-            if (_remotePreviewTrack != null) _ = _previewPlayer.StopPreview();
-            if (_remotePreviewTrack != null) RemoteChanged();
+            if (_remotePreviewTrack != null)
+            {
+                _ = _previewPlayer.StopPreview();
+                RemoteChanged();
+            }
             _remotePreviewTrack = null;
-            _remoteExplicitPreview = false;
             _remotePreviewPlaying = false;
             _remotePreviewStream?.Dispose();
             _remotePreviewStream = null;
         }
 
-        private void UpdateRemoteHover()
-        {
-            if (Time.unscaledTime < _remoteNextHoverCheck) return;
-            _remoteNextHoverCheck = Time.unscaledTime + .12f;
-            SongView row = null;
-            var eventSystem = EventSystem.current;
-            if (_remoteSource && MenuState == MenuState.Library && !DialogManager.Instance.IsDialogShowing &&
-                eventSystem != null && Mouse.current != null)
-            {
-                var pointer = new PointerEventData(eventSystem) { position = Mouse.current.position.ReadValue() };
-                eventSystem.RaycastAll(pointer, _remotePointerHits);
-                if (_remotePointerHits.Count != 0)
-                    row = _remotePointerHits[0].gameObject.GetComponentInParent<SongView>();
-                if (PreviewDiagnostics && _lastLoggedPreviewPointer != pointer.position)
-                {
-                    _lastLoggedPreviewPointer = pointer.position;
-                    var hit = _remotePointerHits.Count == 0 ? "none" : _remotePointerHits[0].gameObject.name;
-                    YargLogger.LogInfo($"Preview pointer {pointer.position}, UI hit {hit}, track {row?.RemoteTrackView?.Track?.Identity}");
-                }
-                _remotePointerHits.Clear();
-            }
-            var track = row?.RemoteTrackView;
-            if (track?.Hover == null) { row = null; track = null; }
-            if (_remoteHoveredRow == row && _remoteHoveredTrack?.StableId == track?.StableId) return;
-            ClearRemoteHover();
-            if (row == null) return;
-            _remoteHoveredRow = row;
-            _remoteHoveredTrack = track;
-            row.SetRemoteHover(true);
-            track.Hover(true);
-        }
-
         private void OnApplicationFocus(bool focused)
         {
-            if (!focused) { ClearRemoteHover(); StopRemotePreview(); }
-        }
-
-        private void ClearRemoteHover()
-        {
-            _remoteHoveredRow?.SetRemoteHover(false);
-            _remoteHoveredTrack?.Hover(false);
-            _remoteHoveredRow = null;
-            _remoteHoveredTrack = null;
+            if (!focused) StopRemotePreview();
         }
 
         private static string ModelName(ImportJob job) => string.IsNullOrWhiteSpace(job.ModelLabel) ? "chart model" : job.ModelLabel;
@@ -471,8 +459,9 @@ namespace YARG.Menu.MusicLibrary
         {
             StopRemotePreview();
             _remoteSource = false;
+            _remotePreviewWarmup?.Cancel();
+            _remotePlaybackView = null;
             _remoteQueueView = false;
-            ClearRemoteHover();
             _needsNavigationSchemeRefresh = true;
             _remoteSearchCancellation?.Cancel();
             UpdateSearch(true);
@@ -524,6 +513,11 @@ namespace YARG.Menu.MusicLibrary
         {
             var song = SongContainer.UnfilteredSongs.FirstOrDefault(entry => SameSongFolder(entry.SortBasedLocation, job.SongDirectory));
             if (song == null) throw new InvalidOperationException("The imported song is missing from the current library. Refresh your song folders.");
+            _remotePlaybackView = new RemotePlaybackView
+            {
+                Mode = LibraryMode, Downloads = _remoteQueueView, Query = _remoteQuery,
+                Continuation = _remoteContinuation, Tracks = _remoteTracks.ToArray(), SelectedIdentity = job.Track.Identity
+            };
             new SongViewType(this, song).PrimaryButtonClick();
         }
 
@@ -627,12 +621,17 @@ namespace YARG.Menu.MusicLibrary
         private void UpdateRemoteLibrary()
         {
             if (_remote == null) return;
-            UpdateRemoteHover();
             if (Interlocked.Exchange(ref _remoteDirty, 0) != 0 && _remoteSource)
             {
                 RequestViewListUpdate();
+                if (_selectFirstRemoteResult && !_remoteQueueView)
+                {
+                    _selectFirstRemoteResult = false;
+                    SetIndexTo(item => item is RemoteLibraryViewType { Track: not null });
+                }
                 UpdateSortInformationHeader();
             }
+            UpdateRemoteSelectionPreview();
             if (_remoteSource && !_remoteQueueView && !_remoteSearching && !_remotePageFailed && CurrentSelection is RemoteLibraryViewType row && row.StableId == "Remote:more")
                 SearchRemote(true).Forget();
             if (!_remoteRegistering && Time.unscaledTime >= _remoteRegistrationRetryAt)
@@ -678,6 +677,27 @@ namespace YARG.Menu.MusicLibrary
             }
             finally { _remoteRegistering = false; RemoteChanged(); }
         }
+        private string RestoreRemotePlaybackView()
+        {
+            var view = _remotePlaybackView;
+            if (view == null || view.Mode != LibraryMode) return null;
+            _remotePlaybackView = null;
+            _remote ??= RemoteLibraryRuntime.Instance;
+            MenuState = MenuState.Library;
+            SelectedPlaylist = null;
+            _remoteSource = true;
+            _remoteQueueView = view.Downloads;
+            _remoteQuery = view.Query;
+            _remoteContinuation = view.Continuation;
+            _remoteTracks.Clear();
+            _remoteTracks.AddRange(view.Tracks);
+            _remoteMessage = "";
+            _selectFirstRemoteResult = false;
+            _searchField.RestoreRemoteQuery(view.Query);
+            if (PreviewDiagnostics) YargLogger.LogInfo($"Restored YouTube Music {(view.Downloads ? "downloads" : "search")} selection {view.SelectedIdentity}");
+            return "Remote:" + view.SelectedIdentity;
+        }
+
         private void EnableRemoteLibrary()
         {
             if (_remote == null) return;
@@ -687,8 +707,8 @@ namespace YARG.Menu.MusicLibrary
         }
         private void DisableRemoteLibrary()
         {
-            ClearRemoteHover();
             StopRemotePreview();
+            _remotePreviewWarmup?.Cancel();
             _remoteSearchCancellation?.Cancel();
             _remoteArtworkCancellation?.Cancel();
             if (_remote != null) _remote.Queue.Changed -= RemoteChanged;

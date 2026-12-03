@@ -113,7 +113,7 @@ namespace YARG.RemoteLibrary
         public string FfprobePath = "ffprobe";
         public int VideoMaxHeight = 1080;
         public bool PreviewPermissionConfirmed;
-        public bool PreviewOnHover = true;
+        [JsonProperty("PreviewOnHover")] public bool PreviewOnSelection = true;
         public bool DownloadPermissionConfirmed;
         public Dictionary<string, string> TrustedPlugins = new Dictionary<string, string>();
         public HashSet<string> AcceptedModelLicenses = new HashSet<string>();
