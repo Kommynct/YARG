@@ -118,6 +118,7 @@ namespace YARG
         private void Update()
         {
             GlobalAudioHandler.Update();
+            if (_measureImportFrameTimes) MeasureImportFrames();
 
 #if UNITY_EDITOR
             bool muted = UnityEditor.EditorUtility.audioMasterMute;
@@ -134,6 +135,26 @@ namespace YARG
                 YargLogger.LogFormatDebug("Updating localization at {0}, next update at {1}", Time.realtimeSinceStartup, _nextLocalizationUpdate);
             }
 #endif
+        }
+
+        private readonly bool _measureImportFrameTimes = Environment.GetEnvironmentVariable("YARG_IMPORT_FRAME_TIMING") == "1";
+        private readonly double[] _importFrameTimes = new double[240];
+        private int _importFrameCount, _lastImportJobCount;
+
+        private void MeasureImportFrames()
+        {
+            int active = RemoteLibrary.RemoteLibraryRuntime.ActiveImportJobs;
+            if (CurrentScene != SceneIndex.Gameplay || active != _lastImportJobCount)
+            {
+                _importFrameCount = 0;
+                _lastImportJobCount = active;
+                return;
+            }
+            _importFrameTimes[_importFrameCount++] = Time.unscaledDeltaTime * 1000;
+            if (_importFrameCount != _importFrameTimes.Length) return;
+            _importFrameCount = 0;
+            Array.Sort(_importFrameTimes);
+            YargLogger.LogInfo(FormattableString.Invariant($"Import frame timing jobs={active} p50={_importFrameTimes[119]:F2}ms p95={_importFrameTimes[227]:F2}ms p99={_importFrameTimes[237]:F2}ms"));
         }
 
         protected override void SingletonDestroy()
@@ -158,6 +179,7 @@ namespace YARG
         private async void LoadSceneAdditive(SceneIndex scene)
         {
             CurrentScene = scene;
+            RemoteLibrary.RemoteLibraryRuntime.GameplayActive = scene == SceneIndex.Gameplay;
 
             GameStateFetcher.SetSceneIndex(scene);
 

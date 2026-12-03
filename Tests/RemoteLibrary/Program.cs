@@ -62,8 +62,11 @@ internal static class Program
         await TestAuthenticationFailure();
         var settings = CreatePlugin();
         await TestPlugins(settings);
+        await TestOnDemandModelSetup(settings);
         await MakeVideo(Path.Combine(Root, "original.mkv"));
         await TestImports(settings);
+        await TestParallelAcquisition(settings);
+        await TestGpuSwitch(settings);
         await TestSharedImports(settings);
         TestDestinationSettings();
         await TestOffsetPreparation(settings);
@@ -88,6 +91,15 @@ internal static class Program
         var values = new[] { "spaces and 'quotes'", "double\"quote", "trailing\\", "$(touch nope)", "`noop`", "\\\"" };
         var output = await WorkerProcess.Run(Node, new[] { echo }.Concat(values), Root, null, null, Token, 10);
         Check(JArray.Parse(output).Select(t => (string)t).SequenceEqual(values), "process arguments remain literal, including shell syntax and quotes");
+        double progress = 0;
+        await WorkerProcess.Run(Node, new[] { "-e", "console.error('yarg-download|vp9|none|1024|4096|NA');" },
+            Root, null, null, Token, onErrorLine: line =>
+            {
+                if (AuthorizedVideoAcquisition.TryReadDownloadProgress(line, out var label, out var fraction) && label == "Video") progress = fraction;
+            });
+        Check(progress == 0.25, "yt-dlp progress on stderr reaches the import UI with a real percentage");
+        Check(AuthorizedVideoAcquisition.TryReadDownloadProgress("yarg-download|none|opus|1048576|NA|NA", out var detail, out var unknown) &&
+            detail == "Audio 1.0 MiB" && unknown == 0, "downloads with unknown size still report transferred bytes");
         var bundledPath = Environment.GetEnvironmentVariable("LD_LIBRARY_PATH");
         var hostPath = Environment.GetEnvironmentVariable("YARG_APPIMAGE_HOST_LIBRARY_PATH");
         try
@@ -101,6 +113,21 @@ internal static class Program
         {
             Environment.SetEnvironmentVariable("LD_LIBRARY_PATH", bundledPath);
             Environment.SetEnvironmentVariable("YARG_APPIMAGE_HOST_LIBRARY_PATH", hostPath);
+        }
+        if (OperatingSystem.IsLinux())
+        {
+            try
+            {
+                WorkerProcess.ResolveExecutable("nice");
+                WorkerProcess.ResolveExecutable("taskset");
+                var scheduling = await WorkerProcess.Run(Node, new[]
+                {
+                    "-e", "console.log(JSON.stringify([require('node:os').getPriority(),require('node:os').availableParallelism()]));"
+                }, Root, null, null, Token, 10, background: true, limitCpu: true);
+                var result = JArray.Parse(scheduling);
+                Check((int)result[0] >= 12 && (int)result[1] <= 4, "Linux chart worker has reduced priority and a bounded CPU set");
+            }
+            catch (FileNotFoundException) { }
         }
         File.WriteAllText(echo, "process.stdout.write('x'.repeat(1024*1024+1)); setInterval(()=>{},1000);");
         await RejectAsync(() => WorkerProcess.Run(Node, new[] { echo }, Root, null, null, Token, 10), "oversized worker output rejected promptly");
@@ -200,17 +227,21 @@ internal static class Program
         File.WriteAllText(Path.Combine(directory, "worker.cjs"), @"
 const fs=require('fs'),path=require('path');let s='';process.stdin.on('data',x=>s+=x);process.stdin.on('end',()=>{
 const r=JSON.parse(s),p=r.params,send=x=>console.log(JSON.stringify({protocolVersion:1,id:r.id,...x}));
-if(r.method==='installModel'||r.method==='updateModel'){fs.mkdirSync(p.modelRoot,{recursive:true});fs.writeFileSync(path.join(p.modelRoot,'revision'),p.revision);send({type:'result',result:{installed:true}});return;}
+if(r.method==='listModels'){const file=path.join(p.modelRoot,'revision');const revision=fs.existsSync(file)?fs.readFileSync(file,'utf8'):'';send({type:'result',result:{models:[{id:'test',revision,installed:!!revision}]}});return;}
+if(r.method==='installModel'||r.method==='updateModel'){if(p.modelRevision&&p.licenseAccepted!==true){send({type:'error',message:'license'});return;}fs.mkdirSync(p.modelRoot,{recursive:true});fs.writeFileSync(path.join(p.modelRoot,'revision'),p.modelRevision||p.revision);send({type:'progress',stage:'download',fraction:0.5});send({type:'result',result:{installed:true}});return;}
 if(r.method==='bad'){send({type:'result',id:'wrong',result:{}});return;}
 if(r.method==='hang'){setInterval(()=>{},1000);return;}
 if(r.method==='generate'){
+if(p.options.Device==='webgpu'){send({type:'progress',stage:'gpu-fixture-running',fraction:0.1});setInterval(()=>{},1000);return;}
 send({type:'progress',stage:'test-generation',fraction:0.5});
-fs.writeFileSync(path.join(p.outputDirectory,'notes.chart'),'[Song]\n{\n Resolution = 192\n MusicStream = '+String.fromCharCode(34)+'song.ogg'+String.fromCharCode(34)+'\n}\n[SyncTrack]\n{\n 0 = B 120000\n}\n[Events]\n{\n}\n[ExpertSingle]\n{\n 192 = N 0 0\n 384 = N 1 0\n 576 = N 2 0\n 768 = N 3 0\n 960 = N 4 0\n}\n');
+const sync='[Song]\n{\n Resolution = 192\n MusicStream = '+String.fromCharCode(34)+'song.ogg'+String.fromCharCode(34)+'\n}\n[SyncTrack]\n{\n 0 = B 120000\n}\n[Events]\n{\n}\n';
+const notes=p.options.Difficulties.map(d=>'['+d[0].toUpperCase()+d.slice(1)+'Single]\n{\n 192 = N 0 0\n 384 = N 1 0\n 576 = N 2 0\n 768 = N 3 0\n 960 = N 4 0\n}\n');
+fs.writeFileSync(path.join(p.outputDirectory,'notes.chart'),sync+notes.join(''));
 send({type:'result',result:{chartPath:'notes.chart'}});return;}
 send({type:'error',message:'unsupported'});
 });");
         var manifest = new PluginManifest { ProtocolVersion = 1, Id = "org.yarg.test", Version = "1.0.0", EntryPoint = "worker.cjs",
-            Models = new[] { new ChartModel { Id = "test", Revision = "1", Label = "Protocol test fixture", Instruments = new[] { "five-fret-guitar" }, Difficulties = new[] { "expert" }, InputFormats = new[] { "audio/ogg" } } } };
+            Models = new[] { new ChartModel { Id = "test", Revision = "1", Label = "Protocol test fixture", Instruments = new[] { "five-fret-guitar" }, Difficulties = new[] { "hard", "expert" }, InputFormats = new[] { "audio/ogg" }, Devices = new[] { "cpu", "webgpu" } } } };
         File.WriteAllText(Path.Combine(directory, "plugin.json"), JsonConvert.SerializeObject(manifest));
         settings.Generation.PluginId = manifest.Id; settings.Generation.ModelId = "test";
         return settings;
@@ -246,6 +277,24 @@ send({type:'error',message:'unsupported'});
         first = SongImportQueue.Fingerprint(track, settings.Generation, plugin, plugin.Models[0]); plugin.Models[0].Revision = "2";
         Check(first != SongImportQueue.Fingerprint(track, settings.Generation, plugin, plugin.Models[0]), "model revision invalidates cache");
     }
+    private static async Task TestOnDemandModelSetup(RemoteLibrarySettings settings)
+    {
+        var plugins = new ChartPlugins(settings);
+        var plugin = plugins.Discover().Single();
+        var model = plugin.Models[0];
+        var revisionFile = Path.Combine(settings.ModelRoot, "revision");
+        await RejectAsync(() => plugins.ManageModels(plugin, "ensureModel", model, null, Token),
+            "a missing or stale model is not installed without license consent");
+        Check(File.ReadAllText(revisionFile) == "2", "declined setup leaves existing model untouched");
+        plugins.AcceptModelLicense(plugin, model);
+        bool downloaded = false;
+        await plugins.ManageModels(plugin, "ensureModel", model, (stage, _) => downloaded |= stage == "download", Token);
+        Check(downloaded && File.ReadAllText(revisionFile) == model.Revision, "on-demand setup installs the selected revision with progress");
+        downloaded = false;
+        await plugins.ManageModels(plugin, "ensureModel", model, (stage, _) => downloaded |= stage == "download", Token);
+        Check(!downloaded, "on-demand setup reuses the installed revision");
+    }
+
     private static async Task MakeVideo(string file)
     {
         await WorkerProcess.Run("ffmpeg", new[] { "-nostdin", "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=size=320x180:rate=24", "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=44100", "-t", "8", "-c:v", "libvpx", "-b:v", "200k", "-c:a", "libvorbis", file }, Root, null, null, Token, 60);
@@ -303,6 +352,17 @@ send({type:'error',message:'unsupported'});
             "registration retry reuses the completed package without rerunning inference");
         queue.MarkRegistered(job.Id);
         Check(queue.Snapshot().Single().Stage == ImportStage.Completed, "library registration acknowledgement persisted");
+        var existingChart = Path.Combine(completed.SongDirectory, "notes.chart");
+        var previousChart = File.ReadAllText(existingChart).TrimEnd();
+        var previousVideoHash = SafePath.FileHash(Path.Combine(completed.SongDirectory, "video.webm"));
+        settings.LocalVideos.Remove(track.Identity);
+        queue.AddDifficulty(job.Id, "hard");
+        await WaitFor(queue, ImportStage.Registration);
+        completed = queue.Snapshot().Single();
+        Check(File.ReadAllText(existingChart).StartsWith(previousChart, StringComparison.Ordinal), "adding Hard preserves the existing Expert chart and tempo map");
+        Check(completed.Options.Difficulties.Contains("hard") && previousVideoHash == SafePath.FileHash(Path.Combine(completed.SongDirectory, "video.webm")),
+            "adding any supported difficulty reuses existing media without the source download");
+        queue.MarkRegistered(job.Id);
         var recovered = new SongImportQueue(settings, new ChartPlugins(settings), acquire);
         await recovered.Recovery;
         Check(recovered.Snapshot().Single().Stage == ImportStage.Registration, "completed import recovered for scanner registration after restart");
@@ -327,6 +387,61 @@ send({type:'error',message:'unsupported'});
         var crash = new SongImportQueue(settings, new ChartPlugins(settings), acquire);
         await crash.Recovery;
         Check(crash.Snapshot().Single().Stage == ImportStage.Interrupted, "crash journal transitions to retryable interrupted state");
+    }
+
+    private sealed class ConcurrentAcquisition : IMediaAcquisition
+    {
+        public int Started;
+        public readonly TaskCompletionSource<bool> Release = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public async Task<string> Acquire(RemoteTrack track, string workspace, Action<string, double> progress, CancellationToken token, int maxHeight = 0)
+        {
+            Interlocked.Increment(ref Started);
+            await Release.Task.WaitAsync(token);
+            throw new OperationCanceledException();
+        }
+    }
+
+    private static async Task TestParallelAcquisition(RemoteLibrarySettings settings)
+    {
+        settings.StorageRoot = Path.Combine(Root, "parallel-import-state");
+        var acquisition = new ConcurrentAcquisition();
+        var queue = new SongImportQueue(settings, new ChartPlugins(settings), acquisition);
+        var jobs = Enumerable.Range(1, 4).Select(i => queue.Enqueue(new RemoteTrack { VideoId = "parallel00" + i, Title = "Parallel " + i })).ToArray();
+        for (int attempt = 0; attempt < 50 && Volatile.Read(ref acquisition.Started) < 3; attempt++) await Task.Delay(25);
+        Check(Volatile.Read(ref acquisition.Started) == 3, "three downloads run concurrently while the fourth waits");
+        foreach (var job in jobs) queue.Cancel(job.Id);
+        acquisition.Release.TrySetResult(true);
+        for (int attempt = 0; attempt < 50 && queue.Snapshot().Any(job => job.Stage != ImportStage.Cancelled); attempt++) await Task.Delay(25);
+        Check(queue.Snapshot().All(job => job.Stage == ImportStage.Cancelled), "parallel downloads and a waiting download cancel cleanly");
+        var discarded = queue.Enqueue(new RemoteTrack { VideoId = "parallel005", Title = "Discarded" });
+        queue.Cancel(discarded.Id, discard: true);
+        for (int attempt = 0; attempt < 50 && queue.Snapshot().Any(job => job.Id == discarded.Id); attempt++) await Task.Delay(25);
+        Check(!queue.Snapshot().Any(job => job.Id == discarded.Id) &&
+            !File.Exists(Path.Combine(settings.StorageRoot, "Jobs", discarded.Id + ".json")) &&
+            !Directory.Exists(Path.Combine(settings.StorageRoot, "Jobs", discarded.Id)), "inline cancellation discards the row, journal and partial files");
+    }
+
+    private static async Task TestGpuSwitch(RemoteLibrarySettings settings)
+    {
+        settings.StorageRoot = Path.Combine(Root, "gpu-switch-state");
+        var track = new RemoteTrack { VideoId = "gpu-switch0", Title = "GPU to CPU during gameplay" };
+        settings.LocalVideos[track.Identity] = Path.Combine(Root, "original.mkv");
+        var gameplay = false;
+        settings.Generation.Device = "webgpu";
+        try
+        {
+            var queue = new SongImportQueue(settings, new ChartPlugins(settings), new AuthorizedVideoAcquisition(settings),
+                prioritizeGameplay: () => Volatile.Read(ref gameplay));
+            queue.Enqueue(track);
+            for (int attempt = 0; attempt < 200 && queue.Snapshot().Single().Detail != "gpu-fixture-running"; attempt++)
+                await Task.Delay(50);
+            Check(queue.Snapshot().Single().Detail == "gpu-fixture-running", "explicit GPU remains available in the menu");
+            Volatile.Write(ref gameplay, true);
+            await WaitFor(queue, ImportStage.Registration);
+            Check(queue.Snapshot().Single().Options.Device == "webgpu", "gameplay switches a running GPU job to CPU without changing the saved device preference");
+        }
+        finally { settings.Generation.Device = "auto"; }
     }
     private static async Task TestSharedImports(RemoteLibrarySettings settings)
     {

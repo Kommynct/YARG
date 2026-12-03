@@ -452,7 +452,10 @@ namespace YARG.Menu.MusicLibrary
                     OpenSortSelect, holdSeconds: MENU_HOLD_SECONDS,
                     onHoldHandler: OpenFilters);
 
-            NavigationScheme.Entry orangeEntry = MenuState == MenuState.Library
+            NavigationScheme.Entry orangeEntry = _remoteSource
+                ? new NavigationScheme.Entry(MenuAction.Orange, "Menu.MusicLibrary.MoreOptions",
+                    () => CurrentSelection?.SecondaryTextClick())
+                : MenuState == MenuState.Library
                 ? new NavigationScheme.Entry(MenuAction.Orange, "Menu.MusicLibrary.MoreOptionsAndGoToSection",
                     () => _popupMenu.gameObject.SetActive(true), holdSeconds: MENU_HOLD_SECONDS,
                     onHoldHandler: OpenGoToSection)
@@ -1208,9 +1211,21 @@ namespace YARG.Menu.MusicLibrary
 
         public void Back()
         {
+            if (_remoteSource && _remoteQueueView)
+            {
+                _remoteQueueView = false;
+                RequestViewListUpdate();
+                return;
+            }
             if (_searchField.IsSearching)
             {
                 _searchField.ClearFilterQueries();
+                return;
+            }
+
+            if (_remoteSource)
+            {
+                CloseRemoteLibrary();
                 return;
             }
 
