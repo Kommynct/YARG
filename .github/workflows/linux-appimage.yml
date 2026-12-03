@@ -1,0 +1,172 @@
+name: Linux test AppImage
+on:
+  workflow_dispatch:
+  push:
+    branches: [remote-music-library]
+    paths:
+      - '.github/workflows/linux-appimage.yml'
+      - '.github/workflows/linux-vlc-runtime.yml'
+      - 'scripts/AppImage/**'
+permissions:
+  contents: read
+concurrency:
+  group: linux-appimage-${{ github.ref }}
+  cancel-in-progress: false
+jobs:
+  license:
+    name: Check Unity build credentials
+    runs-on: ubuntu-22.04
+    timeout-minutes: 5
+    steps:
+      - name: Check activation configuration without printing secrets
+        env:
+          UNITY_LICENSE: ${{ secrets.UNITY_LICENSE }}
+          UNITY_EMAIL: ${{ secrets.UNITY_EMAIL }}
+          UNITY_PASSWORD: ${{ secrets.UNITY_PASSWORD }}
+          UNITY_SERIAL: ${{ secrets.UNITY_SERIAL }}
+          UNITY_LICENSING_SERVER: ${{ vars.UNITY_LICENSING_SERVER }}
+        shell: bash
+        run: |
+          if [[ -n "$UNITY_LICENSING_SERVER" ]]; then exit 0; fi
+          if [[ -z "$UNITY_EMAIL" || -z "$UNITY_PASSWORD" ]]; then
+            echo '::error::Configure UNITY_EMAIL and UNITY_PASSWORD in repository Actions secrets, plus UNITY_LICENSE (Personal) or UNITY_SERIAL (Pro). Do not put credentials in source or issue comments. See Documentation/RemoteLibrary/AppImage.md.'
+            exit 1
+          fi
+          if [[ -z "$UNITY_LICENSE" && -z "$UNITY_SERIAL" ]]; then
+            echo '::error::Unity activation is missing: add UNITY_LICENSE or UNITY_SERIAL to repository Actions secrets.'
+            exit 1
+          fi
+  vlc-runtime:
+    needs: license
+    uses: ./.github/workflows/linux-vlc-runtime.yml
+  build:
+    name: Build Unity Linux player and package AppImage
+    needs: [license, vlc-runtime]
+    runs-on: ubuntu-22.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          lfs: true
+          submodules: recursive
+          persist-credentials: false
+      - name: Free space on this disposable GitHub runner
+        run: sudo rm -rf /usr/local/lib/android /usr/share/swift /opt/ghc
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install packaging and Linux playback dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ffmpeg libhidapi-hidraw0 libusb-1.0-0 libegl1 desktop-file-utils zstd python3
+          grep '^deb ' /etc/apt/sources.list | sed 's/^deb /deb-src /' | sudo tee /etc/apt/sources.list.d/yarg-sources.list > /dev/null
+          sudo apt-get update
+      - name: Download the actual pinned VLC 4 runtime
+        uses: actions/download-artifact@v4
+        with:
+          name: pinned-linux-vlc4-runtime
+          path: work/native-vlc
+      - name: Extract VLC runtime with its original SONAME symlinks
+        run: |
+          mkdir -p work/native-vlc/runtime
+          tar -xzf work/native-vlc/runtime.tar.gz -C work/native-vlc/runtime
+      - name: Install the runtime's exact discovered system dependencies
+        run: |
+          mapfile -t packages < work/native-vlc/runtime/runtime-packages.txt
+          for package in "${packages[@]}"; do [[ "$package" =~ ^[a-z0-9][a-z0-9+.:_-]*$ ]]; done
+          sudo apt-get install -y "${packages[@]}"
+      - name: Verify services before attempting the player build
+        run: |
+          dotnet build Tests/RemoteLibrary/Compatibility.csproj
+          dotnet run --project Tests/RemoteLibrary/RemoteLibrary.Tests.csproj
+      - name: Restore exact Unity NuGet package cache
+        id: nuget-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: Assets/Packages
+          key: nuget-unity-v1-${{ runner.os }}-${{ hashFiles('Assets/packages.config', 'Assets/NuGet.config') }}
+      - name: Restore actual Unity NuGet dependencies
+        run: |
+          dotnet tool install NuGetForUnity.Cli --version 4.5.0 --tool-path "$RUNNER_TEMP/nuget-cli"
+          for attempt in 1 2 3; do
+            if "$RUNNER_TEMP/nuget-cli/nugetforunity" restore "$GITHUB_WORKSPACE"; then exit 0; fi
+            if (( attempt == 3 )); then exit 1; fi
+            sleep "$(( attempt * 5 ))"
+          done
+        env:
+          DOTNET_ROLL_FORWARD: Major
+      - name: Save verified Unity NuGet packages independently of the player build
+        if: steps.nuget-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: Assets/Packages
+          key: ${{ steps.nuget-cache.outputs.cache-primary-key }}
+      - name: Restore Unity import and shader cache
+        id: library-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: Library
+          key: Unity-Linux-6000.3.5f2-${{ hashFiles('Packages/*.json') }}-${{ github.sha }}
+          restore-keys: Unity-Linux-6000.3.5f2-
+      - name: Prepare exact Unity editor with the project's native import tools
+        run: docker build --tag yarg-unity-linux-ci:local --file scripts/AppImage/Unity.Dockerfile scripts/AppImage
+      - name: Compile the real YARG Linux player
+        id: unity
+        uses: game-ci/unity-builder@v4
+        env:
+          UNITY_LICENSE: ${{ secrets.UNITY_LICENSE }}
+          UNITY_EMAIL: ${{ secrets.UNITY_EMAIL }}
+          UNITY_PASSWORD: ${{ secrets.UNITY_PASSWORD }}
+          UNITY_SERIAL: ${{ secrets.UNITY_SERIAL }}
+        with:
+          unityVersion: 6000.3.5f2
+          customImage: yarg-unity-linux-ci:local
+          targetPlatform: StandaloneLinux64
+          buildName: YARG
+          buildsPath: build
+          versioning: None
+          allowDirtyBuild: true
+          unityLicensingServer: ${{ vars.UNITY_LICENSING_SERVER }}
+      - name: Make actual build and cache outputs readable by the runner
+        if: always() && steps.unity.outcome == 'success'
+        run: sudo chown -R "$(id -u):$(id -g)" Library build
+      - name: Save successful Unity compilation even if packaging later fails
+        if: always() && steps.unity.outcome == 'success' && steps.library-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: Library
+          key: ${{ steps.library-cache.outputs.cache-primary-key }}
+      - name: Package built player, helpers, playback libraries and matching source
+        run: |
+          sudo chown -R "$(id -u):$(id -g)" build
+          python3 scripts/AppImage/package.py --player build/StandaloneLinux64 --vlc-runtime work/native-vlc/runtime --output dist
+      - name: Verify AppImage contents without claiming a gameplay test
+        run: |
+          chmod +x dist/*.AppImage
+          APPIMAGE_EXTRACT_AND_RUN=1 dist/*.AppImage --yarg-package-check
+          (cd dist && sha256sum --check SHA256SUMS)
+      - name: Upload test AppImage with notices and corresponding source
+        uses: actions/upload-artifact@v4
+        with:
+          name: YARG-Linux-test-AppImage-${{ github.sha }}
+          path: dist/
+          if-no-files-found: error
+          retention-days: 14
+          compression-level: 0
+      - name: Preserve actual Unity build diagnostics on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: Linux-Unity-build-diagnostics-${{ github.sha }}
+          path: |
+            artifacts/
+            build/**/*.log
+            Library/YargAudioBuild.log
+          if-no-files-found: ignore
+          retention-days: 7
