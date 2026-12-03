@@ -31,6 +31,7 @@ namespace YARG.RemoteLibrary
         public GenerationOptions UpdateOptions;
         public int VideoMaxHeight;
         public bool DiscardOnCancel;
+        public bool ResumeOnOpen;
         [JsonIgnore] public long LastProgressWrite;
     }
 
@@ -112,6 +113,7 @@ namespace YARG.RemoteLibrary
         private readonly SemaphoreSlim _downloads = new SemaphoreSlim(3);
         private readonly SemaphoreSlim _mediaPreparation = new SemaphoreSlim(1);
         private readonly SemaphoreSlim _generation = new SemaphoreSlim(1);
+        private bool _importsPaused;
         private int _activeJobs;
         private const int Capacity = 32;
         public event Action Changed;
@@ -121,18 +123,23 @@ namespace YARG.RemoteLibrary
         private const string PendingChart = "chart.pending";
         private string JobsRoot => Path.Combine(_settings.StorageRoot, "Jobs");
         public SongImportQueue(RemoteLibrarySettings settings, ChartPlugins plugins, IMediaAcquisition acquisition,
-            Action<string, GenerationOptions> validateChart = null, Func<bool> prioritizeGameplay = null)
+            Action<string, GenerationOptions> validateChart = null, Func<bool> prioritizeGameplay = null, bool startPaused = false)
         {
             _settings = settings; _plugins = plugins; _acquisition = acquisition;
             _preparation = new MediaPreparation(settings); _validateChart = validateChart;
             _prioritizeGameplay = prioritizeGameplay;
+            _importsPaused = startPaused;
             Directory.CreateDirectory(settings.StorageRoot);
             SafePath.RejectLinks(settings.StorageRoot);
             Directory.CreateDirectory(JobsRoot);
             SafePath.RejectLinks(JobsRoot);
             SetSharedSongFolder(settings.SharedSongFolder);
             Recovery = Directory.EnumerateFiles(JobsRoot, "*.json").Any() ? Task.Run(Recover) : Task.CompletedTask;
-            _ = Recovery.ContinueWith(task => Changed?.Invoke(), TaskScheduler.Default);
+            _ = Recovery.ContinueWith(_ =>
+            {
+                lock (_gate) ResumePendingImports();
+                Changed?.Invoke();
+            }, TaskScheduler.Default);
         }
         public void SetSharedSongFolder(string folder)
         {
@@ -176,14 +183,14 @@ namespace YARG.RemoteLibrary
                     if (existing.Fingerprint == fingerprint) return existing;
                     throw new InvalidOperationException("This video already has an import with different chart settings. Remove its managed import before regenerating.");
                 }
-                if (_jobs.Count(j => j.Stage == ImportStage.Queued || IsActive(j.Stage)) >= Capacity)
+                if (_jobs.Count(IsPending) >= Capacity)
                     throw new InvalidOperationException("Import queue is full (32 jobs).");
                 var job = new ImportJob { Track = track, Options = options, Fingerprint = fingerprint,
                     PluginVersion = plugin.Version, ModelRevision = model.Revision, ModelLabel = model.Label,
                     VideoMaxHeight = _settings.VideoMaxHeight, Stage = ImportStage.Queued };
                 job.SongDirectory = SafePath.Child(SongsRoot, SafePath.Hash(track.Identity));
-                _jobs.Add(job); Save(job);
-                StartJob(job);
+                _jobs.Add(job);
+                QueueImport(job);
                 Changed?.Invoke(); return job;
             }
         }
@@ -212,7 +219,7 @@ namespace YARG.RemoteLibrary
                 var job = _jobs.Single(item => item.Id == id);
                 if (job.Stage != ImportStage.Completed || !AvailableDifficulties(job).Contains(difficulty))
                     throw new InvalidOperationException("This difficulty cannot be added to the current chart.");
-                if (_jobs.Count(item => item.Stage == ImportStage.Queued || IsActive(item.Stage)) >= Capacity)
+                if (_jobs.Count(IsPending) >= Capacity)
                     throw new InvalidOperationException("Import queue is full (32 jobs).");
                 QueueChartUpdate(job, new[] { difficulty });
             }
@@ -224,7 +231,7 @@ namespace YARG.RemoteLibrary
             var count = 0;
             lock (_gate)
             {
-                var room = Capacity - _jobs.Count(job => job.Stage == ImportStage.Queued || IsActive(job.Stage));
+                var room = Capacity - _jobs.Count(IsPending);
                 foreach (var job in _jobs.Where(job => ids.Contains(job.Id) && job.Stage == ImportStage.Completed && MissingDifficulties(job)).Take(room))
                 {
                     QueueChartUpdate(job, _settings.Generation.Difficulties);
@@ -247,7 +254,58 @@ namespace YARG.RemoteLibrary
         public bool CanPreview(string identity)
         {
             lock (_gate)
-                return !_jobs.Any(job => job.Track.Identity == identity && (job.Stage == ImportStage.Queued || IsActive(job.Stage)));
+                return !_jobs.Any(job => job.Track.Identity == identity && IsPending(job));
+        }
+
+        public void PauseImports()
+        {
+            lock (_gate)
+            {
+                _importsPaused = true;
+                foreach (var job in _jobs)
+                {
+                    if (job.UpdateOptions != null || job.Stage is ImportStage.Registration or ImportStage.Completed ||
+                        !_cancellations.TryGetValue(job.Id, out var cancellation) || cancellation.IsCancellationRequested)
+                        continue;
+
+                    // Record why the worker is stopping before cancellation or application exit.
+                    job.ResumeOnOpen = true;
+                    Save(job);
+                    cancellation.Cancel();
+                }
+            }
+            Changed?.Invoke();
+        }
+
+        public void ResumeImports()
+        {
+            lock (_gate)
+            {
+                _importsPaused = false;
+                ResumePendingImports();
+            }
+            Changed?.Invoke();
+        }
+
+        private void ResumePendingImports()
+        {
+            if (_importsPaused || Recovery.Status != TaskStatus.RanToCompletion) return;
+            foreach (var job in _jobs)
+            {
+                if (job.ResumeOnOpen && job.Stage == ImportStage.Interrupted && !_cancellations.ContainsKey(job.Id))
+                    QueueImport(job);
+            }
+        }
+
+        private void QueueImport(ImportJob job)
+        {
+            job.ResumeOnOpen = _importsPaused && job.UpdateOptions == null;
+            job.Stage = job.ResumeOnOpen ? ImportStage.Interrupted : ImportStage.Queued;
+            job.Progress = 0;
+            job.Detail = "";
+            job.Error = "";
+            Save(job);
+            if (!job.ResumeOnOpen) StartJob(job);
         }
 
         public void Cancel(string id, bool discard = false)
@@ -256,8 +314,10 @@ namespace YARG.RemoteLibrary
             {
                 var job = _jobs.Single(j => j.Id == id);
                 if (job.Stage == ImportStage.Registration || !_cancellations.TryGetValue(id, out var cancellation)) return;
+                var wasPausing = job.ResumeOnOpen;
+                job.ResumeOnOpen = false;
                 job.DiscardOnCancel = discard && job.UpdateOptions == null;
-                if (job.DiscardOnCancel) Save(job);
+                if (job.DiscardOnCancel || wasPausing) Save(job);
                 cancellation.Cancel();
             }
             Changed?.Invoke();
@@ -268,9 +328,8 @@ namespace YARG.RemoteLibrary
             {
                 var job = _jobs.Single(j => j.Id == id);
                 if (job.Stage != ImportStage.Failed && job.Stage != ImportStage.Cancelled && job.Stage != ImportStage.Interrupted) return;
-                if (_jobs.Count(j => j.Stage == ImportStage.Queued || IsActive(j.Stage)) >= Capacity) throw new InvalidOperationException("Import queue is full.");
-                job.Stage = ImportStage.Queued; job.Error = ""; Save(job);
-                StartJob(job);
+                if (!job.ResumeOnOpen && _jobs.Count(IsPending) >= Capacity) throw new InvalidOperationException("Import queue is full.");
+                QueueImport(job);
             }
             Changed?.Invoke();
         }
@@ -324,57 +383,69 @@ namespace YARG.RemoteLibrary
             Interlocked.Increment(ref _activeJobs);
             _ = Task.Run(async () =>
             {
+                ImportStage? stopped = null;
+                var error = "";
                 try { await Process(job, cancellation.Token); }
-                catch (OperationCanceledException) { FinishJob(ImportStage.Cancelled); }
+                catch (OperationCanceledException) { stopped = ImportStage.Cancelled; }
                 catch (Exception ex)
                 {
-                    if (cancellation.IsCancellationRequested) FinishJob(ImportStage.Cancelled);
-                    else FinishJob(ImportStage.Failed, ex.Message);
+                    stopped = cancellation.IsCancellationRequested ? ImportStage.Cancelled : ImportStage.Failed;
+                    error = stopped == ImportStage.Failed ? ex.Message : "";
                 }
                 finally
                 {
                     lock (_gate)
                     {
-                        if (_cancellations.TryGetValue(job.Id, out var current) && current == cancellation)
-                            _cancellations.Remove(job.Id);
-                    }
-                    cancellation.Dispose();
-                    Interlocked.Decrement(ref _activeJobs);
-                }
-
-                void FinishJob(ImportStage stage, string error = "")
-                {
-                    lock (_gate)
-                    {
                         _cancellations.Remove(job.Id);
-                        job.Error = error;
-                        if (stage == ImportStage.Cancelled && job.UpdateOptions != null)
+                        cancellation.Dispose();
+                        Interlocked.Decrement(ref _activeJobs);
+                        if (stopped.HasValue)
+                            FinishJob(job, stopped.Value, error);
+                        else if (job.ResumeOnOpen)
                         {
-                            job.UpdateOptions = null;
-                            job.Stage = ImportStage.Completed;
+                            // Publication can win the race with a pause.
+                            job.ResumeOnOpen = false;
+                            Save(job);
                         }
-                        else job.Stage = stage;
-                        job.Progress = 0;
-                        job.Detail = "";
-                        Save(job);
-                        if (stage == ImportStage.Cancelled && job.DiscardOnCancel)
-                        {
-                            try { Remove(job.Id); }
-                            catch (Exception ex)
-                            {
-                                job.Stage = ImportStage.Failed;
-                                job.Error = "Could not clear the cancelled import: " + ex.Message;
-                                job.DiscardOnCancel = false;
-                                Save(job);
-                            }
-                        }
+                        if (job.ResumeOnOpen) ResumePendingImports();
                     }
                     Changed?.Invoke();
                 }
             });
         }
+
+        private void FinishJob(ImportJob job, ImportStage stage, string error)
+        {
+            if (job.ResumeOnOpen)
+            {
+                stage = ImportStage.Interrupted;
+                error = "";
+            }
+            job.Error = error;
+            if (stage == ImportStage.Cancelled && job.UpdateOptions != null)
+            {
+                job.UpdateOptions = null;
+                job.Stage = ImportStage.Completed;
+            }
+            else job.Stage = stage;
+            job.Progress = 0;
+            job.Detail = "";
+            Save(job);
+            if (stage == ImportStage.Cancelled && job.DiscardOnCancel)
+            {
+                try { Remove(job.Id); }
+                catch (Exception ex)
+                {
+                    job.Stage = ImportStage.Failed;
+                    job.Error = "Could not clear the cancelled import: " + ex.Message;
+                    job.DiscardOnCancel = false;
+                    Save(job);
+                }
+            }
+        }
         private async Task Process(ImportJob job, CancellationToken token)
         {
+            token.ThrowIfCancellationRequested();
             job.Track.Validate();
             var plugin = _plugins.Discover().Single(p => p.Id == job.Options.PluginId);
             var model = plugin.Models.Single(m => m.Id == job.Options.ModelId);
@@ -682,8 +753,9 @@ namespace YARG.RemoteLibrary
                         }
                         FinishSharedPublication(target, job);
                         VerifyCompleted(target, job.Fingerprint);
-                        job.SongDirectory = target; job.Stage = ImportStage.Registration;
+                        job.SongDirectory = target; job.Stage = ImportStage.Registration; job.ResumeOnOpen = false;
                     }
+                    else if (job.ResumeOnOpen) { job.Stage = ImportStage.Interrupted; job.Error = ""; }
                     else if (IsActive(job.Stage) || job.Stage == ImportStage.Queued || job.Stage == ImportStage.Completed)
                     { job.Stage = ImportStage.Interrupted; job.Error = "Interrupted import: retry to resume download and restart generation."; }
                     PublishRecoveredJob(job, recoveredTracks);
@@ -701,6 +773,7 @@ namespace YARG.RemoteLibrary
         }
         private static bool IsActive(ImportStage stage) => stage is ImportStage.ModelSetup or ImportStage.WaitingForChart ||
             stage >= ImportStage.Metadata && stage <= ImportStage.Registration;
+        private static bool IsPending(ImportJob job) => job.ResumeOnOpen || job.Stage == ImportStage.Queued || IsActive(job.Stage);
         private void Transition(ImportJob job, ImportStage stage)
         {
             lock (_gate) { job.Stage = stage; job.Progress = 0; job.Detail = ""; job.LastProgressWrite = 0; Save(job); }

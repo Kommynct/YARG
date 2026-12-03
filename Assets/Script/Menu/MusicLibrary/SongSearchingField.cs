@@ -1,5 +1,8 @@
 ﻿using System;
+using System.ComponentModel;
+using System.IO;
 using System.Linq;
+using Cysharp.Threading.Tasks;
 using TMPro;
 using UnityEngine;
 using UnityEngine.EventSystems;
@@ -9,6 +12,7 @@ using YARG.Core;
 using YARG.Core.Input;
 using YARG.Helpers.Extensions;
 using YARG.Menu.Navigation;
+using YARG.RemoteLibrary;
 using YARG.Song;
 
 namespace YARG.Menu.MusicLibrary
@@ -28,7 +32,11 @@ namespace YARG.Menu.MusicLibrary
         private readonly SongSearching _searchContext = new();
         private string _currentSearchText = string.Empty;
         private bool _searchNavigationActive;
+        private bool _readingWaylandClipboard;
+        private static readonly bool NativeWayland = Application.platform == RuntimePlatform.LinuxPlayer &&
+            Environment.GetCommandLineArgs().Contains("-force-wayland");
 
+        public bool RemoteMode { get; set; }
         public bool IsSearching => !string.IsNullOrEmpty(_fullSearchQuery);
         public bool IsCurrentSearchInField => _fullSearchQuery == _searchField.text;
         public bool IsUnspecified => _searchContext.IsUnspecified();
@@ -53,7 +61,7 @@ namespace YARG.Menu.MusicLibrary
         {
             _searchField.onSelect.AddListener(OnSearchFieldSelected);
             _searchField.onDeselect.AddListener(OnSearchFieldDeselected);
-            _searchField.onSubmit.AddListener(_ => ClearSearchFocus());
+            _searchField.onSubmit.AddListener(OnSearchFieldSubmitted);
             _searchField.onValueChanged.AddListener(OnSearchFieldValueChanged);
 
             _focusBorder.SetActive(_searchField.isFocused);
@@ -166,9 +174,49 @@ namespace YARG.Menu.MusicLibrary
         private void Update()
         {
             var keyboard = Keyboard.current;
-            if (keyboard != null && keyboard.escapeKey.wasPressedThisFrame)
+            if (keyboard == null) return;
+            if (keyboard.escapeKey.wasPressedThisFrame)
             {
                 ClearFilterQueries();
+            }
+            if (RemoteMode && NativeWayland && _searchField.isFocused && !_readingWaylandClipboard &&
+                keyboard.vKey.wasPressedThisFrame && (keyboard.leftCtrlKey.isPressed || keyboard.rightCtrlKey.isPressed))
+            {
+                PasteWaylandVideoLink().Forget();
+            }
+        }
+
+        private async UniTaskVoid PasteWaylandVideoLink()
+        {
+            var text = _searchField.text;
+            var anchor = _searchField.selectionStringAnchorPosition;
+            var focus = _searchField.selectionStringFocusPosition;
+            bool CanPaste() => isActiveAndEnabled && RemoteMode && _searchField.isFocused &&
+                _searchField.text == text && _searchField.selectionStringAnchorPosition == anchor &&
+                _searchField.selectionStringFocusPosition == focus;
+
+            _readingWaylandClipboard = true;
+            try
+            {
+                // Give TMP's own paste handler the first opportunity to edit the field.
+                var token = destroyCancellationToken;
+                await UniTask.NextFrame(cancellationToken: token);
+                if (!CanPaste()) return;
+                var clipboard = await WorkerProcess.Run("wl-paste", new[] { "--no-newline", "--type", "text" },
+                    null, null, null, token, timeoutSeconds: 2);
+                if (CanPaste() && YouTubeMusicProvider.TryGetVideoId(clipboard, out _))
+                {
+                    _searchField.text = clipboard.Trim();
+                    _searchField.MoveTextEnd(false);
+                }
+            }
+            catch (Exception ex) when (ex is IOException or Win32Exception or TimeoutException or OperationCanceledException)
+            {
+                // The compositor can deny access, or the host clipboard tool may be unavailable.
+            }
+            finally
+            {
+                _readingWaylandClipboard = false;
             }
         }
 
@@ -176,9 +224,12 @@ namespace YARG.Menu.MusicLibrary
         {
             _searchField.onSelect.RemoveListener(OnSearchFieldSelected);
             _searchField.onDeselect.RemoveListener(OnSearchFieldDeselected);
-            _searchField.onSubmit.RemoveListener(_ => ClearSearchFocus());
+            _searchField.onSubmit.RemoveListener(OnSearchFieldSubmitted);
+            _searchField.onValueChanged.RemoveListener(OnSearchFieldValueChanged);
             DisableSearchNavigation();
         }
+
+        private void OnSearchFieldSubmitted(string _) => ClearSearchFocus();
 
         private void OnSearchFieldValueChanged(string _)
         {
