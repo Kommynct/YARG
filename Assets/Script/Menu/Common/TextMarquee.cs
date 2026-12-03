@@ -15,6 +15,7 @@ namespace YARG.Menu
 
         private bool _active;
         private float _startTime;
+        private bool _meshShifted;
 
         public TextMarquee(TextMeshProUGUI text)
         {
@@ -28,6 +29,7 @@ namespace YARG.Menu
 
             _text.overflowMode = active ? TextOverflowModes.Overflow : TextOverflowModes.Ellipsis;
             _text.ForceMeshUpdate();
+            _meshShifted = false;
         }
 
         public void Update()
@@ -42,16 +44,22 @@ namespace YARG.Menu
 
         private void UpdateMesh(float elapsed)
         {
-            _text.ForceMeshUpdate();
-
             float availableWidth = _text.rectTransform.rect.width;
-            if (_text.preferredWidth <= availableWidth)
+            float preferredWidth = _text.preferredWidth;
+            if (preferredWidth <= availableWidth)
             {
+                if (_meshShifted)
+                {
+                    _text.ForceMeshUpdate();
+                    _meshShifted = false;
+                }
                 return;
             }
 
+            _text.ForceMeshUpdate();
+            _meshShifted = true;
             float marqueeWidth = availableWidth - RIGHT_INSET;
-            float overflow = _text.preferredWidth - marqueeWidth;
+            float overflow = preferredWidth - marqueeWidth;
 
             float travelTime = overflow / SPEED;
             float cycleTime = travelTime + 2f * (END_PAUSE + TRANSITION_FADE_DURATION);

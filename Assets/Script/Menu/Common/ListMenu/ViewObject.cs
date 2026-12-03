@@ -51,20 +51,32 @@ namespace YARG.Menu.ListMenu
             _canvasGroup.blocksRaycasts = true;
             SetBackground(selected, viewType.Background);
 
-            // Set text
-            foreach(var i in _primaryText)
-            {
-                i.text = viewType.GetPrimaryText(selected);
-            }
-            foreach(var i in _secondaryText)
-            {
-                i.text = viewType.GetSecondaryText(selected);
-            }
-
-            SetIcon(viewType.GetIcon());
+            bool primaryChanged = SetText(_primaryText, _primaryText.Count > 0 ? viewType.GetPrimaryText(selected) : null);
+            bool secondaryChanged = SetText(_secondaryText, _secondaryText.Count > 0 ? viewType.GetSecondaryText(selected) : null);
+            RefreshIcon();
             if (AllowMarqueeScroll)
-                SetMarqueeActive(selected && IsMarqueeScrollTypeAllowed(viewType));
+            {
+                bool active = selected && IsMarqueeScrollTypeAllowed(viewType);
+                if (_marqueeActive != active || (active && (primaryChanged || secondaryChanged)))
+                    SetMarqueeActive(active);
+            }
         }
+
+        private static bool SetText(List<TextMeshProUGUI> labels, string text)
+        {
+            bool firstChanged = labels.Count > 0 && labels[0].text != text;
+            foreach (var label in labels)
+                label.text = text;
+            return firstChanged;
+        }
+
+        internal void RefreshIcon()
+        {
+            if (Showing)
+                SetIcon(GetIcon(ViewType));
+        }
+
+        protected virtual Sprite GetIcon(TViewType viewType) => viewType.GetIcon();
 
         public virtual void Hide()
         {
@@ -110,35 +122,11 @@ namespace YARG.Menu.ListMenu
 
         protected virtual void SetBackground(bool selected, BaseViewType.BackgroundType type)
         {
-            NormalBackground.SetActive(false);
-            SelectedBackground.SetActive(false);
-            CategoryBackground.SetActive(false);
-
-            switch (type)
-            {
-                case BaseViewType.BackgroundType.Normal:
-                    if (selected)
-                    {
-                        SelectedBackground.SetActive(true);
-                    }
-                    else
-                    {
-                        NormalBackground.SetActive(true);
-                    }
-
-                    break;
-                case BaseViewType.BackgroundType.Category:
-                    if (selected)
-                    {
-                        SelectedBackground.SetActive(true);
-                    }
-                    else
-                    {
-                        CategoryBackground.SetActive(true);
-                    }
-
-                    break;
-            }
+            bool normal = type == BaseViewType.BackgroundType.Normal;
+            bool category = type == BaseViewType.BackgroundType.Category;
+            NormalBackground.SetActive(normal && !selected);
+            CategoryBackground.SetActive(category && !selected);
+            SelectedBackground.SetActive(selected && (normal || category));
         }
 
 #nullable enable

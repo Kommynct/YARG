@@ -25,11 +25,12 @@ namespace YARG.RemoteLibrary
                 {
                     var file = SafePath.Child(directory, "plugin.json", true);
                     if (new FileInfo(file).Length > 1024 * 1024) throw new InvalidDataException("Manifest is too large.");
-                    var manifest = JsonConvert.DeserializeObject<PluginManifest>(File.ReadAllText(file))
+                    var contents = File.ReadAllText(file);
+                    var manifest = JsonConvert.DeserializeObject<PluginManifest>(contents)
                         ?? throw new InvalidDataException("Empty plugin manifest.");
                     manifest.Directory = directory;
                     manifest.Validate();
-                    manifest.Digest = SafePath.Hash(File.ReadAllText(file) + SafePath.FileHash(SafePath.Child(directory, manifest.EntryPoint, true)));
+                    manifest.Digest = SafePath.Hash(contents + SafePath.FileHash(SafePath.Child(directory, manifest.EntryPoint, true)));
                     if (results.Any(p => p.Id == manifest.Id)) throw new InvalidDataException("Duplicate plugin id: " + manifest.Id);
                     results.Add(manifest);
                 }

@@ -61,7 +61,7 @@ python3 Tests/RemoteLibrary/run-unity-mono-probe.py --editor /path/to/Unity/Edit
 
 This verifies UTF-8 pipes, streamed progress and process-group cancellation on the actual embedded runtime. It does not replace a licensed Unity build/gameplay run.
 
- The normal suite uses a clearly labeled protocol-fixture plugin and procedural media, with the real Core scanner/chart/background loader. It does not pretend to run an AI model. Optional, separate integration checks:
+The normal suite runs a fixture charting plugin with procedural media, FFmpeg, and the real Core scanner, chart loader, and background loader. Run the following commands for live search and model inference.
 
 ```sh
 dotnet run --project Tests/RemoteLibrary/RemoteLibrary.Tests.csproj -- --live-only
@@ -73,7 +73,13 @@ dotnet run --project Tests/RemoteLibrary/RemoteLibrary.Tests.csproj -- --real-on
 
 Install the Autochart runtime/models first through its protocol or native management. The real test uses the actual adapter, downloaded model, procedural original video, FFmpeg, Core scanning and chart/video selection. Set `YARG_REAL_SONG_FOLDER` to a disposable scan folder to exercise the shared destination with real inference. CPU integration is slow. It is separate from Unity UI and gameplay playback checks.
 
-Before a release, run Unity on Linux and verify: source selection and controller navigation; scrolling/cancel/retry; real authorized yt-dlp acquisition; plugin errors during navigation; both video backends; 4:3, 16:9 and portrait fit; positive/negative offsets; pause/resume, seeking before/after start/end, practice restart, 50/100/150% speed; audible/visible synchronization through a full song; installation and failure recovery on an actual GPU. None of these Unity-only checks can be replaced by container tests.
+Before submitting the PR, run a licensed Unity player build and check the following on Linux.
+
+- Navigate local tracks, remote results, and Downloads with the keyboard and a controller. Scroll through several result pages while thumbnails load and check that selected long titles keep scrolling.
+- Move across several results while a preview starts. Check that selecting another row, closing the library, or leaving the game window stops the old audio.
+- Import an authorized video using yt-dlp. Cancel and retry, restart during an import, and check that recovery registers the finished song. Play it and return to the same library selection.
+- Exercise Unity and VLC video playback with 4:3, 16:9, and portrait sources. Check positive and negative offsets, pause and resume, seeking, practice restart, 50%, 100%, and 150% speed, and synchronization over a full song.
+- Test charting on the GPU and check what happens when gameplay begins during chart generation.
 
 See [Architecture.md](Architecture.md) for the prior source audit and [Protocol.md](Protocol.md) for third-party plugin development.
 

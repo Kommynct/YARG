@@ -20,9 +20,22 @@ namespace YARG.RemoteLibrary
         public string ArtworkUrl = "";
         public int DurationSeconds;
         public string Identity => Provider + ":" + VideoId;
+
+        internal RemoteTrack Copy() => (RemoteTrack)MemberwiseClone();
+        internal static bool IsVideoId(string value)
+        {
+            if (value?.Length != 11) return false;
+            foreach (char character in value)
+            {
+                if (character is not (>= 'A' and <= 'Z' or >= 'a' and <= 'z' or >= '0' and <= '9' or '_' or '-'))
+                    return false;
+            }
+            return true;
+        }
+
         public void Validate()
         {
-            if (Provider != "youtube-music" || !Regex.IsMatch(VideoId, "^[A-Za-z0-9_-]{11}$"))
+            if (Provider != "youtube-music" || !IsVideoId(VideoId))
                 throw new InvalidDataException("Invalid source video identity.");
             if (string.IsNullOrWhiteSpace(Title)) throw new InvalidDataException("Track title is missing.");
         }
@@ -90,6 +103,14 @@ namespace YARG.RemoteLibrary
         public string Device = "auto";
         public int Seed = 12345;
 
+        internal GenerationOptions Copy()
+        {
+            var copy = (GenerationOptions)MemberwiseClone();
+            copy.Instruments = (string[])Instruments?.Clone();
+            copy.Difficulties = (string[])Difficulties?.Clone();
+            return copy;
+        }
+
         public void SelectModel(PluginManifest plugin, ChartModel model)
         {
             PluginId = plugin.Id;
@@ -156,7 +177,7 @@ namespace YARG.RemoteLibrary
         public static string FileHash(string path)
         {
             using var sha = SHA256.Create();
-            using var input = File.OpenRead(path);
+            using var input = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, 4096, FileOptions.SequentialScan);
             return BitConverter.ToString(sha.ComputeHash(input)).Replace("-", "").ToLowerInvariant();
         }
         public static void AtomicJson(string path, object value)
