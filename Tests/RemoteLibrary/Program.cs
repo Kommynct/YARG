@@ -60,6 +60,7 @@ internal static class Program
         TestSearch();
         await TestLinkedVideo();
         await TestAuthenticationFailure();
+        await TestPreviewFallback();
         var settings = CreatePlugin();
         await TestPlugins(settings);
         await TestOnDemandModelSetup(settings);
@@ -234,6 +235,33 @@ internal static class Program
                 "actual YouTube authentication rejection provides native recovery instructions");
             Check(!File.Exists(Path.Combine(Root, "source.mkv")), "authentication failure does not create a completed media file");
         }
+    }
+    private static async Task TestPreviewFallback()
+    {
+        if (!OperatingSystem.IsLinux()) return;
+
+        var downloader = Path.Combine(Root, "preview-resolver");
+        var decoder = Path.Combine(Root, "preview-decoder");
+        File.WriteAllText(downloader, "#!/bin/sh\n" +
+            "case \"$*\" in *player_client=visionos*) client=fast ;; *) client=default ;; esac\n" +
+            "printf '%s\\n' \"$client\" >> preview-lookups\n" +
+            "printf 'abcdefghijk https://rr1.googlevideo.com/%s\\n' \"$client\"\n");
+        File.WriteAllText(decoder, "#!/bin/sh\n" +
+            "case \"$*\" in *googlevideo.com/fast*) exit 1 ;; esac\n" +
+            "printf '%s' 12345678\n");
+        File.SetUnixFileMode(downloader, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        File.SetUnixFileMode(decoder, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+
+        var acquisition = new AuthorizedVideoAcquisition(new RemoteLibrarySettings
+        {
+            YtDlpPath = downloader, FfmpegPath = decoder, NodePath = Node, PreviewPermissionConfirmed = true
+        });
+        var track = new RemoteTrack { VideoId = "abcdefghijk", Title = "Preview fallback" };
+        int bytes = 0;
+        await acquisition.StreamPreview(track, Root, (_, count) => bytes += count, Token);
+        await acquisition.StreamPreview(track, Root, (_, count) => bytes += count, Token);
+        Check(bytes == 16 && File.ReadAllLines(Path.Combine(Root, "preview-lookups")).SequenceEqual(new[] { "fast", "default" }),
+            "an unplayable fast preview falls back and reuses the working audio URL");
     }
     private static RemoteLibrarySettings CreatePlugin()
     {

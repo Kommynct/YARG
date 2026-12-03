@@ -199,6 +199,7 @@ namespace YARG.Menu.MusicLibrary
         }
         private List<ViewType> CreateRemoteViewList()
         {
+            bool recovering = !_remote.Queue.Recovery.IsCompleted;
             var jobs = _remote.Queue.Snapshot();
             var jobsByTrack = jobs.ToDictionary(job => job.Track.Identity);
             var active = jobs.Count(job => job.Stage != ImportStage.Completed && !CanRetry(job));
@@ -215,7 +216,10 @@ namespace YARG.Menu.MusicLibrary
                 list.Add(new RemoteLibraryViewType("manage", "Charting settings", "", OpenChartingSettings));
                 foreach (var job in jobs.Reverse())
                     list.Add(RemoteTrackRow(job.Track, job));
-                if (jobs.Length == 0) list.Add(new RemoteLibraryViewType("empty", "No downloads yet", ""));
+                if (recovering)
+                    list.Add(new RemoteLibraryViewType("recovery", "Checking saved downloads…", ""));
+                else if (jobs.Length == 0)
+                    list.Add(new RemoteLibraryViewType("empty", "No downloads yet", ""));
                 return list;
             }
 
@@ -634,7 +638,7 @@ namespace YARG.Menu.MusicLibrary
             UpdateRemoteSelectionPreview();
             if (_remoteSource && !_remoteQueueView && !_remoteSearching && !_remotePageFailed && CurrentSelection is RemoteLibraryViewType row && row.StableId == "Remote:more")
                 SearchRemote(true).Forget();
-            if (!_remoteRegistering && Time.unscaledTime >= _remoteRegistrationRetryAt)
+            if (!_remoteRegistering && _remote.Queue.Recovery.IsCompleted && Time.unscaledTime >= _remoteRegistrationRetryAt)
             {
                 _remoteRegistrationRetryAt = Time.unscaledTime + 1f;
                 if (_remote.Queue.Snapshot().Any(job => job.Stage == ImportStage.Registration))

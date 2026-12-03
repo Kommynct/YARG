@@ -7,6 +7,7 @@ using Newtonsoft.Json.Linq;
 using YARG.Core;
 using YARG.Core.Chart;
 using YARG.Core.Game;
+using YARG.Core.Logging;
 using YARG.Helpers;
 using YARG.Settings;
 
@@ -27,6 +28,13 @@ namespace YARG.RemoteLibrary
         public AuthorizedVideoAcquisition Media { get; }
         private readonly string _settingsFile;
         private string _sharedSongFolderPreference;
+
+        internal static void StartRecoveryForExistingLibrary()
+        {
+            if (!File.Exists(Path.Combine(PathHelper.PersistentDataPath, "remote-library.json"))) return;
+            try { _ = Instance; }
+            catch (Exception ex) { YargLogger.LogException(ex); }
+        }
 
         public void SetSharedSongFolder(string folder)
         {
