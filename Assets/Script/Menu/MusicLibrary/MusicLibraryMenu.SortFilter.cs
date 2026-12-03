@@ -390,10 +390,26 @@ namespace YARG.Menu.MusicLibrary
 
         private void UpdateSortInformationHeader()
         {
-            bool showFullCombo = MenuState != MenuState.PlaylistSelect &&
+            bool remoteHeader = _remoteSource && MenuState == MenuState.Library;
+            bool showFullCombo = !remoteHeader && MenuState != MenuState.PlaylistSelect &&
                 _allVisibleSongsFullComboScoreInfo is { IsFc: true };
             _sortInfoHeaderFullComboContainer.SetActive(showFullCombo);
             _sortInfoHeaderFullComboLaurels.SetActive(showFullCombo);
+
+            if (remoteHeader)
+            {
+                _sortInfoHeaderPrimaryText.text = TextColorer.StyleString(_remoteQueueView ? "DOWNLOADS" : "YOUTUBE MUSIC",
+                    MenuData.Colors.HeaderSecondary, 700);
+                _sortInfoHeaderSongCountText.text = _remoteQueueView ? "" : _remoteTracks.Count switch
+                {
+                    0 => "",
+                    1 => "1 VIDEO",
+                    _ => $"{_remoteTracks.Count} VIDEOS"
+                };
+                _sortInfoHeaderStarCountText.text = "";
+                _sortInfoHeaderStarIcon.color = _sortInfoHeaderStarIcon.color.WithAlpha(0);
+                return;
+            }
             if (showFullCombo)
             {
                 var fullComboView = _sortInfoHeaderFullComboContainer
