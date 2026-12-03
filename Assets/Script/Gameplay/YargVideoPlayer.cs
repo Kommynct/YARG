@@ -366,6 +366,8 @@ public class YargVideoPlayer : MonoBehaviour
     {
         _preparing = true;
         _unityPresentedTime = -1;
+        _unitySeekDeadline = 0;
+        _nextClockCorrection = 0;
 #if VLC_SUPPORTED
         if (usingVlc)
         {
@@ -859,6 +861,16 @@ public class YargVideoPlayer : MonoBehaviour
 #if VLC_SUPPORTED
     private void TryInitializeVLC()
     {
+#if UNITY_STANDALONE_LINUX || UNITY_EDITOR_LINUX
+        if (SystemInfo.graphicsDeviceType == UnityEngine.Rendering.GraphicsDeviceType.OpenGLCore &&
+            SystemInfo.graphicsDeviceName.IndexOf("llvmpipe", StringComparison.OrdinalIgnoreCase) >= 0)
+        {
+            YargLogger.LogInfo("[YargVideoPlayer] Using Unity VideoPlayer for software OpenGL. VLC rejects the software rasterizer.");
+            if (_vlcPlayer != null) _vlcPlayer.enabled = false;
+            FallBackToUnity("Software OpenGL");
+            return;
+        }
+#endif
         try
         {
             _vlcPlayer.enabled = true;
