@@ -16,7 +16,7 @@ namespace YARG.RemoteLibrary
         public static async Task<string> Run(string executable, IEnumerable<string> arguments, string directory,
             string input, Action<string> onLine, CancellationToken token, int timeoutSeconds = 7200,
             IDictionary<string, string> environment = null, bool background = false, bool limitCpu = false,
-            Action<string> onErrorLine = null, bool mediaWorker = false)
+            Action<string> onErrorLine = null, bool mediaWorker = false, Action<byte[], int> onAudioFrames = null)
         {
             using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token);
             deadline.CancelAfter(TimeSpan.FromSeconds(timeoutSeconds));
@@ -75,7 +75,9 @@ namespace YARG.RemoteLibrary
             }
             using var registration = deadline.Token.Register(() => Kill(process, processGroup));
             var stderr = ReadLines(process.StandardError, onErrorLine, deadline.Token);
-            var stdout = ReadLines(process.StandardOutput, onLine, deadline.Token);
+            var stdout = onAudioFrames == null
+                ? ReadLines(process.StandardOutput, onLine, deadline.Token)
+                : ReadAudioFrames(process.StandardOutput.BaseStream, onAudioFrames, deadline.Token);
             _ = stdout.ContinueWith(t => Kill(process, processGroup), CancellationToken.None, TaskContinuationOptions.OnlyOnFaulted, TaskScheduler.Default);
             _ = stderr.ContinueWith(t => Kill(process, processGroup), CancellationToken.None, TaskContinuationOptions.OnlyOnFaulted, TaskScheduler.Default);
             try
@@ -104,6 +106,25 @@ namespace YARG.RemoteLibrary
             if (saved == null) return;
             if (saved.Length == 0) info.EnvironmentVariables.Remove(name);
             else info.EnvironmentVariables[name] = saved;
+        }
+
+        private static async Task<string> ReadAudioFrames(Stream stream, Action<byte[], int> onFrames, CancellationToken token)
+        {
+            const int frameSize = sizeof(float) * AuthorizedVideoAcquisition.PreviewChannels;
+            var buffer = new byte[8192];
+            int remaining = 0;
+            int read;
+            while ((read = await stream.ReadAsync(buffer, remaining, buffer.Length - remaining, token)) != 0)
+            {
+                token.ThrowIfCancellationRequested();
+                int available = remaining + read;
+                int aligned = available - available % frameSize;
+                if (aligned > 0) onFrames(buffer, aligned);
+                remaining = available - aligned;
+                if (remaining > 0) Buffer.BlockCopy(buffer, aligned, buffer, 0, remaining);
+            }
+            if (remaining != 0) throw new InvalidDataException("The preview ended with an incomplete audio frame.");
+            return "";
         }
 
         private static async Task<string> ReadLines(StreamReader reader, Action<string> onLine, CancellationToken token)

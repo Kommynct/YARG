@@ -152,9 +152,9 @@ namespace YARG.Settings.Metadata
                     SettingsMenu.Instance.RefreshSettingsKeepPosition();
                 });
             Button("Open song download folder", () => FileExplorerHelper.OpenFolder(runtime.Queue.SongsRoot));
-            Button("Hover previews " + (settings.PreviewOnHover ? "on" : "off"), () =>
+            Button("Preview selected song " + (settings.PreviewOnSelection ? "on" : "off"), () =>
             {
-                settings.PreviewOnHover = !settings.PreviewOnHover;
+                settings.PreviewOnSelection = !settings.PreviewOnSelection;
                 Save();
             });
             Button("Authorized downloads " + (settings.DownloadPermissionConfirmed ? "on" : "off"), () =>

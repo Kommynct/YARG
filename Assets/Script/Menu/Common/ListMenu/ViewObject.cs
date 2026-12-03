@@ -98,7 +98,7 @@ namespace YARG.Menu.ListMenu
             return false;
         }
 
-        protected void SetMarqueeActive(bool active)
+        private void SetMarqueeActive(bool active)
         {
             _marqueeActive = active;
 

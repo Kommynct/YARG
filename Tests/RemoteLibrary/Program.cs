@@ -100,6 +100,22 @@ internal static class Program
         Check(progress == 0.25, "yt-dlp progress on stderr reaches the import UI with a real percentage");
         Check(AuthorizedVideoAcquisition.TryReadDownloadProgress("yarg-download|none|opus|1048576|NA|NA", out var detail, out var unknown) &&
             detail == "Audio 1.0 MiB" && unknown == 0, "downloads with unknown size still report transferred bytes");
+        var firstFrames = new TaskCompletionSource<int>();
+        var audioBytes = new List<byte>();
+        var preview = WorkerProcess.Run(Node, new[] { "-e",
+            "process.stdout.write(Buffer.from([0,1,2]));setTimeout(()=>process.stdout.write(Buffer.from([3,4,5,6,7,8])),100);setTimeout(()=>process.stdout.write(Buffer.from([9,10,11,12,13,14,15])),800);"
+        }, Root, null, null, Token, 10, onAudioFrames: (buffer, length) =>
+        {
+            audioBytes.AddRange(buffer.Take(length));
+            firstFrames.TrySetResult(length);
+        });
+        Check(await Task.WhenAny(firstFrames.Task, Task.Delay(3000)) == firstFrames.Task && await firstFrames.Task == 8 && !preview.IsCompleted,
+            "preview delivers the first complete stereo frame before the decoder exits");
+        await preview;
+        Check(audioBytes.SequenceEqual(Enumerable.Range(0, 16).Select(i => (byte)i)), "streamed preview preserves audio across partial pipe reads");
+        Check(AuthorizedVideoAcquisition.IsPreviewMediaUrl(new Uri("https://rr1.googlevideo.com/videoplayback")) &&
+            !AuthorizedVideoAcquisition.IsPreviewMediaUrl(new Uri("https://rr1.googlevideo.com.example.org/videoplayback")) &&
+            !AuthorizedVideoAcquisition.IsPreviewMediaUrl(new Uri("http://rr1.googlevideo.com/videoplayback")), "preview accepts only the expected HTTPS media origin");
         var bundledPath = Environment.GetEnvironmentVariable("LD_LIBRARY_PATH");
         var hostPath = Environment.GetEnvironmentVariable("YARG_APPIMAGE_HOST_LIBRARY_PATH");
         try

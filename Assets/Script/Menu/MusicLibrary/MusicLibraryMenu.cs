@@ -211,6 +211,7 @@ namespace YARG.Menu.MusicLibrary
         protected override void OnEnable()
         {
             base.OnEnable();
+            var remoteSelection = RestoreRemotePlaybackView();
             EnableRemoteLibrary();
 
             // Start Set marks the show as playing before opening Difficulty Select, and every way out of that menu
@@ -275,7 +276,7 @@ namespace YARG.Menu.MusicLibrary
 
                 // Note that the order matters here: SelectedPlaylist must be set before calling UpdateSearch,
                 // but SelectedIndex must be set _after_ calling UpdateSearch
-                SelectedPlaylist = _savedPlaylist;
+                SelectedPlaylist = _remoteSource ? null : _savedPlaylist;
 
                 // The saved view can be the setlist after it was emptied (on every menu scene load, for
                 // instance), and an empty setlist view has nothing to show
@@ -314,7 +315,13 @@ namespace YARG.Menu.MusicLibrary
                 UpdateSearch(true);
             }
 
-            if (MenuState == MenuState.Library && _hasSavedSelectionSnapshot)
+            if (remoteSelection != null)
+            {
+                RequestViewListUpdate();
+                SetIndexToStableId(remoteSelection);
+                _hasSavedSelectionSnapshot = false;
+            }
+            else if (MenuState == MenuState.Library && _hasSavedSelectionSnapshot)
             {
                 bool returningFromSong = CurrentlyPlaying != null && !_forceGoToCurrentlyPlaying;
                 RestoreSelectionSnapshot(_savedSelectionSnapshot, returningFromSong);
@@ -323,7 +330,7 @@ namespace YARG.Menu.MusicLibrary
 
             if (_forceGoToCurrentlyPlaying && MenuState == MenuState.Library && !PlaylistMode)
             {
-                TrySelectCurrentSongPreferNaturalLocation(_forceGoToSong ?? _currentSong);
+                if (!_remoteSource) TrySelectCurrentSongPreferNaturalLocation(_forceGoToSong ?? _currentSong);
                 _forceGoToCurrentlyPlaying = false;
                 _forceGoToSong = null;
             }
