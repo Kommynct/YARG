@@ -649,7 +649,7 @@ namespace YARG.RemoteLibrary
         }
         private void Recover()
         {
-            var recovered = new List<ImportJob>();
+            var recoveredTracks = new HashSet<string>();
             foreach (var file in Directory.GetFiles(JobsRoot, "*.json"))
             {
                 try
@@ -658,7 +658,7 @@ namespace YARG.RemoteLibrary
                     var job = JsonConvert.DeserializeObject<ImportJob>(File.ReadAllText(file));
                     if (job == null || !Regex.IsMatch(job.Id ?? "", "^[a-f0-9]{32}$") || Path.GetFileName(file) != job.Id + ".json") continue;
                     job.Track.Validate();
-                    if (recovered.Any(j => j.Track.Identity == job.Track.Identity)) continue;
+                    if (recoveredTracks.Contains(job.Track.Identity)) continue;
                     var target = SongTarget(job);
                     if (job.DiscardOnCancel && !Directory.Exists(target))
                     {
@@ -677,7 +677,7 @@ namespace YARG.RemoteLibrary
                                 job.Stage = ImportStage.Interrupted;
                                 job.Error = "Chart update interrupted. Select Retry to continue from the saved audio.";
                             }
-                            recovered.Add(job); Save(job);
+                            PublishRecoveredJob(job, recoveredTracks);
                             continue;
                         }
                         FinishSharedPublication(target, job);
@@ -686,11 +686,17 @@ namespace YARG.RemoteLibrary
                     }
                     else if (IsActive(job.Stage) || job.Stage == ImportStage.Queued || job.Stage == ImportStage.Completed)
                     { job.Stage = ImportStage.Interrupted; job.Error = "Interrupted import: retry to resume download and restart generation."; }
-                    recovered.Add(job); Save(job);
+                    PublishRecoveredJob(job, recoveredTracks);
                 }
                 catch (Exception) { /* Corrupt journals are retained for diagnosis, never executed or deleted. */ }
             }
-            lock (_gate) _jobs.AddRange(recovered);
+        }
+
+        private void PublishRecoveredJob(ImportJob job, HashSet<string> recoveredTracks)
+        {
+            Save(job);
+            recoveredTracks.Add(job.Track.Identity);
+            lock (_gate) _jobs.Add(job);
             Changed?.Invoke();
         }
         private static bool IsActive(ImportStage stage) => stage is ImportStage.ModelSetup or ImportStage.WaitingForChart ||

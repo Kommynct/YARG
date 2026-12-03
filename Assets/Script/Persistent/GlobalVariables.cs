@@ -105,6 +105,7 @@ namespace YARG
         private void Start()
         {
             SettingsManager.LoadSettings();
+            RemoteLibrary.RemoteLibraryRuntime.StartRecoveryForExistingLibrary();
             InputManager.Initialize();
 
             LoadScene(SceneIndex.Menu);

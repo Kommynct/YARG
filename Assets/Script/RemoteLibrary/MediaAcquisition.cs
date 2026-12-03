@@ -1,7 +1,8 @@
 using System;
-using System.IO;
 using System.Collections.Concurrent;
+using System.Collections.Generic;
 using System.Globalization;
+using System.IO;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
@@ -22,73 +23,119 @@ namespace YARG.RemoteLibrary
         private readonly RemoteLibrarySettings _settings;
         public AuthorizedVideoAcquisition(RemoteLibrarySettings settings) { _settings = settings; }
 
-        private readonly ConcurrentDictionary<string, (Uri Url, DateTime Expiration)> _previewUrls = new();
+        private readonly ConcurrentDictionary<(string Identity, bool Fast), (Uri Url, DateTime Expiration)> _previewUrls = new();
         private readonly object _previewResolverGate = new();
-        private readonly System.Collections.Generic.Dictionary<string, Task<Uri>> _previewResolvers = new();
+        private readonly Dictionary<(string Identity, bool Fast), Task<Uri>> _previewResolvers = new();
 
         public async Task WarmPreview(RemoteTrack track, string directory, CancellationToken token)
         {
             if (_settings.LocalVideos.ContainsKey(track.Identity) ||
                 (!_settings.PreviewPermissionConfirmed && !_settings.DownloadPermissionConfirmed)) return;
             track.Validate();
-            await ResolvePreviewUrl(track, directory, token);
+            bool fast = UseFastPreviewClient(track);
+            try { await ResolvePreviewUrl(track, directory, fast, token); }
+            catch (Exception ex) when (fast && IsPreviewLookupFailure(ex))
+            {
+                await ResolvePreviewUrl(track, directory, false, token);
+            }
         }
 
         public async Task StreamPreview(RemoteTrack track, string directory, Action<byte[], int> onFrames, CancellationToken token)
         {
             track.Validate();
-            string[] inputArgs;
             if (_settings.LocalVideos.TryGetValue(track.Identity, out var original))
             {
                 int start = Math.Min(45, Math.Max(0, (track.DurationSeconds - PreviewSeconds) / 3));
-                inputArgs = new[] { "-ss", start.ToString(CultureInfo.InvariantCulture), "-i", original };
+                await DecodePreview(new[] { "-ss", start.ToString(CultureInfo.InvariantCulture), "-i", original },
+                    directory, onFrames, token);
+                return;
             }
-            else
-            {
-                if (!_settings.PreviewPermissionConfirmed && !_settings.DownloadPermissionConfirmed)
-                    throw new InvalidOperationException("YouTube previews are disabled.");
-                var url = await ResolvePreviewUrl(track, directory, token);
-                inputArgs = new[] { "-rw_timeout", "8000000", "-protocol_whitelist", "https,tls,tcp", "-i", url.AbsoluteUri };
-            }
+            if (!_settings.PreviewPermissionConfirmed && !_settings.DownloadPermissionConfirmed)
+                throw new InvalidOperationException("YouTube previews are disabled.");
 
+            bool fast = UseFastPreviewClient(track);
+            if (fast)
+            {
+                bool started = false;
+                try
+                {
+                    await StreamRemotePreview(track, directory, true, (audio, count) =>
+                    {
+                        started = true;
+                        onFrames(audio, count);
+                    }, token);
+                    return;
+                }
+                catch (Exception ex) when (!started && IsPreviewLookupFailure(ex))
+                {
+                    token.ThrowIfCancellationRequested();
+                }
+            }
+            await StreamRemotePreview(track, directory, false, onFrames, token);
+        }
+
+        private bool UseFastPreviewClient(RemoteTrack track) =>
+            string.IsNullOrWhiteSpace(_settings.YtDlpCookiesFile) &&
+            (!_previewUrls.TryGetValue((track.Identity, false), out var fallback) || fallback.Expiration <= DateTime.UtcNow);
+
+        private static bool IsPreviewLookupFailure(Exception exception) =>
+            exception is IOException or InvalidDataException or TimeoutException;
+
+        private async Task StreamRemotePreview(RemoteTrack track, string directory, bool fast, Action<byte[], int> onFrames,
+            CancellationToken token)
+        {
+            var url = await ResolvePreviewUrl(track, directory, fast, token);
+            var inputArgs = new[] { "-rw_timeout", "8000000", "-protocol_whitelist", "https,tls,tcp", "-i", url.AbsoluteUri };
             try
             {
-                var arguments = new[] { "-nostdin", "-loglevel", "error" }.Concat(inputArgs).Concat(new[]
+                bool hasAudio = false;
+                await DecodePreview(inputArgs, directory, (audio, count) =>
                 {
-                    "-t", PreviewSeconds.ToString(CultureInfo.InvariantCulture), "-vn", "-af", "afade=t=in:d=0.1,afade=t=out:st=11:d=1",
-                    "-ar", PreviewSampleRate.ToString(CultureInfo.InvariantCulture), "-ac", PreviewChannels.ToString(CultureInfo.InvariantCulture),
-                    "-flush_packets", "1", "-f", "f32le", "pipe:1"
-                });
-                await WorkerProcess.Run(_settings.FfmpegPath, arguments, directory, null, null, token, 20,
-                    background: true, limitCpu: true, mediaWorker: true, onAudioFrames: onFrames);
+                    hasAudio = true;
+                    onFrames(audio, count);
+                }, token);
+                if (!hasAudio) throw new IOException("The preview stream contained no audio.");
             }
-            catch (IOException)
+            catch (Exception ex) when (IsPreviewLookupFailure(ex))
             {
-                _previewUrls.TryRemove(track.Identity, out _);
+                _previewUrls.TryRemove((track.Identity, fast), out _);
                 // FFmpeg can include the signed media URL in its error output.
                 throw new IOException("The preview audio stream could not be opened or decoded.");
             }
         }
 
-        private async Task<Uri> ResolvePreviewUrl(RemoteTrack track, string directory, CancellationToken token)
+        private async Task DecodePreview(string[] inputArgs, string directory, Action<byte[], int> onFrames, CancellationToken token)
         {
-            if (_previewUrls.TryGetValue(track.Identity, out var cached) && cached.Expiration > DateTime.UtcNow)
+            var arguments = new[] { "-nostdin", "-loglevel", "error" }.Concat(inputArgs).Concat(new[]
+            {
+                "-t", PreviewSeconds.ToString(CultureInfo.InvariantCulture), "-vn", "-af", "afade=t=in:d=0.1,afade=t=out:st=11:d=1",
+                "-ar", PreviewSampleRate.ToString(CultureInfo.InvariantCulture), "-ac", PreviewChannels.ToString(CultureInfo.InvariantCulture),
+                "-flush_packets", "1", "-f", "f32le", "pipe:1"
+            });
+            await WorkerProcess.Run(_settings.FfmpegPath, arguments, directory, null, null, token, 20,
+                background: true, limitCpu: true, mediaWorker: true, onAudioFrames: onFrames);
+        }
+
+        private async Task<Uri> ResolvePreviewUrl(RemoteTrack track, string directory, bool fast, CancellationToken token)
+        {
+            var key = (track.Identity, fast);
+            if (_previewUrls.TryGetValue(key, out var cached) && cached.Expiration > DateTime.UtcNow)
                 return cached.Url;
 
             Task<Uri> resolver;
             lock (_previewResolverGate)
             {
-                if (!_previewResolvers.TryGetValue(track.Identity, out resolver) || resolver.IsCanceled || resolver.IsFaulted)
+                if (!_previewResolvers.TryGetValue(key, out resolver) || resolver.IsCanceled || resolver.IsFaulted)
                 {
-                    resolver = FetchPreviewUrl(track, directory, token);
-                    _previewResolvers[track.Identity] = resolver;
+                    resolver = FetchPreviewUrl(track, directory, fast, token);
+                    _previewResolvers[key] = resolver;
                     _ = resolver.ContinueWith(completed =>
                     {
                         if (completed.IsFaulted) _ = completed.Exception;
                         lock (_previewResolverGate)
                         {
-                            if (_previewResolvers.TryGetValue(track.Identity, out var current) && current == completed)
-                                _previewResolvers.Remove(track.Identity);
+                            if (_previewResolvers.TryGetValue(key, out var current) && current == completed)
+                                _previewResolvers.Remove(key);
                         }
                     }, TaskScheduler.Default);
                 }
@@ -100,7 +147,7 @@ namespace YARG.RemoteLibrary
             return await resolver;
         }
 
-        private async Task<Uri> FetchPreviewUrl(RemoteTrack track, string directory, CancellationToken token)
+        private async Task<Uri> FetchPreviewUrl(RemoteTrack track, string directory, bool fast, CancellationToken token)
         {
             var arguments = new System.Collections.Generic.List<string>
             {
@@ -108,13 +155,19 @@ namespace YARG.RemoteLibrary
                 "--retries", "0", "--format", "bestaudio[protocol=https]",
                 "--js-runtimes", "node:" + _settings.NodePath, "--print", "%(id)s %(url)s"
             };
-            AddCookies(arguments);
+            if (fast)
+            {
+                // Previews only need direct HTTPS audio, so try one client without manifest or related-video requests.
+                arguments.Add("--extractor-args");
+                arguments.Add("youtube:player_client=visionos;skip=hls,dash,translated_subs;player_skip=initial_data");
+            }
+            else AddCookies(arguments);
             arguments.Add("--");
             arguments.Add("https://www.youtube.com/watch?v=" + track.VideoId);
             string output;
             try
             {
-                output = await WorkerProcess.Run(_settings.YtDlpPath, arguments, directory, null, null, token, 20,
+                output = await WorkerProcess.Run(_settings.YtDlpPath, arguments, directory, null, null, token, fast ? 6 : 20,
                     background: true, limitCpu: true, mediaWorker: true);
             }
             catch (IOException)
@@ -126,7 +179,7 @@ namespace YARG.RemoteLibrary
                 !Uri.TryCreate(parts[1], UriKind.Absolute, out var url) || !IsPreviewMediaUrl(url))
                 throw new InvalidDataException("YouTube did not provide an HTTPS audio stream for the selected video.");
             if (_previewUrls.Count >= 64) _previewUrls.Clear();
-            _previewUrls[track.Identity] = (url, DateTime.UtcNow.AddMinutes(5));
+            _previewUrls[(track.Identity, fast)] = (url, DateTime.UtcNow.AddMinutes(5));
             return url;
         }
 
