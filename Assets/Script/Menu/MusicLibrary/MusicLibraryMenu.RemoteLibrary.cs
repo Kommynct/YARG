@@ -92,6 +92,8 @@ namespace YARG.Menu.MusicLibrary
                 ClearPreview();
                 _remoteQueueView = false;
                 _remoteSource = true;
+                _searchField.RemoteMode = true;
+                _remote.Queue.ResumeImports();
                 _needsNavigationSchemeRefresh = true;
                 UpdateSearch(true);
             }
@@ -137,7 +139,7 @@ namespace YARG.Menu.MusicLibrary
                 }
                 _remoteContinuation = page.Continuation == previousContinuation ? null : page.Continuation;
                 _selectFirstRemoteResult = !continuation && _remoteTracks.Count != 0;
-                _remoteMessage = string.IsNullOrWhiteSpace(_remoteQuery) ? "Enter a song or artist in the existing search field." :
+                _remoteMessage = string.IsNullOrWhiteSpace(_remoteQuery) ? "Enter a song, artist, or YouTube video link." :
                     _remoteTracks.Count == 0 ? "No video results found." : "";
             }
             catch (Exception) when (cancel.IsCancellationRequested) { }
@@ -265,6 +267,7 @@ namespace YARG.Menu.MusicLibrary
                 ImportStage.Registration => "Adding to library",
                 ImportStage.Completed => "Ready · Manage chart",
                 ImportStage.Failed => "Failed · View details",
+                ImportStage.Interrupted when job.ResumeOnOpen => "Paused",
                 _ => "Retry",
             };
             if (job?.Progress > 0 && job.Stage != ImportStage.Completed && !CanRetry(job))
@@ -455,6 +458,11 @@ namespace YARG.Menu.MusicLibrary
             if (!focused) StopRemotePreview();
         }
 
+        private void OnApplicationQuit()
+        {
+            if (_remoteSource) _remote.Queue.PauseImports();
+        }
+
         private static string ModelName(ImportJob job) => string.IsNullOrWhiteSpace(job.ModelLabel) ? "chart model" : job.ModelLabel;
 
         private static bool CanRetry(ImportJob job) => job.Stage is ImportStage.Failed or ImportStage.Cancelled or ImportStage.Interrupted;
@@ -463,6 +471,8 @@ namespace YARG.Menu.MusicLibrary
         {
             StopRemotePreview();
             _remoteSource = false;
+            _searchField.RemoteMode = false;
+            _remote.Queue.PauseImports();
             _remotePreviewWarmup?.Cancel();
             _remotePlaybackView = null;
             _remoteQueueView = false;
@@ -697,6 +707,7 @@ namespace YARG.Menu.MusicLibrary
             _remoteTracks.AddRange(view.Tracks);
             _remoteMessage = "";
             _selectFirstRemoteResult = false;
+            _searchField.RemoteMode = true;
             _searchField.RestoreRemoteQuery(view.Query);
             if (PreviewDiagnostics) YargLogger.LogInfo($"Restored YouTube Music {(view.Downloads ? "downloads" : "search")} selection {view.SelectedIdentity}");
             return "Remote:" + view.SelectedIdentity;
@@ -707,6 +718,7 @@ namespace YARG.Menu.MusicLibrary
             if (_remote == null) return;
             _remote.Queue.Changed -= RemoteChanged;
             _remote.Queue.Changed += RemoteChanged;
+            if (_remoteSource) _remote.Queue.ResumeImports();
             RemoteChanged();
         }
         private void DisableRemoteLibrary()
@@ -715,7 +727,11 @@ namespace YARG.Menu.MusicLibrary
             _remotePreviewWarmup?.Cancel();
             _remoteSearchCancellation?.Cancel();
             _remoteArtworkCancellation?.Cancel();
-            if (_remote != null) _remote.Queue.Changed -= RemoteChanged;
+            if (_remote != null)
+            {
+                _remote.Queue.Changed -= RemoteChanged;
+                if (_remoteSource) _remote.Queue.PauseImports();
+            }
             foreach (var art in _remoteArtwork.Values) { Destroy(art.texture); Destroy(art); }
             _remoteArtwork.Clear(); _remoteArtworkUse.Clear(); _remoteArtworkFailed.Clear();
         }

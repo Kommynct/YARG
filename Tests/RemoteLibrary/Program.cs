@@ -67,6 +67,7 @@ internal static class Program
         await MakeVideo(Path.Combine(Root, "original.mkv"));
         await TestImports(settings);
         await TestParallelAcquisition(settings);
+        await TestPauseAndResumeImports(settings);
         await TestGpuSwitch(settings);
         await TestSharedImports(settings);
         TestDestinationSettings();
@@ -183,10 +184,23 @@ internal static class Program
             shortId == id, "short YouTube links preserve exact video identity");
         Check(!YouTubeMusicProvider.TryGetVideoId("https://youtube.com.example/watch?v=" + id, out _),
             "lookalike hosts are excluded from exact-video lookup");
+        foreach (var url in new[]
+        {
+            $"  https://music.youtube.com/watch?v={id}&si=example\n",
+            $"https://m.youtube.com/watch?v={id}",
+            $"https://www.youtube.com/shorts/{id}?feature=share",
+            $"https://www.youtube.com/live/{id}",
+            $"https://www.youtube.com/embed/{id}",
+            $"http://youtu.be/{id}"
+        })
+            Check(YouTubeMusicProvider.TryGetVideoId(url, out var videoId) && videoId == id,
+                "pasted share link preserves the video ID: " + url.Trim());
+        Check(!YouTubeMusicProvider.TryGetVideoId("https://music.youtube.com/playlist?list=RD" + id, out _),
+            "playlist links alone do not select a video");
         using var handler = new LinkedVideoResponse();
         using var http = new HttpClient(handler);
         var page = await new YouTubeMusicProvider(http).Search(
-            "https://www.youtube.com/watch?v=" + id + "&list=RD" + id, null, Token);
+            " https://music.youtube.com/watch?v=" + id + "&list=RD" + id + "\n", null, Token);
         Check(page.Tracks.Count == 1 && page.Tracks[0].VideoId == id && page.Tracks[0].Artist == "Noisestorm" &&
             page.Continuation == null && handler.RequestUri.Host == "www.youtube.com" &&
             Uri.UnescapeDataString(handler.RequestUri.Query).EndsWith("watch?v=" + id, StringComparison.Ordinal),
@@ -464,6 +478,84 @@ send({type:'error',message:'unsupported'});
         Check(!queue.Snapshot().Any(job => job.Id == discarded.Id) &&
             !File.Exists(Path.Combine(settings.StorageRoot, "Jobs", discarded.Id + ".json")) &&
             !Directory.Exists(Path.Combine(settings.StorageRoot, "Jobs", discarded.Id)), "inline cancellation discards the row, journal and partial files");
+    }
+
+    private sealed class PausingAcquisition : IMediaAcquisition
+    {
+        public int Started;
+        public int Stopping;
+        public int ReusedPartial;
+        public readonly TaskCompletionSource<bool> AllowStop = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public async Task<string> Acquire(RemoteTrack track, string workspace, Action<string, double> progress,
+            CancellationToken token, int maxHeight = 0)
+        {
+            var partial = Path.Combine(workspace, "source.part");
+            if (File.Exists(partial)) Interlocked.Increment(ref ReusedPartial);
+            else File.WriteAllText(partial, track.VideoId);
+            Interlocked.Increment(ref Started);
+            try { await Task.Delay(Timeout.Infinite, token); }
+            finally
+            {
+                Interlocked.Increment(ref Stopping);
+                await AllowStop.Task;
+            }
+            throw new InvalidOperationException("Expected acquisition cancellation.");
+        }
+    }
+
+    private static async Task TestPauseAndResumeImports(RemoteLibrarySettings settings)
+    {
+        settings.StorageRoot = Path.Combine(Root, "paused-import-state");
+        var plugins = new ChartPlugins(settings);
+        var initialQueue = new SongImportQueue(settings, plugins, new ConcurrentAcquisition());
+        var cancelled = initialQueue.Enqueue(new RemoteTrack { VideoId = "stopsong000", Title = "Explicitly cancelled" });
+        initialQueue.Cancel(cancelled.Id);
+        await WaitForCondition(() => initialQueue.Snapshot().Single().Stage == ImportStage.Cancelled);
+
+        var acquisition = new PausingAcquisition();
+        var queue = new SongImportQueue(settings, plugins, acquisition);
+        await queue.Recovery;
+
+        var started = acquisition.Started;
+        for (int i = 1; i <= 4; i++)
+            queue.Enqueue(new RemoteTrack { VideoId = "pausesong0" + i, Title = "Pause " + i });
+        await WaitForCondition(() => Volatile.Read(ref acquisition.Started) == started + 3);
+        var stopped = acquisition.Stopping;
+        queue.PauseImports();
+        await WaitForCondition(() => Volatile.Read(ref acquisition.Stopping) == stopped + 3);
+        queue.ResumeImports();
+        Check(acquisition.Started == started + 3, "reopening waits for in-flight downloads to stop before retrying them");
+        acquisition.AllowStop.SetResult(true);
+        await WaitForCondition(() => Volatile.Read(ref acquisition.Started) == started + 6);
+        Check(acquisition.ReusedPartial > 0, "resumed downloads reuse their original partial workspace");
+
+        queue.PauseImports();
+        await WaitForCondition(() => queue.ActiveJobs == 0);
+        Check(queue.Snapshot().Count(job => job.Stage == ImportStage.Interrupted && job.ResumeOnOpen) == 4,
+            "closing pauses active and waiting downloads without discarding them");
+
+        var recoveredAcquisition = new PausingAcquisition();
+        var reopened = new SongImportQueue(settings, plugins, recoveredAcquisition, startPaused: true);
+        reopened.ResumeImports();
+        await reopened.Recovery;
+        await WaitForCondition(() => Volatile.Read(ref recoveredAcquisition.Started) == 3);
+        Check(reopened.Snapshot().Any(job => job.Id == cancelled.Id && job.Stage == ImportStage.Cancelled) &&
+            reopened.Snapshot().Count(job => job.Stage is ImportStage.Queued or ImportStage.Acquisition) == 4,
+            "opening during startup recovery retries paused downloads and leaves manual cancellations alone");
+        reopened.PauseImports();
+        recoveredAcquisition.AllowStop.SetResult(true);
+        await WaitForCondition(() => reopened.ActiveJobs == 0);
+    }
+
+    private static async Task WaitForCondition(Func<bool> condition)
+    {
+        for (int attempt = 0; attempt < 200; attempt++)
+        {
+            if (condition()) return;
+            await Task.Delay(25);
+        }
+        throw new TimeoutException("Timed out waiting for the download queue.");
     }
 
     private static async Task TestGpuSwitch(RemoteLibrarySettings settings)

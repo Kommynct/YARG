@@ -13,7 +13,7 @@ using YARG.Settings;
 
 namespace YARG.RemoteLibrary
 {
-    /// <summary>Application-scoped services. Import workers survive menu navigation; registration is done only in the library.</summary>
+    /// <summary>Application-scoped services. Song imports resume when the remote library opens.</summary>
     public sealed class RemoteLibraryRuntime
     {
         private static RemoteLibraryRuntime _instance;
@@ -96,7 +96,7 @@ namespace YARG.RemoteLibrary
             Save();
             Search = new YouTubeMusicProvider(Http);
             Media = new AuthorizedVideoAcquisition(Settings);
-            Queue = new SongImportQueue(Settings, Plugins, Media, ValidateChart, () => GameplayActive);
+            Queue = new SongImportQueue(Settings, Plugins, Media, ValidateChart, () => GameplayActive, startPaused: true);
         }
         public void Save()
         {

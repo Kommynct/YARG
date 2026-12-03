@@ -25,7 +25,7 @@ namespace YARG.RemoteLibrary
         public async Task<SearchPage> Search(string query, string continuation, CancellationToken token)
         {
             if (string.IsNullOrWhiteSpace(query)) return new SearchPage();
-            if (TryGetVideoId(query.Trim(), out var videoId))
+            if (TryGetVideoId(query, out var videoId))
                 return string.IsNullOrEmpty(continuation) ? await LookupVideo(videoId, token) : new SearchPage();
             var body = new JObject
             {
@@ -56,15 +56,25 @@ namespace YARG.RemoteLibrary
         internal static bool TryGetVideoId(string query, out string videoId)
         {
             videoId = null;
-            if (!Uri.TryCreate(query, UriKind.Absolute, out var url) || url.Scheme != Uri.UriSchemeHttps ||
+            if (!Uri.TryCreate(query?.Trim(), UriKind.Absolute, out var url) ||
+                (url.Scheme != Uri.UriSchemeHttps && url.Scheme != Uri.UriSchemeHttp) ||
                 !url.IsDefaultPort || !string.IsNullOrEmpty(url.UserInfo))
                 return false;
 
             if (url.Host == "youtu.be")
-                videoId = url.AbsolutePath.TrimStart('/');
-            else if ((url.Host == "youtube.com" || url.Host == "www.youtube.com" || url.Host == "music.youtube.com") &&
-                url.AbsolutePath == "/watch")
-                videoId = url.Query.TrimStart('?').Split('&').FirstOrDefault(p => p.StartsWith("v=", StringComparison.Ordinal))?.Substring(2);
+                videoId = url.AbsolutePath.Trim('/');
+            else if (url.Host is "youtube.com" or "www.youtube.com" or "music.youtube.com" or "m.youtube.com")
+            {
+                var path = url.AbsolutePath.TrimEnd('/');
+                if (path == "/watch")
+                    videoId = url.Query.TrimStart('?').Split('&').FirstOrDefault(p => p.StartsWith("v=", StringComparison.Ordinal))?.Substring(2);
+                else
+                {
+                    int separator = path.LastIndexOf('/');
+                    if (separator > 0 && path.Substring(0, separator) is "/shorts" or "/live" or "/embed")
+                        videoId = path.Substring(separator + 1);
+                }
+            }
 
             return videoId != null && Regex.IsMatch(videoId, "^[A-Za-z0-9_-]{11}$");
         }
