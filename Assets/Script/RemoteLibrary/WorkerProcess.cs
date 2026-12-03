@@ -13,11 +13,16 @@ namespace YARG.RemoteLibrary
     /// <summary>Crash boundary, not a privilege sandbox. Only run explicitly trusted executables.</summary>
     public static class WorkerProcess
     {
+        private const int PipeBufferSize = 8192;
+
         public static async Task<string> Run(string executable, IEnumerable<string> arguments, string directory,
             string input, Action<string> onLine, CancellationToken token, int timeoutSeconds = 7200,
             IDictionary<string, string> environment = null, bool background = false, bool limitCpu = false,
-            Action<string> onErrorLine = null, bool mediaWorker = false, Action<byte[], int> onAudioFrames = null)
+            Action<string> onErrorLine = null, bool mediaWorker = false, Action<byte[], int> onAudioFrames = null,
+            int audioFrameSize = 0)
         {
+            if (onAudioFrames != null && (audioFrameSize <= 0 || audioFrameSize > PipeBufferSize))
+                throw new ArgumentOutOfRangeException(nameof(audioFrameSize));
             using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token);
             deadline.CancelAfter(TimeSpan.FromSeconds(timeoutSeconds));
             var argumentList = arguments.ToArray();
@@ -77,7 +82,7 @@ namespace YARG.RemoteLibrary
             var stderr = ReadLines(process.StandardError, onErrorLine, deadline.Token);
             var stdout = onAudioFrames == null
                 ? ReadLines(process.StandardOutput, onLine, deadline.Token)
-                : ReadAudioFrames(process.StandardOutput.BaseStream, onAudioFrames, deadline.Token);
+                : ReadAudioFrames(process.StandardOutput.BaseStream, audioFrameSize, onAudioFrames, deadline.Token);
             _ = stdout.ContinueWith(t => Kill(process, processGroup), CancellationToken.None, TaskContinuationOptions.OnlyOnFaulted, TaskScheduler.Default);
             _ = stderr.ContinueWith(t => Kill(process, processGroup), CancellationToken.None, TaskContinuationOptions.OnlyOnFaulted, TaskScheduler.Default);
             try
@@ -108,10 +113,10 @@ namespace YARG.RemoteLibrary
             else info.EnvironmentVariables[name] = saved;
         }
 
-        private static async Task<string> ReadAudioFrames(Stream stream, Action<byte[], int> onFrames, CancellationToken token)
+        private static async Task<string> ReadAudioFrames(Stream stream, int frameSize, Action<byte[], int> onFrames,
+            CancellationToken token)
         {
-            const int frameSize = sizeof(float) * AuthorizedVideoAcquisition.PreviewChannels;
-            var buffer = new byte[8192];
+            var buffer = new byte[PipeBufferSize];
             int remaining = 0;
             int read;
             while ((read = await stream.ReadAsync(buffer, remaining, buffer.Length - remaining, token)) != 0)
@@ -139,18 +144,25 @@ namespace YARG.RemoteLibrary
             {
                 int count = decoder.GetChars(bytes, 0, byteCount, buffer, 0);
                 token.ThrowIfCancellationRequested();
-                for (int i = 0; i < count; i++)
+                int start = 0;
+                while (start < count)
                 {
-                    if (buffer[i] == '\n')
-                    {
-                        var text = line.ToString().TrimEnd('\r');
-                        onLine?.Invoke(text);
-                        tail.AppendLine(text);
-                        if (tail.Length > 32768) tail.Remove(0, tail.Length - 16384);
-                        line.Clear();
-                    }
-                    else if (line.Length < 1024 * 1024) line.Append(buffer[i]);
-                    else throw new InvalidDataException("Worker message exceeded 1 MiB.");
+                    int newline = Array.IndexOf(buffer, '\n', start, count - start);
+                    int end = newline < 0 ? count : newline;
+                    int length = end - start;
+                    if (line.Length + length > 1024 * 1024)
+                        throw new InvalidDataException("Worker message exceeded 1 MiB.");
+                    line.Append(buffer, start, length);
+                    if (newline < 0) break;
+
+                    while (line.Length > 0 && line[line.Length - 1] == '\r')
+                        line.Length--;
+                    var text = line.ToString();
+                    onLine?.Invoke(text);
+                    tail.AppendLine(text);
+                    if (tail.Length > 32768) tail.Remove(0, tail.Length - 16384);
+                    line.Clear();
+                    start = newline + 1;
                 }
             }
             if (line.Length > 0) { onLine?.Invoke(line.ToString()); tail.Append(line); }

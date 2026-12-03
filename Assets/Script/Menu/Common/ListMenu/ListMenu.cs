@@ -297,6 +297,12 @@ namespace YARG.Menu.ListMenu
             }
         }
 
+        protected void RefreshVisibleIcons()
+        {
+            foreach (var view in _viewObjects)
+                view.RefreshIcon();
+        }
+
         private void PopulateViewObjects()
         {
             for (int i = 0; i < _viewObjects.Count; i++)

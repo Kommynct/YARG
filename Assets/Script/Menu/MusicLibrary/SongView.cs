@@ -14,6 +14,17 @@ namespace YARG.Menu.MusicLibrary
     public class SongView : ViewObject<ViewType>, IPointerClickHandler
     {
         private static readonly Type[] MarqueeScrollTypes = { typeof(SongViewType), typeof(RemoteLibraryViewType) };
+        private static readonly (StarAmount Amount, string Tag)[] StarHeaderLabels =
+        {
+            (StarAmount.Star1, StarLabel(StarAmount.Star1)),
+            (StarAmount.Star2, StarLabel(StarAmount.Star2)),
+            (StarAmount.Star3, StarLabel(StarAmount.Star3)),
+            (StarAmount.Star4, StarLabel(StarAmount.Star4)),
+            (StarAmount.Star5, StarLabel(StarAmount.Star5)),
+            (StarAmount.StarGold, StarLabel(StarAmount.StarGold)),
+            (StarAmount.StarSilver, StarLabel(StarAmount.StarSilver)),
+            (StarAmount.StarBrutal, StarLabel(StarAmount.StarBrutal))
+        };
 
         protected override bool AllowMarqueeScroll => true;
         protected override Type[] AllowedMarqueeScrollTypes => MarqueeScrollTypes;
@@ -92,11 +103,6 @@ namespace YARG.Menu.MusicLibrary
         public override void Show(bool selected, ViewType viewType)
         {
             base.Show(selected, viewType);
-
-            if (viewType is SecondaryHeaderViewType && viewType.GetIcon() == null)
-            {
-                SetIcon(_secondaryHeaderIcon);
-            }
 
             var scoreInfoMode = SettingsManager.Settings.HighScoreInfo.Value;
 
@@ -206,21 +212,17 @@ namespace YARG.Menu.MusicLibrary
 
             StarAmount starHeaderAmount = StarAmount.None;
 
-            foreach (StarAmount amount in Enum.GetValues(typeof(StarAmount)))
+            if (SettingsManager.Settings.LibrarySort == SortAttribute.Stars)
             {
-                if (amount == StarAmount.None || amount == StarAmount.NoPart)
-                    continue; // skip irrelevant entries
-
-                string displayName = amount.GetDisplayName();
-
-                if (_categoryText.text.Contains(">" + displayName + "<"))
+                foreach (var (amount, tag) in StarHeaderLabels)
                 {
+                    if (!_categoryText.text.Contains(tag)) continue;
                     starHeaderAmount = amount;
                     break;
                 }
             }
 
-            if (starHeaderAmount != StarAmount.None && SettingsManager.Settings.LibrarySort == SortAttribute.Stars)
+            if (starHeaderAmount != StarAmount.None)
             {
                 int starCount = starHeaderAmount.GetStarCount();
                 Sprite starSprite = starHeaderAmount == StarAmount.StarGold ? _starGoldSprite : _starWhiteSprite;
@@ -245,58 +247,25 @@ namespace YARG.Menu.MusicLibrary
             }
         }
 
+        private static string StarLabel(StarAmount amount) => ">" + amount.GetDisplayName() + "<";
+
+        protected override Sprite GetIcon(ViewType viewType)
+        {
+            var icon = base.GetIcon(viewType);
+            return icon == null && viewType is SecondaryHeaderViewType ? _secondaryHeaderIcon : icon;
+        }
+
         protected override void SetBackground(bool selected, BaseViewType.BackgroundType type)
         {
+            bool button = type == BaseViewType.BackgroundType.Button;
             _trackGradient.gameObject.SetActive(selected);
-
-            bool showSecondaryHeaderBackground = type == BaseViewType.BackgroundType.SecondaryHeader;
-            _secondaryHeaderBackground.gameObject.SetActive(showSecondaryHeaderBackground);
-
-            NormalBackground.SetActive(false);
-            SelectedBackground.SetActive(false);
-            CategoryBackground.SetActive(false);
-            _buttonHeaderBackground.SetActive(false);
-
-            switch (type)
-            {
-                case BaseViewType.BackgroundType.Normal:
-                    if (selected)
-                    {
-                        SelectedBackground.SetActive(true);
-                    }
-                    else
-                    {
-                        NormalBackground.SetActive(true);
-                    }
-
-                    break;
-                case BaseViewType.BackgroundType.SecondaryHeader:
-                    break;
-                case BaseViewType.BackgroundType.Category:
-                    if (selected)
-                    {
-                        SelectedBackground.SetActive(true);
-                    }
-                    else
-                    {
-                        CategoryBackground.SetActive(true);
-                    }
-
-                    break;
-                case BaseViewType.BackgroundType.Button:
-                    if (selected)
-                    {
-                        SelectedBackground.SetActive(true);
-                    }
-                    else
-                    {
-                        _buttonHeaderBackground.SetActive(true);
-                    }
-
-                    break;
-                default:
-                    break;
-            }
+            _secondaryHeaderBackground.gameObject.SetActive(type == BaseViewType.BackgroundType.SecondaryHeader);
+            _buttonHeaderBackground.SetActive(button && !selected);
+            bool normal = type == BaseViewType.BackgroundType.Normal;
+            bool category = type == BaseViewType.BackgroundType.Category;
+            NormalBackground.SetActive(normal && !selected);
+            CategoryBackground.SetActive(category && !selected);
+            SelectedBackground.SetActive(selected && (normal || category || button));
         }
 
         private void UpdateFavoriteSprite(ViewType.FavoriteInfo favoriteInfo)

@@ -33,6 +33,17 @@ namespace YARG.RemoteLibrary
         public bool DiscardOnCancel;
         public bool ResumeOnOpen;
         [JsonIgnore] public long LastProgressWrite;
+
+        internal ImportJob Copy()
+        {
+            var copy = (ImportJob)MemberwiseClone();
+            copy.Track = Track?.Copy();
+            copy.Options = Options?.Copy();
+            copy.UpdateOptions = UpdateOptions?.Copy();
+            copy.Files = Files == null ? null : new Dictionary<string, string>(Files, Files.Comparer);
+            copy.LastProgressWrite = 0;
+            return copy;
+        }
     }
 
     public static class ChartValidation
@@ -67,7 +78,7 @@ namespace YARG.RemoteLibrary
 
         private static string SectionName(string instrument, string difficulty)
         {
-            if (!new[] { "easy", "medium", "hard", "expert" }.Contains(difficulty)) throw new InvalidDataException("Invalid difficulty.");
+            if (difficulty is not ("easy" or "medium" or "hard" or "expert")) throw new InvalidDataException("Invalid difficulty.");
             var suffix = instrument switch
             {
                 "five-fret-guitar" => "Single", "five-fret-bass" => "DoubleBass",
@@ -157,8 +168,52 @@ namespace YARG.RemoteLibrary
 
         public ImportJob[] Snapshot()
         {
-            lock (_gate) return JsonConvert.DeserializeObject<ImportJob[]>(JsonConvert.SerializeObject(_jobs));
+            lock (_gate)
+            {
+                var jobs = new ImportJob[_jobs.Count];
+                for (int i = 0; i < jobs.Length; i++)
+                    jobs[i] = _jobs[i].Copy();
+                return jobs;
+            }
         }
+
+        internal Dictionary<string, ImportJob> SearchJobs(HashSet<string> videoIds, out int activeCount)
+        {
+            var results = new Dictionary<string, ImportJob>(StringComparer.Ordinal);
+            activeCount = 0;
+            lock (_gate)
+            {
+                foreach (var job in _jobs)
+                {
+                    if (job.Stage == ImportStage.Queued || IsActive(job.Stage)) activeCount++;
+                    if (videoIds.Contains(job.Track.VideoId)) results.Add(job.Track.VideoId, job.Copy());
+                }
+            }
+            return results;
+        }
+
+        internal ImportJob FindByTrack(RemoteTrack track)
+        {
+            lock (_gate)
+                return _jobs.Find(job => SameTrack(job.Track, track))?.Copy();
+        }
+
+        internal ImportJob[] PendingRegistration()
+        {
+            lock (_gate)
+            {
+                List<ImportJob> waiting = null;
+                foreach (var job in _jobs)
+                {
+                    if (job.Stage == ImportStage.Registration)
+                        (waiting ??= new List<ImportJob>()).Add(job.Copy());
+                }
+                return waiting?.ToArray() ?? Array.Empty<ImportJob>();
+            }
+        }
+
+        private static bool SameTrack(RemoteTrack first, RemoteTrack second) =>
+            first.VideoId == second.VideoId && first.Provider == second.Provider;
         public static string Fingerprint(RemoteTrack track, GenerationOptions options, PluginManifest plugin, ChartModel model) =>
             SafePath.Hash(track.Identity + "\n" + plugin.Id + "\n" + plugin.Version + "\n" + plugin.Digest + "\n" + model.Id + "\n" + model.Revision + "\n" + JsonConvert.SerializeObject(options));
         public ImportJob Enqueue(RemoteTrack track)
@@ -170,14 +225,14 @@ namespace YARG.RemoteLibrary
             if (!_plugins.IsTrusted(plugin)) throw new InvalidOperationException("Selected chart plugin has not been trusted.");
             var model = plugin.Models.SingleOrDefault(m => m.Id == _settings.Generation.ModelId)
                 ?? throw new InvalidOperationException("Selected model is unavailable.");
-            var options = JsonConvert.DeserializeObject<GenerationOptions>(JsonConvert.SerializeObject(_settings.Generation));
+            var options = _settings.Generation.Copy();
             if (options.Instruments.Length == 0 || options.Difficulties.Length == 0 ||
                 options.Instruments.Any(i => !model.Instruments.Contains(i)) || options.Difficulties.Any(d => !model.Difficulties.Contains(d)) ||
                 !model.InputFormats.Contains("audio/ogg")) throw new InvalidOperationException("Model does not support the requested chart.");
             var fingerprint = Fingerprint(track, options, plugin, model);
             lock (_gate)
             {
-                var existing = _jobs.LastOrDefault(j => j.Track.Identity == track.Identity);
+                var existing = _jobs.FindLast(job => SameTrack(job.Track, track));
                 if (existing != null)
                 {
                     if (existing.Fingerprint == fingerprint) return existing;
@@ -203,7 +258,7 @@ namespace YARG.RemoteLibrary
 
         public bool MissingDifficulties(ImportJob job) =>
             job.Options.PluginId == _settings.Generation.PluginId && job.Options.ModelId == _settings.Generation.ModelId &&
-            _settings.Generation.Difficulties.Except(job.Options.Difficulties).Any();
+            _settings.Generation.Difficulties.Any(difficulty => Array.IndexOf(job.Options.Difficulties, difficulty) < 0);
 
         public string[] AvailableDifficulties(ImportJob job)
         {
@@ -228,11 +283,12 @@ namespace YARG.RemoteLibrary
 
         public int AddMissingDifficulties(IEnumerable<string> ids)
         {
+            var requested = new HashSet<string>(ids, StringComparer.Ordinal);
             var count = 0;
             lock (_gate)
             {
                 var room = Capacity - _jobs.Count(IsPending);
-                foreach (var job in _jobs.Where(job => ids.Contains(job.Id) && job.Stage == ImportStage.Completed && MissingDifficulties(job)).Take(room))
+                foreach (var job in _jobs.Where(job => requested.Contains(job.Id) && job.Stage == ImportStage.Completed && MissingDifficulties(job)).Take(room))
                 {
                     QueueChartUpdate(job, _settings.Generation.Difficulties);
                     count++;
@@ -244,17 +300,23 @@ namespace YARG.RemoteLibrary
 
         private void QueueChartUpdate(ImportJob job, IEnumerable<string> difficulties)
         {
-            job.UpdateOptions = JsonConvert.DeserializeObject<GenerationOptions>(JsonConvert.SerializeObject(job.Options));
+            job.UpdateOptions = job.Options.Copy();
             job.UpdateOptions.Difficulties = job.Options.Difficulties.Union(difficulties).ToArray();
             job.Stage = ImportStage.Queued;
             job.Error = "";
             Save(job);
             StartJob(job);
         }
-        public bool CanPreview(string identity)
+        public bool CanPreview(RemoteTrack track)
         {
             lock (_gate)
-                return !_jobs.Any(job => job.Track.Identity == identity && IsPending(job));
+            {
+                foreach (var job in _jobs)
+                {
+                    if (IsPending(job) && SameTrack(job.Track, track)) return false;
+                }
+                return true;
+            }
         }
 
         public void PauseImports()
@@ -459,8 +521,8 @@ namespace YARG.RemoteLibrary
                     await UpdateChart(job, target, plugin, model, token);
                     return;
                 }
-                FinishSharedPublication(target, job);
-                VerifyCompleted(target, job.Fingerprint);
+                if (!FinishSharedPublication(target, job))
+                    VerifyCompleted(target, job.Fingerprint);
                 job.SongDirectory = target; Transition(job, ImportStage.Registration); return;
             }
             var workspace = SafePath.Child(JobsRoot, job.Id);
@@ -510,7 +572,7 @@ namespace YARG.RemoteLibrary
                 VerifyCompleted(target, job.Fingerprint);
                 var workspace = SafePath.Child(JobsRoot, job.Id);
                 Directory.CreateDirectory(workspace);
-                var missing = JsonConvert.DeserializeObject<GenerationOptions>(JsonConvert.SerializeObject(job.UpdateOptions));
+                var missing = job.UpdateOptions.Copy();
                 missing.Difficulties = missing.Difficulties.Except(job.Options.Difficulties).ToArray();
                 await Generate(job, missing, plugin, model, workspace, SafePath.Child(target, "song.ogg", true), token);
                 Transition(job, ImportStage.Packaging);
@@ -693,24 +755,24 @@ namespace YARG.RemoteLibrary
             Directory.Delete(incoming, true);
         }
 
-        private static void FinishSharedPublication(string target, ImportJob job)
+        private static bool FinishSharedPublication(string target, ImportJob job)
         {
             var chart = SafePath.Child(target, "notes.chart");
             var pending = SafePath.Child(target, PendingChart);
-            if (File.Exists(chart) || !File.Exists(pending)) return;
+            if (File.Exists(chart) || !File.Exists(pending)) return false;
             var marker = ReadMarker(target);
             if (marker?.Id != job.Id || marker.Track?.Identity != job.Track.Identity)
                 throw new InvalidDataException("Pending export belongs to a different import.");
-            VerifyCompleted(target, job.Fingerprint, PendingChart);
+            VerifyCompleted(target, job.Fingerprint, PendingChart, marker);
             File.Move(pending, chart);
+            return true;
         }
 
         public static void VerifyCompleted(string folder, string fingerprint) =>
-            VerifyCompleted(folder, fingerprint, "notes.chart");
+            VerifyCompleted(folder, fingerprint, "notes.chart", ReadMarker(folder));
 
-        private static void VerifyCompleted(string folder, string fingerprint, string chartName)
+        private static void VerifyCompleted(string folder, string fingerprint, string chartName, ImportJob metadata)
         {
-            var metadata = ReadMarker(folder);
             if (metadata == null || metadata.Fingerprint != fingerprint || metadata.Files == null || metadata.Files.Count != 5)
                 throw new InvalidDataException("Cached song fingerprint/manifest is invalid.");
             foreach (var name in new[] { "song.ini", "notes.chart", "song.ogg", "video.webm", "album.jpg" })
@@ -721,7 +783,7 @@ namespace YARG.RemoteLibrary
         private void Recover()
         {
             var recoveredTracks = new HashSet<string>();
-            foreach (var file in Directory.GetFiles(JobsRoot, "*.json"))
+            foreach (var file in Directory.EnumerateFiles(JobsRoot, "*.json"))
             {
                 try
                 {
@@ -751,8 +813,8 @@ namespace YARG.RemoteLibrary
                             PublishRecoveredJob(job, recoveredTracks);
                             continue;
                         }
-                        FinishSharedPublication(target, job);
-                        VerifyCompleted(target, job.Fingerprint);
+                        if (!FinishSharedPublication(target, job))
+                            VerifyCompleted(target, job.Fingerprint);
                         job.SongDirectory = target; job.Stage = ImportStage.Registration; job.ResumeOnOpen = false;
                     }
                     else if (job.ResumeOnOpen) { job.Stage = ImportStage.Interrupted; job.Error = ""; }

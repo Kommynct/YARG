@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Net;
@@ -58,9 +59,11 @@ internal static class Program
         }
         await TestPathsAndProcesses();
         TestSearch();
+        await TestSearchResponseBounds();
         await TestLinkedVideo();
         await TestAuthenticationFailure();
         await TestPreviewFallback();
+        await TestSharedPreviewCancellation();
         var settings = CreatePlugin();
         await TestPlugins(settings);
         await TestOnDemandModelSetup(settings);
@@ -106,7 +109,8 @@ internal static class Program
         var audioBytes = new List<byte>();
         var preview = WorkerProcess.Run(Node, new[] { "-e",
             "process.stdout.write(Buffer.from([0,1,2]));setTimeout(()=>process.stdout.write(Buffer.from([3,4,5,6,7,8])),100);setTimeout(()=>process.stdout.write(Buffer.from([9,10,11,12,13,14,15])),800);"
-        }, Root, null, null, Token, 10, onAudioFrames: (buffer, length) =>
+        }, Root, null, null, Token, 10, audioFrameSize: sizeof(float) * AuthorizedVideoAcquisition.PreviewChannels,
+            onAudioFrames: (buffer, length) =>
         {
             audioBytes.AddRange(buffer.Take(length));
             firstFrames.TrySetResult(length);
@@ -138,12 +142,19 @@ internal static class Program
             {
                 WorkerProcess.ResolveExecutable("nice");
                 WorkerProcess.ResolveExecutable("taskset");
+                var foreground = await WorkerProcess.Run(Node, new[] { "-p", "require('node:os').getPriority()" },
+                    Root, null, null, Token, 10);
+                int foregroundPriority = int.Parse(foreground, CultureInfo.InvariantCulture);
                 var scheduling = await WorkerProcess.Run(Node, new[]
                 {
                     "-e", "console.log(JSON.stringify([require('node:os').getPriority(),require('node:os').availableParallelism()]));"
                 }, Root, null, null, Token, 10, background: true, limitCpu: true);
                 var result = JArray.Parse(scheduling);
-                Check((int)result[0] >= 12 && (int)result[1] <= 4, "Linux chart worker has reduced priority and a bounded CPU set");
+                int backgroundPriority = (int)result[0];
+                int allowedCpus = (int)result[1];
+                // Linux nice adds to the inherited niceness and caps the result at 19.
+                Check(backgroundPriority >= Math.Min(foregroundPriority + 12, 19) && allowedCpus <= 4,
+                    $"Linux chart worker has reduced priority and a bounded CPU set (nice {foregroundPriority} to {backgroundPriority}, {allowedCpus} CPUs)");
             }
             catch (FileNotFoundException) { }
         }
@@ -229,7 +240,74 @@ internal static class Program
         var next = YouTubeMusicProvider.Parse(new JObject { ["continuationContents"] = new JObject { ["musicShelfContinuation"] = shelf } });
         Check(next.Tracks.Count == 1, "continuation renderer parsed");
         Check(YouTubeMusicProvider.Parse(new JObject()).Tracks.Count == 0, "empty response handled");
+        var alternate = (JObject)Row("zyxwvutsrqp")["musicResponsiveListItemRenderer"];
+        alternate.Remove("playlistItemData");
+        alternate["menu"] = JObject.Parse("{\"watchEndpoint\":{\"videoId\":\"zyxwvutsrqp\"}}");
+        alternate["flexColumns"][1]["musicResponsiveListItemFlexColumnRenderer"]["text"]["runs"][2]["text"] = "1::2";
+        alternate["fixedColumns"] = JArray.Parse("[{\"text\":{\"runs\":[{\"text\":\"1:02:03\"}]}}]");
+        ((JArray)alternate["thumbnail"]["thumbnails"]).Add(new JObject { ["url"] = "wide.jpg", ["width"] = 640 });
+        var alternatePage = YouTubeMusicProvider.Parse(new JObject
+        {
+            ["contents"] = new JArray(new JObject { ["musicResponsiveListItemRenderer"] = alternate },
+                new JObject { ["continuationCommand"] = new JObject { ["token"] = "command-page" } })
+        });
+        var parsed = alternatePage.Tracks.Single();
+        Check(parsed.VideoId == "zyxwvutsrqp" && parsed.DurationSeconds == 3723 && parsed.ArtworkUrl == "wide.jpg" &&
+            alternatePage.Continuation == "command-page", "search supports nested video identities, fixed-column durations and the widest artwork");
     }
+    private sealed class SearchResponse : HttpMessageHandler
+    {
+        private readonly Stream _stream;
+
+        public SearchResponse(Stream stream) { _stream = stream; }
+
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken token) =>
+            Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new StreamContent(_stream) });
+    }
+
+    private sealed class UnseekableSearchBody : MemoryStream
+    {
+        private readonly bool _stall;
+
+        public UnseekableSearchBody(byte[] bytes, bool stall = false) : base(bytes) { _stall = stall; }
+
+        public override bool CanSeek => false;
+
+        public override async Task<int> ReadAsync(byte[] buffer, int offset, int count, CancellationToken token)
+        {
+            if (_stall) await Task.Delay(Timeout.Infinite, token);
+            return await base.ReadAsync(buffer, offset, count, token);
+        }
+    }
+
+    private static async Task TestSearchResponseBounds()
+    {
+        using var oversized = new HttpClient(new SearchResponse(new UnseekableSearchBody(new byte[8 * 1024 * 1024 + 1])));
+        try
+        {
+            await new YouTubeMusicProvider(oversized).Search("test", null, Token);
+            throw new Exception("Oversized search response succeeded.");
+        }
+        catch (InvalidDataException ex)
+        {
+            Check(ex.Message.Contains("too large"), "search enforces the response size limit without a Content-Length header");
+        }
+
+        using var stalled = new HttpClient(new SearchResponse(new UnseekableSearchBody(Array.Empty<byte>(), stall: true)))
+        {
+            Timeout = TimeSpan.FromMilliseconds(150)
+        };
+        try
+        {
+            await new YouTubeMusicProvider(stalled).Search("test", null, Token);
+            throw new Exception("Stalled search response succeeded.");
+        }
+        catch (OperationCanceledException)
+        {
+            Check(true, "search times out while reading a stalled response body");
+        }
+    }
+
     private static async Task TestAuthenticationFailure()
     {
         // Recorded failure from actual GitHub-hosted Crab Rave acquisition.
@@ -277,6 +355,41 @@ internal static class Program
         Check(bytes == 16 && File.ReadAllLines(Path.Combine(Root, "preview-lookups")).SequenceEqual(new[] { "fast", "default" }),
             "an unplayable fast preview falls back and reuses the working audio URL");
     }
+    private static async Task TestSharedPreviewCancellation()
+    {
+        if (!OperatingSystem.IsLinux()) return;
+
+        var directory = Path.Combine(Root, "shared-preview");
+        Directory.CreateDirectory(directory);
+        var downloader = Path.Combine(directory, "resolver");
+        File.WriteAllText(downloader, "#!/bin/sh\n" +
+            "echo started >> lookups\n" +
+            "while [ ! -f release ]; do sleep 0.02; done\n" +
+            "echo 'abcdefghijk https://rr1.googlevideo.com/shared'\n");
+        File.SetUnixFileMode(downloader, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        var acquisition = new AuthorizedVideoAcquisition(new RemoteLibrarySettings
+        {
+            YtDlpPath = downloader, NodePath = Node, PreviewPermissionConfirmed = true
+        });
+
+        var track = new RemoteTrack { VideoId = "abcdefghijk", Title = "Shared preview lookup" };
+        using var warmup = new CancellationTokenSource();
+        var first = acquisition.WarmPreview(track, directory, warmup.Token);
+        var second = acquisition.WarmPreview(track, directory, Token);
+        warmup.Cancel();
+        try
+        {
+            await first;
+            throw new Exception("Cancelled preview lookup waiter succeeded.");
+        }
+        catch (OperationCanceledException) { }
+        finally { File.WriteAllText(Path.Combine(directory, "release"), ""); }
+        await second;
+        await acquisition.WarmPreview(track, directory, Token);
+        Check(File.ReadAllLines(Path.Combine(directory, "lookups")).Length == 1,
+            "cancelling warmup leaves a shared preview lookup running for the selected track");
+    }
+
     private static RemoteLibrarySettings CreatePlugin()
     {
         var settings = new RemoteLibrarySettings
@@ -389,7 +502,14 @@ send({type:'error',message:'unsupported'});
         var job = queue.Enqueue(track);
         Check(queue.Enqueue(track).Id == job.Id, "duplicate active import deduplicated by video id");
         await WaitFor(queue, ImportStage.Registration);
+        var detached = queue.PendingRegistration().Single();
+        detached.Track.Title = "Changed snapshot";
+        detached.Options.Difficulties[0] = "changed";
+        detached.Files.Clear();
         var completed = queue.Snapshot().Single();
+        Check(completed.Track.Title == track.Title && completed.Options.Difficulties.SequenceEqual(new[] { "expert" }) &&
+            completed.Files.Count == 5 && queue.FindByTrack(track).Id == completed.Id,
+            "queue reads return detached copies of the track, settings and package manifest");
         SongImportQueue.VerifyCompleted(completed.SongDirectory, completed.Fingerprint);
         Check(File.Exists(Path.Combine(completed.SongDirectory, "video.webm")), "atomic song package includes original video");
         Check(File.Exists(Path.Combine(completed.SongDirectory, "song.ogg")), "song package includes prepared audio");
@@ -521,6 +641,9 @@ send({type:'error',message:'unsupported'});
         for (int i = 1; i <= 4; i++)
             queue.Enqueue(new RemoteTrack { VideoId = "pausesong0" + i, Title = "Pause " + i });
         await WaitForCondition(() => Volatile.Read(ref acquisition.Started) == started + 3);
+        var visible = queue.SearchJobs(new HashSet<string> { "pausesong01" }, out int activeCount);
+        Check(activeCount == 4 && visible.Count == 1 && visible.ContainsKey("pausesong01"),
+            "search rows copy matching jobs and count active downloads across the queue");
         var stopped = acquisition.Stopping;
         queue.PauseImports();
         await WaitForCondition(() => Volatile.Read(ref acquisition.Stopping) == stopped + 3);
@@ -679,7 +802,7 @@ send({type:'error',message:'unsupported'});
         {
             Check(!song.LoadChart().FiveFretGuitar.IsEmpty, "real YARG chart loader finds playable guitar notes");
             using var background = song.LoadBackground(false, false);
-            Check(background?.Type == BackgroundType.Video && Math.Abs(song.VideoStartTimeMilliseconds) < 50 && song.VideoEndTimeMilliseconds > 0 && !song.VideoLoop, "existing YARG background system selects video with correct timing metadata");
+            Check(background?.Type == BackgroundType.Video && Math.Abs(song.VideoStartTimeMilliseconds) < 50 && song.VideoEndTimeMilliseconds > 0 && song.VideoLoop == false, "existing YARG background system selects video with correct timing metadata");
         }
     }
     private static async Task RemoteImport(bool mediaOnly)

@@ -153,7 +153,7 @@ namespace YARG.Song
         public static IReadOnlyDictionary<string, List<SongEntry>> SongsByShortName => _songsByShortName;
         public static SongEntry[]                                       Songs       => _songs;
 
-        public static SongEntry[] UnfilteredSongs => _songCache.Entries.Values.SelectMany(e => e).ToArray();
+        internal static IEnumerable<SongEntry> UnfilteredSongs => _songCache.Entries.Values.SelectMany(entries => entries);
 
         public static SongRating GetEffectiveSongRating(SongEntry song)
         {

@@ -1,5 +1,4 @@
 using System;
-using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
@@ -23,9 +22,17 @@ namespace YARG.RemoteLibrary
         private readonly RemoteLibrarySettings _settings;
         public AuthorizedVideoAcquisition(RemoteLibrarySettings settings) { _settings = settings; }
 
-        private readonly ConcurrentDictionary<(string Identity, bool Fast), (Uri Url, DateTime Expiration)> _previewUrls = new();
+        private const int PreviewCacheCapacity = 64;
         private readonly object _previewResolverGate = new();
-        private readonly Dictionary<(string Identity, bool Fast), Task<Uri>> _previewResolvers = new();
+        private readonly Dictionary<(string VideoId, bool Fast), (Uri Url, DateTime Expiration)> _previewUrls = new();
+        private readonly Dictionary<(string VideoId, bool Fast), PreviewLookup> _previewResolvers = new();
+
+        private sealed class PreviewLookup
+        {
+            public readonly CancellationTokenSource Cancellation = new();
+            public Task<Uri> Task;
+            public int Waiters;
+        }
 
         public async Task WarmPreview(RemoteTrack track, string directory, CancellationToken token)
         {
@@ -74,9 +81,13 @@ namespace YARG.RemoteLibrary
             await StreamRemotePreview(track, directory, false, onFrames, token);
         }
 
-        private bool UseFastPreviewClient(RemoteTrack track) =>
-            string.IsNullOrWhiteSpace(_settings.YtDlpCookiesFile) &&
-            (!_previewUrls.TryGetValue((track.Identity, false), out var fallback) || fallback.Expiration <= DateTime.UtcNow);
+        private bool UseFastPreviewClient(RemoteTrack track)
+        {
+            if (!string.IsNullOrWhiteSpace(_settings.YtDlpCookiesFile)) return false;
+            lock (_previewResolverGate)
+                return !_previewUrls.TryGetValue((track.VideoId, false), out var fallback) ||
+                    fallback.Expiration <= DateTime.UtcNow;
+        }
 
         private static bool IsPreviewLookupFailure(Exception exception) =>
             exception is IOException or InvalidDataException or TimeoutException;
@@ -98,7 +109,12 @@ namespace YARG.RemoteLibrary
             }
             catch (Exception ex) when (IsPreviewLookupFailure(ex))
             {
-                _previewUrls.TryRemove((track.Identity, fast), out _);
+                lock (_previewResolverGate)
+                {
+                    var key = (track.VideoId, fast);
+                    if (_previewUrls.TryGetValue(key, out var cached) && ReferenceEquals(cached.Url, url))
+                        _previewUrls.Remove(key);
+                }
                 // FFmpeg can include the signed media URL in its error output.
                 throw new IOException("The preview audio stream could not be opened or decoded.");
             }
@@ -113,43 +129,92 @@ namespace YARG.RemoteLibrary
                 "-flush_packets", "1", "-f", "f32le", "pipe:1"
             });
             await WorkerProcess.Run(_settings.FfmpegPath, arguments, directory, null, null, token, 20,
-                background: true, limitCpu: true, mediaWorker: true, onAudioFrames: onFrames);
+                background: true, limitCpu: true, mediaWorker: true, onAudioFrames: onFrames, audioFrameSize: sizeof(float) * PreviewChannels);
         }
 
         private async Task<Uri> ResolvePreviewUrl(RemoteTrack track, string directory, bool fast, CancellationToken token)
         {
-            var key = (track.Identity, fast);
-            if (_previewUrls.TryGetValue(key, out var cached) && cached.Expiration > DateTime.UtcNow)
-                return cached.Url;
+            var key = (track.VideoId, fast);
+            token.ThrowIfCancellationRequested();
 
-            Task<Uri> resolver;
+            PreviewLookup lookup;
             lock (_previewResolverGate)
             {
-                if (!_previewResolvers.TryGetValue(key, out resolver) || resolver.IsCanceled || resolver.IsFaulted)
+                if (_previewUrls.TryGetValue(key, out var cached) && cached.Expiration > DateTime.UtcNow)
+                    return cached.Url;
+
+                if (!_previewResolvers.TryGetValue(key, out lookup))
                 {
-                    resolver = FetchPreviewUrl(track, directory, fast, token);
-                    _previewResolvers[key] = resolver;
-                    _ = resolver.ContinueWith(completed =>
+                    lookup = new PreviewLookup();
+                    var worker = lookup;
+                    _previewResolvers.Add(key, worker);
+                    worker.Task = Task.Run(async () =>
                     {
-                        if (completed.IsFaulted) _ = completed.Exception;
+                        var url = await FetchPreviewUrl(track, directory, fast, worker.Cancellation.Token).ConfigureAwait(false);
                         lock (_previewResolverGate)
                         {
-                            if (_previewResolvers.TryGetValue(key, out var current) && current == completed)
-                                _previewResolvers.Remove(key);
+                            if (worker.Waiters > 0)
+                                CachePreviewUrl(key, url);
                         }
-                    }, TaskScheduler.Default);
+                        return url;
+                    });
                 }
+                lookup.Waiters++;
             }
-            var cancelled = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
-            using var registration = token.Register(() => cancelled.TrySetResult(true));
-            await Task.WhenAny(resolver, cancelled.Task);
-            token.ThrowIfCancellationRequested();
-            return await resolver;
+
+            try
+            {
+                if (token.CanBeCanceled && !lookup.Task.IsCompleted)
+                {
+                    var cancelled = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+                    using var registration = token.Register(() => cancelled.TrySetResult(true));
+                    await Task.WhenAny(lookup.Task, cancelled.Task).ConfigureAwait(false);
+                }
+                token.ThrowIfCancellationRequested();
+                return await lookup.Task.ConfigureAwait(false);
+            }
+            finally
+            {
+                bool lastWaiter;
+                lock (_previewResolverGate)
+                {
+                    lastWaiter = --lookup.Waiters == 0;
+                    if (lastWaiter)
+                        _previewResolvers.Remove(key);
+                }
+                if (lastWaiter)
+                    _ = StopPreviewLookup(lookup);
+            }
+        }
+
+        private static async Task StopPreviewLookup(PreviewLookup lookup)
+        {
+            using var cancellation = lookup.Cancellation;
+            if (!lookup.Task.IsCompleted) cancellation.Cancel();
+            try { await lookup.Task.ConfigureAwait(false); }
+            catch (Exception) { /* Each active waiter handles its own result. */ }
+        }
+
+        private void CachePreviewUrl((string VideoId, bool Fast) key, Uri url)
+        {
+            if (_previewUrls.Count == PreviewCacheCapacity && !_previewUrls.ContainsKey(key))
+            {
+                var oldest = default((string VideoId, bool Fast));
+                var expiry = DateTime.MaxValue;
+                foreach (var entry in _previewUrls)
+                {
+                    if (entry.Value.Expiration >= expiry) continue;
+                    oldest = entry.Key;
+                    expiry = entry.Value.Expiration;
+                }
+                _previewUrls.Remove(oldest);
+            }
+            _previewUrls[key] = (url, DateTime.UtcNow.AddMinutes(5));
         }
 
         private async Task<Uri> FetchPreviewUrl(RemoteTrack track, string directory, bool fast, CancellationToken token)
         {
-            var arguments = new System.Collections.Generic.List<string>
+            var arguments = new List<string>
             {
                 "--ignore-config", "--no-playlist", "--no-warnings", "--skip-download", "--socket-timeout", "8",
                 "--retries", "0", "--format", "bestaudio[protocol=https]",
@@ -178,8 +243,6 @@ namespace YARG.RemoteLibrary
             if (parts.Length != 2 || parts[0] != track.VideoId ||
                 !Uri.TryCreate(parts[1], UriKind.Absolute, out var url) || !IsPreviewMediaUrl(url))
                 throw new InvalidDataException("YouTube did not provide an HTTPS audio stream for the selected video.");
-            if (_previewUrls.Count >= 64) _previewUrls.Clear();
-            _previewUrls[(track.Identity, fast)] = (url, DateTime.UtcNow.AddMinutes(5));
             return url;
         }
 
@@ -203,7 +266,7 @@ namespace YARG.RemoteLibrary
                 throw new InvalidOperationException("Download permission is required. Enable it only for videos you are authorized to download.");
             string resolvedId = null;
             var height = NormalizeVideoHeight(maxHeight == 0 ? _settings.VideoMaxHeight : maxHeight).ToString(CultureInfo.InvariantCulture);
-            var arguments = new System.Collections.Generic.List<string>
+            var arguments = new List<string>
             {
                 "--ignore-config", "--no-playlist", "--progress", "--newline", "--no-warnings", "--no-simulate",
                 "--progress-delta", "0.25",

@@ -1,6 +1,6 @@
 # Implementation and verification status
 
-This native development branch has compiled a real Unity Linux player in GitHub Actions; it is not a finished release. The final objective is only partially verified: real inference and normal song loading have been exercised on Linux; an authorized exact-ID remote media import also passed. Unity gameplay/UI, playback synchronization and GPU execution remain unverified.
+This is a chronological record of development and verification on earlier revisions. See [README.md](README.md) for current test commands and the pre-submission Unity checks.
 
 ## Phase 1 — repository audit and architecture
 
