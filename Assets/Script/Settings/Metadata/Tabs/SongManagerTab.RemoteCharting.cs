@@ -20,6 +20,7 @@ namespace YARG.Settings.Metadata
     {
         private static GameObject _chartButtonPrefab;
         private static GameObject _chartTextPrefab;
+        private GameObject _chartStatusRow;
         private TextMeshProUGUI _chartStatus;
         private string _chartStatusText = "";
         private CancellationTokenSource _chartOperation;
@@ -28,7 +29,8 @@ namespace YARG.Settings.Metadata
         {
             _chartButtonPrefab ??= Addressables.LoadAssetAsync<GameObject>("SettingTab/Button").WaitForCompletion();
             _chartTextPrefab ??= Addressables.LoadAssetAsync<GameObject>("SettingTab/Text").WaitForCompletion();
-            _chartStatus = Object.Instantiate(_chartTextPrefab, container).GetComponentInChildren<TextMeshProUGUI>();
+            _chartStatusRow = Object.Instantiate(_chartTextPrefab, container);
+            _chartStatus = _chartStatusRow.GetComponentInChildren<TextMeshProUGUI>();
             ShowChartStatus(_chartStatusText);
 
             void Button(string label, Action action)
@@ -59,11 +61,11 @@ namespace YARG.Settings.Metadata
                 Button("Cancel charting setup operation", () => _chartOperation?.Cancel());
 
             var destination = settings.SharedSongFolder;
-            Button("Import destination: " + (string.IsNullOrEmpty(destination) ? "YARG managed storage" : destination),
+            Button("Import destination: " + (string.IsNullOrEmpty(destination) ? "YARG managed storage" : FolderLabel(destination)),
                 () => FileExplorerHelper.OpenFolder(runtime.Queue.SongsRoot));
             foreach (var folder in SettingsManager.Settings.SongFolders.Distinct())
             {
-                Button("Use scanned folder: " + folder, () =>
+                Button("Use scanned folder: " + FolderLabel(folder), () =>
                 {
                     runtime.SetSharedSongFolder(folder);
                     ShowChartStatus("New imports will go to " + runtime.Queue.SongsRoot + ".");
@@ -206,7 +208,19 @@ namespace YARG.Settings.Metadata
         private void ShowChartStatus(string message)
         {
             _chartStatusText = message;
-            if (_chartStatus != null) _chartStatus.text = PlainText(message);
+            if (_chartStatus != null)
+            {
+                _chartStatusRow.SetActive(!string.IsNullOrEmpty(message));
+                _chartStatus.text = PlainText(message);
+            }
+        }
+
+        private static string FolderLabel(string folder)
+        {
+            var path = folder.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+            var parent = Path.GetDirectoryName(path);
+            var label = string.IsNullOrEmpty(parent) ? folder : Path.Combine(Path.GetFileName(parent), Path.GetFileName(path));
+            return label.Length > 48 ? "…" + label.Substring(label.Length - 47) : label;
         }
 
         private static string PlainText(string value) => (value ?? "").Replace("<", "‹").Replace(">", "›");

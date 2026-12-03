@@ -821,19 +821,23 @@ namespace YARG.Gameplay
 
         private void Update()
         {
+            double time = GameManager.GetAudioPlaybackTime(GameManager.SongTime);
+            if (!_videoSeeking && _source == VenueSource.Song && _videoEndTime > 0)
+                _videoPlayer.SynchronizeSourceTime(time + _videoStartTime);
+
             if (_videoDiagnostics && _type == BackgroundType.Video && Time.unscaledTime >= _nextVideoDiagnostic)
             {
                 _nextVideoDiagnostic = Time.unscaledTime + 5f;
                 var texture = _videoPlayer.targetTexture;
                 YargLogger.LogInfo("[SongVideo] " + JsonConvert.SerializeObject(new
                 {
-                    songSeconds = GameManager.GetAudioPlaybackTime(GameManager.SongTime),
+                    songSeconds = time,
                     videoSeconds = _videoPlayer.presentedTime,
                     reportedVideoSeconds = _videoPlayer.time,
                     offsetSeconds = _videoStartTime,
                     speed = _videoPlayer.playbackSpeed,
                     paused = _videoPlayer.isPaused,
-                    seeking = _videoSeeking,
+                    seeking = _videoSeeking || _videoPlayer.isResynchronizing,
                     started = _videoStarted,
                     width = texture != null ? texture.width : 0,
                     height = texture != null ? texture.height : 0
@@ -842,9 +846,6 @@ namespace YARG.Gameplay
             if (_videoSeeking)
                 return;
 
-            double time = GameManager.GetAudioPlaybackTime(GameManager.SongTime);
-            if (_source == VenueSource.Song && _videoEndTime > 0)
-                _videoPlayer.SynchronizeSourceTime(time + _videoStartTime);
             // Start video
             if (!_videoStarted)
             {

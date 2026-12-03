@@ -28,7 +28,13 @@ public class YargVideoPlayer : MonoBehaviour
     private bool _isLooping = false;
     private bool _playerEnabled = true;
     private bool _preparing;
+    private const double MaximumUnityClockDrift = 0.5;
+    private const double UnityClockCorrectionInterval = 1;
     private double _unityPresentedTime = -1;
+    private double _unitySeekDeadline;
+    private double _nextClockCorrection;
+
+    public bool isResynchronizing => Time.realtimeSinceStartupAsDouble < _unitySeekDeadline;
 
     // Unity's time getter can retain the last seek position while video is
     // playing. Diagnostics use the frameReady presentation index instead.
@@ -123,6 +129,7 @@ public class YargVideoPlayer : MonoBehaviour
                 return;
             }
 #endif
+            _unitySeekDeadline = Time.realtimeSinceStartupAsDouble + 2;
             _unityVideoPlayer.time = value;
         }
     }
@@ -197,6 +204,8 @@ public class YargVideoPlayer : MonoBehaviour
     {
         _preparing = true;
         _unityPresentedTime = -1;
+        _unitySeekDeadline = 0;
+        _nextClockCorrection = 0;
 #if VLC_SUPPORTED
         if (_usingVLC && _vlcPlayer != null)
         {
@@ -216,12 +225,9 @@ public class YargVideoPlayer : MonoBehaviour
         _unityVideoPlayer.renderMode = VideoRenderMode.RenderTexture;
         _unityVideoPlayer.aspectRatio = VideoAspectRatio.FitInside;
         _unityVideoPlayer.timeReference = VideoTimeReference.Freerun;
-        if (Environment.GetEnvironmentVariable("YARG_VIDEO_DIAGNOSTICS") == "1")
-        {
-            _unityVideoPlayer.sendFrameReadyEvents = true;
-            _unityVideoPlayer.frameReady -= OnUnityFrameReady;
-            _unityVideoPlayer.frameReady += OnUnityFrameReady;
-        }
+        _unityVideoPlayer.frameReady -= OnUnityFrameReady;
+        _unityVideoPlayer.frameReady += OnUnityFrameReady;
+        _unityVideoPlayer.sendFrameReadyEvents = Environment.GetEnvironmentVariable("YARG_VIDEO_DIAGNOSTICS") == "1";
         // (Re)wire native events idempotently so per-song Prepare() calls on a persisted
         // player don't stack seekCompleted handlers. OnUnityVideoPrepared self-unregisters
         // after the first fire; seekCompleted stays attached for every seek.
@@ -305,6 +311,16 @@ public class YargVideoPlayer : MonoBehaviour
 #if VLC_SUPPORTED
     private void TryInitializeVLC()
     {
+#if UNITY_STANDALONE_LINUX || UNITY_EDITOR_LINUX
+        if (SystemInfo.graphicsDeviceType == UnityEngine.Rendering.GraphicsDeviceType.OpenGLCore &&
+            SystemInfo.graphicsDeviceName.IndexOf("llvmpipe", StringComparison.OrdinalIgnoreCase) >= 0)
+        {
+            YargLogger.LogInfo("[YargVideoPlayer] Using Unity VideoPlayer for software OpenGL. VLC rejects the software rasterizer.");
+            if (_vlcPlayer != null) _vlcPlayer.enabled = false;
+            SwitchToVideoPlayerFallback();
+            return;
+        }
+#endif
         try
         {
             _vlcPlayer.enabled = true;
@@ -399,9 +415,27 @@ public class YargVideoPlayer : MonoBehaviour
 #if VLC_SUPPORTED
         if (_usingVLC) return;
 #endif
+        if (!_unityVideoPlayer.isPrepared) return;
         if (_unityVideoPlayer.timeReference != VideoTimeReference.ExternalTime)
+        {
             _unityVideoPlayer.timeReference = VideoTimeReference.ExternalTime;
-        _unityVideoPlayer.externalReferenceTime = Math.Max(0, sourceTime);
+            _unityVideoPlayer.sendFrameReadyEvents = true;
+            if (_unityVideoPlayer.canSetSkipOnDrop) _unityVideoPlayer.skipOnDrop = true;
+        }
+
+        var targetTime = Math.Max(0, sourceTime);
+        _unityVideoPlayer.externalReferenceTime = targetTime;
+        var now = Time.realtimeSinceStartupAsDouble;
+
+        // Some Unity video backends keep advancing at the original clock after
+        // a late prepare. Compare the presented frame and correct persistent drift.
+        if (!_unityVideoPlayer.isPlaying || !_unityVideoPlayer.canSetTime || _unityPresentedTime < 0 ||
+            isResynchronizing || now < _nextClockCorrection || targetTime >= _unityVideoPlayer.length)
+            return;
+        if (Math.Abs(_unityPresentedTime - targetTime) <= MaximumUnityClockDrift) return;
+
+        _nextClockCorrection = now + UnityClockCorrectionInterval;
+        time = targetTime;
     }
 
     private void OnUnityFrameReady(VideoPlayer player, long frameIndex)
@@ -420,6 +454,7 @@ public class YargVideoPlayer : MonoBehaviour
 
     private void OnUnitySeekCompleted(VideoPlayer vp)
     {
+        _unitySeekDeadline = 0;
         seekCompleted?.Invoke(this);
     }
 
