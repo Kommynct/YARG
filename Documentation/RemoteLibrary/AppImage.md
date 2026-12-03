@@ -22,9 +22,11 @@ A successful build uploads an Actions artifact containing:
 - `SHA256SUMS` and `BUILD-INFO.json` identifying the actual source revision.
 - A matching corresponding-source archive for YARG/Core and the redistributed distro libraries/tools, with package versions and notices, plus the exact VLC 4 source and runtime build information.
 
-The AppImage includes the game, generic chart adapter assets, Node/npm, yt-dlp, FFmpeg/FFprobe and VLC playback libraries/plugins. Chart-model weights and the separately licensed Autochart engine are not embedded; use the native plugin/model management after starting the game. Python 3.11+ and git are host prerequisites for the downloader zipapp and on-demand source/runtime installation. Linux graphics/audio drivers remain provided by the host; glibc, GPU drivers, libstdc++ and libgcc are not overridden by bundled copies. This avoids breaking the test machine's Mesa/NVIDIA stack.
+The AppImage includes the game, generic chart adapter assets, Node/npm, yt-dlp, FFmpeg/FFprobe and VLC playback libraries/plugins. Chart-model weights and the separately licensed Autochart engine are not embedded; use the native plugin/model management after starting the game. Python 3.11+ and git are host prerequisites for the downloader zipapp and on-demand source/runtime installation. Linux graphics/audio drivers remain provided by the host; glibc, GPU drivers, Wayland client libraries, libstdc++ and libgcc come from the host so the graphics stack uses compatible versions.
 
 Download/extract the artifact, check `sha256sum -c SHA256SUMS`, make the AppImage executable, and launch it. If FUSE is unavailable, use `./YARG-RemoteLibrary-<commit>-x86_64.AppImage --appimage-extract-and-run`.
+
+AppImage launches use Unity's native Wayland backend in a Wayland session. If XWayland is needed for troubleshooting, launch with `SDL_VIDEODRIVER=x11`.
 
 The workflow's `--yarg-package-check` verifies package contents and helper startup without launching gameplay. Passing this check is not proof of frame-perfect video synchronization, UI navigation or inference quality. Those require a separate actual gameplay test. A workflow stopped at activation has not built an AppImage; no substitute or placeholder game is uploaded.
 
