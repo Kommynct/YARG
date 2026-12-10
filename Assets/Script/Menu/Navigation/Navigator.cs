@@ -5,6 +5,7 @@ using Cysharp.Threading.Tasks;
 using TMPro;
 using UnityEngine;
 using UnityEngine.InputSystem;
+using UnityEngine.EventSystems;
 using YARG.Core;
 using YARG.Core.Input;
 using YARG.Input;
@@ -261,6 +262,16 @@ namespace YARG.Menu.Navigation
             return null;
         }
 
+        private static bool EditingOtherTextField()
+        {
+            var selected = EventSystem.current?.currentSelectedGameObject;
+            if (selected == null)
+                return false;
+
+            var field = selected.GetComponentInParent<TMP_InputField>();
+            return field != null && field.isFocused && !IsRegisteredSearchField(field);
+        }
+
         private bool KeyboardCaptureActive()
         {
             return InputControlBindingHelper.Instance != null &&
@@ -332,7 +343,7 @@ namespace YARG.Menu.Navigation
             }
 
             if (ctrl && !alt && keyboard.vKey.wasPressedThisFrame && search is { } pasteTarget &&
-                !pasteTarget.Field.isFocused)
+                !pasteTarget.Field.isFocused && !EditingOtherTextField())
             {
                 string text = GUIUtility.systemCopyBuffer;
                 if (!string.IsNullOrEmpty(text))
@@ -344,6 +355,9 @@ namespace YARG.Menu.Navigation
                 }
                 return;
             }
+
+            if (EditingOtherTextField())
+                return;
 
             if (keyboard.escapeKey.wasPressedThisFrame)
             {
@@ -488,6 +502,9 @@ namespace YARG.Menu.Navigation
             var keyboard = Keyboard.current;
             if (keyboard == null || keyboard.ctrlKey.isPressed ||
                 keyboard.altKey.isPressed || (keyboard.leftMetaKey.isPressed || keyboard.rightMetaKey.isPressed))
+                return;
+
+            if (EditingOtherTextField())
                 return;
 
             MarkDesktopInput(true);
