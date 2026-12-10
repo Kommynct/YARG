@@ -373,20 +373,19 @@ namespace YARG.Menu.Navigation
                 return;
             }
 
-            var activeLibrary = ActiveDesktopLibrary();
-            if (activeLibrary != null)
+            bool paging = keyboard.pageUpKey.wasPressedThisFrame || keyboard.pageDownKey.wasPressedThisFrame;
+            bool edge = !(search?.Field.isFocused ?? false) &&
+                (keyboard.homeKey.wasPressedThisFrame || keyboard.endKey.wasPressedThisFrame);
+            if (paging || edge)
             {
-                if (keyboard.pageUpKey.wasPressedThisFrame || keyboard.pageDownKey.wasPressedThisFrame)
+                var activeLibrary = ActiveDesktopLibrary();
+                if (activeLibrary != null)
                 {
-                    activeLibrary.DesktopNavigatePage(keyboard.pageDownKey.wasPressedThisFrame ? 10 : -10);
-                    MarkDesktopInput(true);
-                    return;
-                }
+                    if (paging)
+                        activeLibrary.DesktopNavigatePage(keyboard.pageDownKey.wasPressedThisFrame ? 10 : -10);
+                    else
+                        activeLibrary.DesktopNavigateEdge(keyboard.endKey.wasPressedThisFrame);
 
-                if (!(search?.Field.isFocused ?? false) &&
-                    (keyboard.homeKey.wasPressedThisFrame || keyboard.endKey.wasPressedThisFrame))
-                {
-                    activeLibrary.DesktopNavigateEdge(keyboard.endKey.wasPressedThisFrame);
                     MarkDesktopInput(true);
                     return;
                 }
