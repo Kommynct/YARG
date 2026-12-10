@@ -128,8 +128,8 @@ namespace YARG.Menu.Navigation
             }
 
             if ((chord.Mods & (Modifiers.Ctrl | Modifiers.Alt | Modifiers.Meta)) == 0 &&
-                chord.MainKey != Key.Enter &&
-                chord.MainKey is not (>= Key.F1 and <= Key.F12))
+                chord.MainKey is not (Key.Enter or Key.NumpadEnter or
+                    (>= Key.F1 and <= Key.F12)))
             {
                 error = "Plain letters and other typing keys are reserved. Use Ctrl, Alt or Super.";
                 return false;
@@ -352,6 +352,11 @@ namespace YARG.Menu.Navigation
         {
             Load();
             if (keyboard == null) return false;
+
+            // AltGr may be needed for actual text input on non-US layouts.
+            if (searchFocused && keyboard.rightAltKey.isPressed)
+                return false;
+
             Modifiers mods = CurrentModifiers(keyboard);
 
             foreach (var control in keyboard.allKeys)
@@ -370,7 +375,7 @@ namespace YARG.Menu.Navigation
                 {
                     var chord = Resolved[i];
                     if (chord.MainKey != key || chord.Mods != mods ||
-                        (hasSearchQuery && key == Key.Enter) ||
+                        (hasSearchQuery && key is Key.Enter or Key.NumpadEnter) ||
                         (searchFocused && IsTextEditingShortcut(chord)))
                         continue;
 
