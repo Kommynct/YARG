@@ -33,28 +33,28 @@ namespace YARG.Menu.Navigation
 
         private readonly struct Chord : IEquatable<Chord>
         {
-            public readonly Key Key;
+            public readonly Key MainKey;
             public readonly Modifiers Mods;
 
             public Chord(Key key, Modifiers mods)
             {
-                Key = key;
+                MainKey = key;
                 Mods = mods;
             }
 
-            public bool Equals(Chord other) => Key == other.Key && Mods == other.Mods;
+            public bool Equals(Chord other) => MainKey == other.MainKey && Mods == other.Mods;
             public override bool Equals(object obj) => obj is Chord other && Equals(other);
-            public override int GetHashCode() => ((int)Key << 4) ^ (int)Mods;
+            public override int GetHashCode() => ((int)MainKey << 4) ^ (int)Mods;
 
             public override string ToString()
             {
-                if (Key == Key.None) return string.Empty;
+                if (MainKey == Key.None) return string.Empty;
                 string result = string.Empty;
                 if ((Mods & Modifiers.Ctrl) != 0) result += "Ctrl+";
                 if ((Mods & Modifiers.Alt) != 0) result += "Alt+";
                 if ((Mods & Modifiers.Shift) != 0) result += "Shift+";
                 if ((Mods & Modifiers.Meta) != 0) result += "Super+";
-                return result + Key;
+                return result + MainKey;
             }
         }
 
@@ -106,13 +106,13 @@ namespace YARG.Menu.Navigation
         private static bool IsAllowed(Chord chord, DesktopShortcutAction action, out string error)
         {
             error = null;
-            if (chord.Key == Key.None)
+            if (chord.MainKey == Key.None)
             {
                 error = "Choose a key.";
                 return false;
             }
 
-            if (IsModifier(chord.Key))
+            if (IsModifier(chord.MainKey))
             {
                 if (chord.Mods == Modifiers.None)
                     return true;
@@ -121,21 +121,21 @@ namespace YARG.Menu.Navigation
                 return false;
             }
 
-            if (chord.Key is Key.Escape or Key.Tab or Key.Backspace or Key.Delete)
+            if (chord.MainKey is Key.Escape or Key.Tab or Key.Backspace or Key.Delete)
             {
                 error = "Escape, Tab, Backspace and Delete remain reserved.";
                 return false;
             }
 
             if ((chord.Mods & (Modifiers.Ctrl | Modifiers.Alt | Modifiers.Meta)) == 0 &&
-                chord.Key != Key.Enter &&
-                chord.Key is not (>= Key.F1 and <= Key.F12))
+                chord.MainKey != Key.Enter &&
+                chord.MainKey is not (>= Key.F1 and <= Key.F12))
             {
                 error = "Plain letters and other typing keys are reserved. Use Ctrl, Alt or Super.";
                 return false;
             }
 
-            if (chord.Key == Key.F && chord.Mods == Modifiers.Ctrl &&
+            if (chord.MainKey == Key.F && chord.Mods == Modifiers.Ctrl &&
                 action != DesktopShortcutAction.FocusSearch)
             {
                 error = "Ctrl+F is reserved for focusing search.";
@@ -199,7 +199,7 @@ namespace YARG.Menu.Navigation
             Load();
             for (int i = 0; i < Entries.Length; i++)
                 if (Entries[i].Action == action)
-                    return Resolved[i].Key == Key.None ? "Unbound" : Resolved[i].ToString();
+                    return Resolved[i].MainKey == Key.None ? "Unbound" : Resolved[i].ToString();
             return "Unbound";
         }
 
@@ -214,13 +214,13 @@ namespace YARG.Menu.Navigation
 
         private static bool Assign(DesktopShortcutAction action, Chord chord, out string error)
         {
-            if (chord.Key != Key.None && !IsAllowed(chord, action, out error))
+            if (chord.MainKey != Key.None && !IsAllowed(chord, action, out error))
                 return false;
 
             Load();
             for (int i = 0; i < Entries.Length; i++)
             {
-                if (Entries[i].Action != action && chord.Key != Key.None &&
+                if (Entries[i].Action != action && chord.MainKey != Key.None &&
                     Resolved[i].Equals(chord))
                 {
                     error = "Already assigned to " + Entries[i].Label + ".";
@@ -343,7 +343,7 @@ namespace YARG.Menu.Navigation
         private static bool IsTextEditingShortcut(Chord chord)
         {
             if ((chord.Mods & Modifiers.Ctrl) == 0) return false;
-            return chord.Key is Key.A or Key.C or Key.V or Key.X or Key.Z or Key.Y
+            return chord.MainKey is Key.A or Key.C or Key.V or Key.X or Key.Z or Key.Y
                 or Key.LeftArrow or Key.RightArrow or Key.Home or Key.End;
         }
 
@@ -369,7 +369,7 @@ namespace YARG.Menu.Navigation
                 for (int i = 0; i < Entries.Length; i++)
                 {
                     var chord = Resolved[i];
-                    if (chord.Key != key || chord.Mods != mods ||
+                    if (chord.MainKey != key || chord.Mods != mods ||
                         (hasSearchQuery && key == Key.Enter) ||
                         (searchFocused && IsTextEditingShortcut(chord)))
                         continue;
@@ -391,7 +391,7 @@ namespace YARG.Menu.Navigation
                     for (int i = 0; i < Entries.Length; i++)
                     {
                         var chord = Resolved[i];
-                        if (chord.Key == key && chord.Mods == Modifiers.None &&
+                        if (chord.MainKey == key && chord.Mods == Modifiers.None &&
                             invoke(Entries[i].Action))
                             return true;
                     }
