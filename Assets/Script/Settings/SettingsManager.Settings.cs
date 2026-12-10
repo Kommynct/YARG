@@ -72,6 +72,8 @@ namespace YARG.Settings
 
             public Dictionary<string, HUDPositionProfile> HUDPositionProfiles = new();
 
+            public Dictionary<string, string> KeyboardMenuShortcuts = new();
+
             private static MetronomeSample? _previousMetronomeSound;
 
             #endregion
