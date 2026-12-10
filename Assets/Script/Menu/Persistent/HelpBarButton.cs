@@ -109,10 +109,11 @@ namespace YARG.Menu.Persistent
             _holdTracker?.ClearEvents();
             _buttonHoldFill.fillAmount = 0f;
 
+            // Button Text is a child of Button Image. Hiding the icon also hides
+            // that text, so render the shortcut on the independent label instead.
             _buttonImage.gameObject.SetActive(false);
-            _buttonText.gameObject.SetActive(true);
-            _buttonLabel.text = label;
-            _buttonText.text = shortcut;
+            _buttonText.gameObject.SetActive(false);
+            _buttonLabel.text = label + "\n<size=85%><color=#E5E8F2>" + shortcut + "</color></size>";
 
             _defaultState = ButtonState.NONE;
             _currentState = ButtonState.NONE;
