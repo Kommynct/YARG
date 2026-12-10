@@ -1,6 +1,5 @@
 using System;
 using System.Collections.Generic;
-using System.Linq;
 using Cysharp.Text;
 using UnityEngine;
 using UnityEngine.InputSystem;
@@ -54,21 +53,12 @@ namespace YARG.Input
 
         private static HashSet<InputDevice> _registeredDevices = new();
 
-        private static DefaultKeyboardMenuBindings _defaultKeyboardMenuBindings;
-
         // We do this song and dance of tracking focus changes manually rather than setting
         // InputSettings.backgroundBehavior to IgnoreFocus, so that input is still (largely) disabled when unfocused
         // but devices are not removed only to be re-added when coming back into focus
         private static bool _gameFocused;
         private static bool _focusChanged;
         private static HashSet<InputDevice> _backgroundDisabledDevices = new();
-
-        private static bool HasProfileWithKeyboard =>
-            PlayerContainer.Players
-                .Where(p => p.InputsEnabled)
-                .SelectMany(p => p.Bindings.InputDevices)
-                .OfType<Keyboard>()
-                .Any();
 
         public static void Initialize()
         {
@@ -82,8 +72,6 @@ namespace YARG.Input
             _gameFocused = Application.isFocused;
             Application.focusChanged += OnFocusChange;
             InputSystem.onDeviceChange += OnDeviceChange;
-
-            _defaultKeyboardMenuBindings = new DefaultKeyboardMenuBindings();
 
             // Notify of all current devices
             ToastManager.ToastInformation("Devices found: " + (Microphone.devices.Length + InputSystem.devices.Count));
@@ -111,9 +99,6 @@ namespace YARG.Input
 
         public static void Destroy()
         {
-            _defaultKeyboardMenuBindings?.Dispose();
-            _defaultKeyboardMenuBindings = null;
-
             InputSystem.onEvent -= OnEvent;
 
             InputSystem.onBeforeUpdate -= OnBeforeUpdate;
@@ -125,8 +110,6 @@ namespace YARG.Input
         public static void RegisterPlayer(YargPlayer player)
         {
             player.MenuInput += OnMenuInput;
-            player.Bindings.DeviceAdded += OnPlayerBindingDeviceAdded;
-            player.Bindings.DeviceRemoved += OnPlayerBindingDeviceRemoved;
 
             foreach (var device in player.Bindings.InputDevices)
             {
@@ -135,18 +118,12 @@ namespace YARG.Input
                     YargLogger.LogFormatError("Player already registered with device: {0}", device);
                 }
 
-                if (device is Keyboard)
-                {
-                    _defaultKeyboardMenuBindings.Disable();
-                }
             }
         }
 
         public static void UnregisterPlayer(YargPlayer player)
         {
             player.MenuInput -= OnMenuInput;
-            player.Bindings.DeviceAdded -= OnPlayerBindingDeviceAdded;
-            player.Bindings.DeviceRemoved -= OnPlayerBindingDeviceRemoved;
 
             foreach (var device in player.Bindings.InputDevices)
             {
@@ -156,26 +133,6 @@ namespace YARG.Input
                 }
             }
 
-            if (!HasProfileWithKeyboard)
-            {
-                _defaultKeyboardMenuBindings?.Enable();
-            }
-        }
-
-        private static void OnPlayerBindingDeviceAdded(InputDevice device)
-        {
-            if (HasProfileWithKeyboard)
-            {
-                _defaultKeyboardMenuBindings.Disable();
-            }
-        }
-
-        private static void OnPlayerBindingDeviceRemoved(InputDevice device)
-        {
-            if (!HasProfileWithKeyboard)
-            {
-                _defaultKeyboardMenuBindings.Enable();
-            }
         }
 
         public static void OnMenuAction(MenuAction action, bool pressed)
