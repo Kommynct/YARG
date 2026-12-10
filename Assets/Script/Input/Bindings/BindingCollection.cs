@@ -201,6 +201,9 @@ namespace YARG.Input
             if (_bindings.Any((bind) => bind.Key == binding.Key || bind.Action == binding.Action))
                 throw new InvalidOperationException($"A binding already exists for binding {binding.Key} with action {binding.Action}!");
 
+            if (IsMenu && binding is ButtonBinding button)
+                button.IgnoreKeyboardInput = true;
+
             _bindings.Add(binding);
         }
 
