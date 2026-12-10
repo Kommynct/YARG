@@ -128,18 +128,46 @@ namespace YARG.Menu.Navigation
             public readonly TMP_InputField Field;
             public readonly Action Clear;
             public readonly Func<bool> HasQuery;
+            public readonly TMP_InputField.OnValidateInput PreviousValidator;
+            public readonly TMP_InputField.OnValidateInput FilterValidator;
+            public readonly bool PreviousSelectAll;
 
             public SearchTarget(TMP_InputField field, Action clear, Func<bool> hasQuery)
             {
                 Field = field;
                 Clear = clear;
                 HasQuery = hasQuery;
+                PreviousValidator = field.onValidateInput;
+                var previousValidator = PreviousValidator;
+                FilterValidator = (text, index, character) =>
+                    IsSpuriousMetaText(character) ? '\0' :
+                    previousValidator?.Invoke(text, index, character) ?? character;
+                PreviousSelectAll = field.onFocusSelectAll;
+                field.onFocusSelectAll = false;
+                field.onValidateInput = FilterValidator;
+            }
+
+            public void Restore()
+            {
+                if (Field == null) return;
+                if (Field.onValidateInput == FilterValidator)
+                    Field.onValidateInput = PreviousValidator;
+                Field.onFocusSelectAll = PreviousSelectAll;
             }
         }
 
         private static readonly List<SearchTarget> SearchTargets = new();
+
+        private static bool IsSpuriousMetaText(char character)
+        {
+            // Some Linux backends leak the Super keycode as text (LeftMeta=310=U+0136).
+            return Application.platform == RuntimePlatform.LinuxPlayer &&
+                (character == (char)KeyCode.LeftMeta || character == (char)KeyCode.RightMeta);
+        }
+
         private Keyboard _textKeyboard;
         private TMP_InputField _pendingSearchFocus;
+        private string _pendingSearchText = string.Empty;
         private bool _selectSearchText;
         private Key _heldKeyboardDirection = Key.None;
         private float _nextKeyboardRepeat;
@@ -154,7 +182,13 @@ namespace YARG.Menu.Navigation
 
         public static void UnregisterSearchField(TMP_InputField field)
         {
-            SearchTargets.RemoveAll(target => target.Field == null || target.Field == field);
+            for (int i = SearchTargets.Count - 1; i >= 0; i--)
+            {
+                var target = SearchTargets[i];
+                if (target.Field != null && target.Field != field) continue;
+                target.Restore();
+                SearchTargets.RemoveAt(i);
+            }
         }
 
         public static bool IsRegisteredSearchField(TMP_InputField field)
@@ -194,6 +228,9 @@ namespace YARG.Menu.Navigation
             InputManager.MenuInput -= ProcessInput;
             if (_textKeyboard != null)
                 _textKeyboard.onTextInput -= OnTextInput;
+            foreach (var target in SearchTargets)
+                target.Restore();
+            SearchTargets.Clear();
         }
 
         private void Update()
@@ -503,7 +540,7 @@ namespace YARG.Menu.Navigation
 
         private void OnTextInput(char character)
         {
-            if (char.IsControl(character) ||
+            if (char.IsControl(character) || IsSpuriousMetaText(character) ||
                 !Application.isFocused || ShouldBlockInputs() || KeyboardCaptureActive() ||
                 GlobalVariables.Instance == null || GlobalVariables.Instance.CurrentScene != SceneIndex.Menu)
                 return;
@@ -522,10 +559,11 @@ namespace YARG.Menu.Navigation
                 (character == ' ' && !search.HasQuery()))
                 return;
 
-            // Let TMP own all subsequent input. Defer activation to LateUpdate so the
-            // character that opened search cannot also be inserted by TMP.
-            search.Field.text += character;
+            // Defer the first character until the field is selected and activated.
+            if (_pendingSearchFocus != search.Field || _selectSearchText)
+                _pendingSearchText = string.Empty;
             _pendingSearchFocus = search.Field;
+            _pendingSearchText += character;
             _selectSearchText = false;
         }
 
@@ -536,7 +574,9 @@ namespace YARG.Menu.Navigation
                 return;
 
             bool selectAll = _selectSearchText;
+            string pendingText = _pendingSearchText;
             _pendingSearchFocus = null;
+            _pendingSearchText = string.Empty;
             _selectSearchText = false;
             if (!field.gameObject.activeInHierarchy)
                 return;
@@ -545,12 +585,15 @@ namespace YARG.Menu.Navigation
             field.ActivateInputField();
             if (selectAll)
             {
-                field.selectionAnchorPosition = 0;
-                field.selectionFocusPosition = field.text.Length;
+                field.selectionStringAnchorPosition = 0;
+                field.selectionStringFocusPosition = field.text.Length;
             }
             else
             {
-                field.caretPosition = field.text.Length;
+                field.MoveTextEnd(false);
+                if (pendingText.Length > 0)
+                    field.text += pendingText;
+                field.MoveTextEnd(false);
             }
         }
 
