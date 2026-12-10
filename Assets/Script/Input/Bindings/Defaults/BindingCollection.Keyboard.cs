@@ -223,24 +223,7 @@ namespace YARG.Input
 
         private bool SetDefaultMenuBindings(Keyboard keyboard)
         {
-            if (!IsMenu)
-                return false;
-
-            AddBinding(MenuAction.Start, keyboard.enterKey);
-            AddBinding(MenuAction.Select, keyboard.backspaceKey);
-
-            AddBinding(MenuAction.Green, keyboard.digit1Key);
-            AddBinding(MenuAction.Red, keyboard.digit2Key);
-            AddBinding(MenuAction.Yellow, keyboard.digit3Key);
-            AddBinding(MenuAction.Blue, keyboard.digit4Key);
-            AddBinding(MenuAction.Orange, keyboard.digit5Key);
-
-            AddBinding(MenuAction.Up, keyboard.upArrowKey);
-            AddBinding(MenuAction.Down, keyboard.downArrowKey);
-            AddBinding(MenuAction.Left, keyboard.leftArrowKey);
-            AddBinding(MenuAction.Right, keyboard.rightArrowKey);
-
-            return true;
+            return false;
         }
     }
 }
