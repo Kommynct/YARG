@@ -22,19 +22,16 @@ namespace YARG.Menu.Navigation
             // We can't use the "OnSelect" event because for some reason it isn't called
             // if the user reselected the input field after pressing enter.
 
-            if (_textFocused == _textField.isFocused)
+            _textFocused = _textField.isFocused;
+            bool shouldDisableNavigation = _textFocused &&
+                !Navigator.IsRegisteredSearchField(_textField);
+            if (shouldDisableNavigation == _navPushed)
                 return;
 
-            _textFocused = _textField.isFocused;
-
-            if (_textFocused)
-            {
+            if (shouldDisableNavigation)
                 DisableInputs();
-            }
             else
-            {
                 EnableInputs();
-            }
         }
 
         private void DisableInputs()
