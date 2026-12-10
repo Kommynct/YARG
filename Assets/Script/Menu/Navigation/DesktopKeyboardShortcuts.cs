@@ -383,7 +383,8 @@ namespace YARG.Menu.Navigation
                 {
                     var chord = Resolved[i];
                     if (chord.MainKey != key || chord.Mods != mods ||
-                        (hasSearchQuery && key is Key.Enter or Key.NumpadEnter) ||
+                        (hasSearchQuery && chord.Mods == Modifiers.None &&
+                            key is Key.Enter or Key.NumpadEnter) ||
                         (searchFocused && IsTextEditingShortcut(chord)))
                         continue;
 
