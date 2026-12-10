@@ -190,6 +190,8 @@ namespace YARG.Input
 
     public class ButtonBinding : ControlBinding<float, SingleButtonBinding>
     {
+        public bool IgnoreKeyboardInput { get; set; }
+
         protected const long DEBOUNCE_DEFAULT = 5;
 
         protected DebounceTimer<bool> _debounceTimer = new()
@@ -246,10 +248,13 @@ namespace YARG.Input
 
         protected override void OnStateChanged(SingleButtonBinding binding, double time)
         {
+            if (IgnoreKeyboardInput && binding.Control.device is Keyboard)
+                return;
+
             bool state = binding.IsPressed;
             foreach (var other in _bindings)
             {
-                if (other == binding)
+                if (other == binding || (IgnoreKeyboardInput && other.Control.device is Keyboard))
                     continue;
 
                 other.UpdateDebounce(time);
@@ -287,6 +292,9 @@ namespace YARG.Input
             bool collectiveState = false;
             foreach (var binding in _bindings)
             {
+                if (IgnoreKeyboardInput && binding.Control.device is Keyboard)
+                    continue;
+
                 binding.UpdateDebounce(updateTime);
                 collectiveState |= binding.IsPressed;
             }
