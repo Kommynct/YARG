@@ -114,6 +114,8 @@ namespace YARG.Menu.Settings.AllSettings
                 resultObject.Initialize(result.LocalizedName, result.Tab, result.Index, result.IsAdvanced);
                 navGroup.AddNavigatable(resultObject);
             }
+
+            SettingsMenu.Instance.NotifySearchResultsReady(query);
         }
 
         public void OnDestroy()
