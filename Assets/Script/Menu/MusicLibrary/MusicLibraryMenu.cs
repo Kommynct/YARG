@@ -95,6 +95,8 @@ namespace YARG.Menu.MusicLibrary
         [SerializeField]
         private PopupMenu _popupMenu;
 
+        public bool HasDesktopSearchOverlay => _popupMenu != null && _popupMenu.gameObject.activeInHierarchy;
+
         protected override int ExtraListViewPadding => 15;
         protected override bool CanScroll => !_popupMenu.gameObject.activeSelf;
 
