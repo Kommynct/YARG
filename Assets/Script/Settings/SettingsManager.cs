@@ -170,6 +170,7 @@ namespace YARG.Settings
                 nameof(Settings.GraphicalProgressOnScoreBox),
                 nameof(Settings.KeepSongInfoVisible),
             },
+            new DesktopShortcutsTab(),
             new PresetsTab("Presets", icon: "Customization"),
             new AllSettingsTab(),
         };
