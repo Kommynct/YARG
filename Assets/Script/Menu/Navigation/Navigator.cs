@@ -314,8 +314,13 @@ namespace YARG.Menu.Navigation
         {
             UpdateDesktopTextKeyboard();
             var keyboard = Keyboard.current;
+            bool inMenu = GlobalVariables.Instance != null &&
+                GlobalVariables.Instance.CurrentScene == SceneIndex.Menu;
+            bool inGameplayPause = GlobalVariables.Instance != null &&
+                GlobalVariables.Instance.CurrentScene == SceneIndex.Gameplay &&
+                Time.timeScale == 0f && _schemeStack.Count > 0;
             if (keyboard == null || !Application.isFocused ||
-                GlobalVariables.Instance == null || GlobalVariables.Instance.CurrentScene != SceneIndex.Menu ||
+                (!inMenu && !inGameplayPause) ||
                 ShouldBlockInputs() || KeyboardCaptureActive())
             {
                 _heldKeyboardDirection = Key.None;
@@ -361,6 +366,10 @@ namespace YARG.Menu.Navigation
 
             if (keyboard.escapeKey.wasPressedThisFrame)
             {
+                // Gameplay owns the pause/resume key; do not also navigate Back.
+                if (inGameplayPause)
+                    return;
+
                 if (search is { } active && active.HasQuery())
                 {
                     active.Clear();
