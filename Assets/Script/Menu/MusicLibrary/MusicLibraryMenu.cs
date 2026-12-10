@@ -247,6 +247,7 @@ namespace YARG.Menu.MusicLibrary
 
             // Ensure the sidebar is rendered correctly on first entry
             _sidebar.UpdateSidebar(true);
+            HelpBar.Instance?.SetMusicLibraryShortcutOwner(this);
         }
 
         private void SetRefreshIfNeeded()
@@ -770,6 +771,7 @@ namespace YARG.Menu.MusicLibrary
 
         protected override void OnDisable()
         {
+            HelpBar.Instance?.ClearMusicLibraryShortcutOwner(this);
             base.OnDisable();
             SetSidebarDifficultiesVisible(false);
             _heldInputs.Clear();
@@ -917,6 +919,44 @@ namespace YARG.Menu.MusicLibrary
                 _popupMenu.gameObject.SetActive(true);
 
             _heldInputs.RemoveAll(i => i.Context.IsSameAs(ctx));
+        }
+
+        public int DesktopShortcutHintMask
+        {
+            get
+            {
+                if (!isActiveAndEnabled || HasDesktopSearchOverlay)
+                    return 0;
+
+                int mask = 0;
+                foreach (var shortcut in DesktopKeyboardShortcuts.Entries)
+                {
+                    if (IsDesktopShortcutAvailable(shortcut.Action))
+                        mask |= 1 << (int) shortcut.Action;
+                }
+                return mask;
+            }
+        }
+
+        private bool IsDesktopShortcutAvailable(DesktopShortcutAction action)
+        {
+            bool inLibrary = MenuState == MenuState.Library;
+            bool inPlaylist = MenuState == MenuState.Playlist;
+            return action switch
+            {
+                DesktopShortcutAction.FocusSearch => inLibrary,
+                DesktopShortcutAction.OpenSortMenu => inLibrary || inPlaylist,
+                DesktopShortcutAction.OpenFilters => inLibrary,
+                DesktopShortcutAction.PlayShow => inLibrary,
+                DesktopShortcutAction.AddToSetlist => (inLibrary || inPlaylist) &&
+                    CurrentSelection is SongViewType or PlaylistViewType,
+                DesktopShortcutAction.StartSetlist => (inLibrary || inPlaylist) &&
+                    ShowPlaylist.Count > 0,
+                DesktopShortcutAction.OpenMoreOptions => inLibrary || inPlaylist,
+                DesktopShortcutAction.PreviousSection or DesktopShortcutAction.NextSection =>
+                    inLibrary && HasSortHeaders,
+                _ => false
+            };
         }
 
         public bool ExecuteDesktopShortcut(DesktopShortcutAction action)
