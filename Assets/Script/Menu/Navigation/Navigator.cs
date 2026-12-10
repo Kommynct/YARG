@@ -350,7 +350,7 @@ namespace YARG.Menu.Navigation
                 return;
             }
 
-            if (alt && !ctrl && !keyboard.metaKey.isPressed &&
+            if (alt && !ctrl && !(keyboard.leftMetaKey.isPressed || keyboard.rightMetaKey.isPressed) &&
                 (keyboard.upArrowKey.wasPressedThisFrame || keyboard.downArrowKey.wasPressedThisFrame))
             {
                 var library = ActiveDesktopLibrary();
@@ -362,7 +362,7 @@ namespace YARG.Menu.Navigation
                 return;
             }
 
-            if (ctrl || alt || keyboard.metaKey.isPressed)
+            if (ctrl || alt || (keyboard.leftMetaKey.isPressed || keyboard.rightMetaKey.isPressed))
                 return;
 
             if (keyboard.enterKey.wasPressedThisFrame || keyboard.numpadEnterKey.wasPressedThisFrame)
@@ -473,7 +473,7 @@ namespace YARG.Menu.Navigation
 
             var keyboard = Keyboard.current;
             if (keyboard == null || keyboard.ctrlKey.isPressed ||
-                keyboard.altKey.isPressed || keyboard.metaKey.isPressed)
+                keyboard.altKey.isPressed || (keyboard.leftMetaKey.isPressed || keyboard.rightMetaKey.isPressed))
                 return;
 
             MarkDesktopInput(true);
