@@ -136,7 +136,7 @@ namespace YARG.Menu.Navigation
             }
 
             if ((chord.Mods & Modifiers.Ctrl) != 0 &&
-                chord.MainKey is Key.A or Key.C or Key.V or Key.X or Key.Z or Key.Y)
+                chord.MainKey is (Key.A or Key.C or Key.V or Key.X or Key.Z or Key.Y))
             {
                 error = "Standard text editing shortcuts are reserved.";
                 return false;
