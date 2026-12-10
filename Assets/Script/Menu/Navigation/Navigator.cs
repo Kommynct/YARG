@@ -334,6 +334,10 @@ namespace YARG.Menu.Navigation
 
             if (keyboard.enterKey.wasPressedThisFrame || keyboard.numpadEnterKey.wasPressedThisFrame)
             {
+                if (search is not null &&
+                    YARG.Menu.Settings.SettingsMenu.Instance is { SearchResultsPending: true })
+                    return;
+
                 InvokeDesktopNavigation(MenuAction.Green);
                 return;
             }
