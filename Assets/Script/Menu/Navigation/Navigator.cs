@@ -178,6 +178,7 @@ namespace YARG.Menu.Navigation
         private void Start()
         {
             InputManager.MenuInput += ProcessInput;
+            UpdateDesktopTextKeyboard();
             UpdateHelpBar().Forget();
         }
 
@@ -252,18 +253,23 @@ namespace YARG.Menu.Navigation
                 InputControlBindingHelper.Instance.IsCapturing;
         }
 
-        private void UpdateDesktopKeyboard()
+        private void UpdateDesktopTextKeyboard()
         {
             var keyboard = Keyboard.current;
-            if (_textKeyboard != keyboard)
-            {
-                if (_textKeyboard != null)
-                    _textKeyboard.onTextInput -= OnTextInput;
-                _textKeyboard = keyboard;
-                if (_textKeyboard != null)
-                    _textKeyboard.onTextInput += OnTextInput;
-            }
+            if (_textKeyboard == keyboard)
+                return;
 
+            if (_textKeyboard != null)
+                _textKeyboard.onTextInput -= OnTextInput;
+            _textKeyboard = keyboard;
+            if (_textKeyboard != null)
+                _textKeyboard.onTextInput += OnTextInput;
+        }
+
+        private void UpdateDesktopKeyboard()
+        {
+            UpdateDesktopTextKeyboard();
+            var keyboard = Keyboard.current;
             if (keyboard == null || !Application.isFocused ||
                 GlobalVariables.Instance == null || GlobalVariables.Instance.CurrentScene != SceneIndex.Menu ||
                 ShouldBlockInputs() || KeyboardCaptureActive())
