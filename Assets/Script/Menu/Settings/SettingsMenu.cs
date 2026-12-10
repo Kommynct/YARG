@@ -52,6 +52,13 @@ namespace YARG.Menu.Settings
 
         public Tab CurrentTab { get; private set; }
         public string SearchQuery => _searchBar.text;
+        public bool SearchResultsPending { get; private set; }
+
+        public void NotifySearchResultsReady(string query)
+        {
+            if (string.Equals(query, _searchBar.text, StringComparison.OrdinalIgnoreCase))
+                SearchResultsPending = false;
+        }
 
         public event Action SettingChanged;
 
@@ -381,6 +388,7 @@ namespace YARG.Menu.Settings
             }
 
             // Refresh on search
+            SearchResultsPending = CurrentTab is AllSettingsTab && !string.IsNullOrEmpty(_searchBar.text);
             if (CurrentTab?.ShowSearchBar ?? false)
             {
                 Refresh();
