@@ -146,6 +146,7 @@ namespace YARG.Menu.Navigation
         public static void RegisterSearchField(TMP_InputField field, Action clear, Func<bool> hasQuery)
         {
             if (field == null) return;
+            field.restoreOriginalTextOnEscape = false;
             UnregisterSearchField(field);
             SearchTargets.Add(new SearchTarget(field, clear, hasQuery));
         }
