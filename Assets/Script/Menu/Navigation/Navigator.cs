@@ -236,10 +236,18 @@ namespace YARG.Menu.Navigation
             if (DialogManager.Instance != null && DialogManager.Instance.IsDialogShowing)
                 return null;
 
+            if (YARG.Menu.Filters.FiltersMenu.Instance is { isActiveAndEnabled: true })
+                return null;
+
+            bool settingsOpen = YARG.Menu.Settings.SettingsMenu.Instance is { isActiveAndEnabled: true };
             for (int i = SearchTargets.Count - 1; i >= 0; i--)
             {
                 var target = SearchTargets[i];
                 if (target.Field == null || !target.Field.gameObject.activeInHierarchy)
+                    continue;
+
+                if (settingsOpen &&
+                    target.Field.GetComponentInParent<YARG.Menu.Settings.SettingsMenu>() == null)
                     continue;
 
                 // The library search is not available while its context menu is open.
