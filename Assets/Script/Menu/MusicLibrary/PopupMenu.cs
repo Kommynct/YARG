@@ -46,6 +46,15 @@ namespace YARG.Menu.MusicLibrary
 
         private State _menuState;
 
+        public void OpenSortSelect()
+        {
+            if (!gameObject.activeSelf)
+                gameObject.SetActive(true);
+
+            _menuState = State.SortSelect;
+            UpdateForState();
+        }
+
         private void OnEnable()
         {
             Navigator.Instance.PushScheme(new NavigationScheme(new()
