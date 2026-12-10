@@ -135,6 +135,13 @@ namespace YARG.Menu.Navigation
                 return false;
             }
 
+            if ((chord.Mods & Modifiers.Ctrl) != 0 &&
+                chord.MainKey is Key.A or Key.C or Key.V or Key.X or Key.Z or Key.Y)
+            {
+                error = "Standard text editing shortcuts are reserved.";
+                return false;
+            }
+
             if (chord.MainKey == Key.F && chord.Mods == Modifiers.Ctrl &&
                 action != DesktopShortcutAction.FocusSearch)
             {
@@ -348,15 +355,13 @@ namespace YARG.Menu.Navigation
         }
 
         public static bool ProcessShortcuts(Keyboard keyboard, bool hasSearchQuery,
-            bool searchFocused, Func<DesktopShortcutAction, bool> invoke)
+            bool searchFocused, bool searchAvailable, Func<DesktopShortcutAction, bool> invoke)
         {
             Load();
             if (keyboard == null) return false;
 
-            // AltGr may be needed for actual text input on non-US layouts.
-            if (searchFocused && keyboard.rightAltKey.isPressed)
-                return false;
-
+            // Right Alt is often AltGr, a text-entry modifier on non-US layouts.
+            bool enteringAltGrText = searchAvailable && keyboard.rightAltKey.isPressed;
             Modifiers mods = CurrentModifiers(keyboard);
 
             foreach (var control in keyboard.allKeys)
@@ -371,6 +376,9 @@ namespace YARG.Menu.Navigation
                 }
 
                 _heldModifierUsed = true;
+                if (enteringAltGrText)
+                    continue;
+
                 for (int i = 0; i < Entries.Length; i++)
                 {
                     var chord = Resolved[i];
