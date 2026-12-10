@@ -461,7 +461,7 @@ namespace YARG.Menu.Navigation
                 return;
 
             if (!inGameplayPause && DesktopKeyboardShortcuts.ProcessShortcuts(keyboard,
-                search?.HasQuery() ?? false, search?.Field.isFocused ?? false, InvokeDesktopShortcut))
+                search?.HasQuery() ?? false, search?.Field.isFocused ?? false, search != null, InvokeDesktopShortcut))
                 return;
 
             if (keyboard.escapeKey.wasPressedThisFrame)
@@ -606,8 +606,11 @@ namespace YARG.Menu.Navigation
                 return;
 
             var keyboard = Keyboard.current;
-            if (keyboard == null || keyboard.ctrlKey.isPressed ||
-                keyboard.altKey.isPressed || (keyboard.leftMetaKey.isPressed || keyboard.rightMetaKey.isPressed))
+            bool altGr = keyboard != null && keyboard.rightAltKey.isPressed &&
+                !keyboard.leftAltKey.isPressed;
+            if (keyboard == null ||
+                (!altGr && (keyboard.ctrlKey.isPressed || keyboard.altKey.isPressed)) ||
+                keyboard.leftMetaKey.isPressed || keyboard.rightMetaKey.isPressed)
                 return;
 
             if (EditingOtherTextField())
