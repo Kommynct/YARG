@@ -387,10 +387,37 @@ namespace YARG.Menu.Navigation
                 _textKeyboard.onTextInput += OnTextInput;
         }
 
+        private bool InvokeDesktopShortcut(DesktopShortcutAction action)
+        {
+            if (action == DesktopShortcutAction.FocusSearch)
+            {
+                var target = ActiveSearchTarget();
+                if (target is not { } search) return false;
+
+                _pendingSearchFocus = search.Field;
+                _selectSearchText = true;
+                _pendingSearchText = string.Empty;
+                MarkDesktopInput(true);
+                return true;
+            }
+
+            var library = ActiveDesktopLibrary();
+            if (library == null || !library.ExecuteDesktopShortcut(action))
+                return false;
+
+            MarkDesktopInput(true);
+            return true;
+        }
+
         private void UpdateDesktopKeyboard()
         {
             UpdateDesktopTextKeyboard();
             var keyboard = Keyboard.current;
+            if (DesktopKeyboardShortcuts.ProcessCapture(keyboard))
+            {
+                _heldKeyboardDirection = Key.None;
+                return;
+            }
             bool inMenu = GlobalVariables.Instance != null &&
                 GlobalVariables.Instance.CurrentScene == SceneIndex.Menu;
             bool inGameplayPause = GlobalVariables.Instance != null &&
@@ -416,14 +443,6 @@ namespace YARG.Menu.Navigation
             bool ctrl = keyboard.ctrlKey.isPressed;
             bool alt = keyboard.altKey.isPressed;
 
-            if (ctrl && !alt && keyboard.fKey.wasPressedThisFrame && search is { } searchTarget)
-            {
-                MarkDesktopInput(true);
-                _pendingSearchFocus = searchTarget.Field;
-                _selectSearchText = true;
-                return;
-            }
-
             if (ctrl && !alt && keyboard.vKey.wasPressedThisFrame && search is { } pasteTarget &&
                 !pasteTarget.Field.isFocused && !EditingOtherTextField())
             {
@@ -439,6 +458,10 @@ namespace YARG.Menu.Navigation
             }
 
             if (EditingOtherTextField())
+                return;
+
+            if (!inGameplayPause && DesktopKeyboardShortcuts.ProcessShortcuts(keyboard,
+                search?.HasQuery() ?? false, search?.Field.isFocused ?? false, InvokeDesktopShortcut))
                 return;
 
             if (keyboard.escapeKey.wasPressedThisFrame)
@@ -469,18 +492,6 @@ namespace YARG.Menu.Navigation
                 else
                 {
                     InvokeDesktopNavigation(MenuAction.Red);
-                }
-                return;
-            }
-
-            if (alt && !ctrl && !(keyboard.leftMetaKey.isPressed || keyboard.rightMetaKey.isPressed) &&
-                (keyboard.upArrowKey.wasPressedThisFrame || keyboard.downArrowKey.wasPressedThisFrame))
-            {
-                var library = ActiveDesktopLibrary();
-                if (library != null)
-                {
-                    library.DesktopNavigateSection(keyboard.downArrowKey.wasPressedThisFrame);
-                    MarkDesktopInput(true);
                 }
                 return;
             }
@@ -590,7 +601,7 @@ namespace YARG.Menu.Navigation
         private void OnTextInput(char character)
         {
             if (char.IsControl(character) || IsSpuriousMetaText(character) ||
-                !Application.isFocused || ShouldBlockInputs() || KeyboardCaptureActive() ||
+                DesktopKeyboardShortcuts.IsCapturing || !Application.isFocused || ShouldBlockInputs() || KeyboardCaptureActive() ||
                 GlobalVariables.Instance == null || GlobalVariables.Instance.CurrentScene != SceneIndex.Menu)
                 return;
 
