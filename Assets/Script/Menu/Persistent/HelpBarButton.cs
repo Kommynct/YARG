@@ -100,6 +100,7 @@ namespace YARG.Menu.Persistent
 
         public void SetShortcutHint(string label, string shortcut)
         {
+            _controllerButtonText ??= _buttonText.text;
             _entry = null;
             _clickable = false;
             _button.interactable = false;
