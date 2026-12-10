@@ -312,6 +312,14 @@ namespace YARG.Menu.Navigation
             }
 
             var search = ActiveSearchTarget();
+            for (int i = 0; i < SearchTargets.Count; i++)
+            {
+                var field = SearchTargets[i].Field;
+                if (field != null && field.isFocused &&
+                    (search is not { } active || active.Field != field))
+                    field.DeactivateInputField();
+            }
+
             bool ctrl = keyboard.ctrlKey.isPressed;
             bool alt = keyboard.altKey.isPressed;
 
