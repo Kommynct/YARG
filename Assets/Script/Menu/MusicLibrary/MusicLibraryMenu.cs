@@ -919,6 +919,59 @@ namespace YARG.Menu.MusicLibrary
             _heldInputs.RemoveAll(i => i.Context.IsSameAs(ctx));
         }
 
+        public bool ExecuteDesktopShortcut(DesktopShortcutAction action)
+        {
+            if (HasDesktopSearchOverlay)
+                return false;
+
+            switch (action)
+            {
+                case DesktopShortcutAction.OpenSortMenu:
+                    if (MenuState == MenuState.PlaylistSelect || MenuState == MenuState.Show)
+                        return false;
+                    _popupMenu.OpenSortSelect();
+                    return true;
+
+                case DesktopShortcutAction.OpenFilters:
+                    if (MenuState != MenuState.Library)
+                        return false;
+                    OpenFilters();
+                    return true;
+
+                case DesktopShortcutAction.PlayShow:
+                    if (MenuState != MenuState.Library)
+                        return false;
+                    EnterShowMode();
+                    return true;
+
+                case DesktopShortcutAction.AddToSetlist:
+                    if (CurrentSelection is not (SongViewType or PlaylistViewType))
+                        return false;
+                    AddToPlaylist();
+                    return true;
+
+                case DesktopShortcutAction.StartSetlist:
+                    if (ShowPlaylist.Count == 0)
+                        return false;
+                    StartSetlist();
+                    return true;
+
+                case DesktopShortcutAction.OpenMoreOptions:
+                    _popupMenu.gameObject.SetActive(true);
+                    return true;
+
+                case DesktopShortcutAction.PreviousSection:
+                case DesktopShortcutAction.NextSection:
+                    if (MenuState != MenuState.Library)
+                        return false;
+                    DesktopNavigateSection(action == DesktopShortcutAction.NextSection);
+                    return true;
+
+                default:
+                    return false;
+            }
+        }
+
         public void DesktopNavigatePage(int offset)
         {
             if (ViewList == null || ViewList.Count == 0)
