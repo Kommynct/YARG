@@ -447,11 +447,20 @@ namespace YARG.Menu.Navigation
                 if (inGameplayPause)
                     return;
 
-                if (search is { } active && active.HasQuery())
+                var selected = EventSystem.current?.currentSelectedGameObject;
+                if (search is { } active &&
+                    (active.HasQuery() || active.Field.isFocused ||
+                        (selected != null && selected.GetComponentInParent<TMP_InputField>() == active.Field)))
                 {
-                    active.Clear();
+                    if (active.HasQuery())
+                        active.Clear();
+
                     active.Field.DeactivateInputField();
+                    if (selected != null && selected.GetComponentInParent<TMP_InputField>() == active.Field)
+                        EventSystem.current.SetSelectedGameObject(null);
+
                     _pendingSearchFocus = null;
+                    _pendingSearchText = string.Empty;
                 }
                 else if (DialogManager.Instance != null && DialogManager.Instance.IsDialogShowing)
                 {
