@@ -253,6 +253,12 @@ namespace YARG.Menu.Navigation
                 InputControlBindingHelper.Instance.IsCapturing;
         }
 
+        private void MarkDesktopInput(bool keyboard)
+        {
+            if (HelpBar.Instance != null)
+                HelpBar.Instance.SetDesktopKeyboardMode(keyboard);
+        }
+
         private void UpdateDesktopTextKeyboard()
         {
             var keyboard = Keyboard.current;
@@ -284,6 +290,7 @@ namespace YARG.Menu.Navigation
 
             if (ctrl && !alt && keyboard.fKey.wasPressedThisFrame && search is { } searchTarget)
             {
+                MarkDesktopInput(true);
                 _pendingSearchFocus = searchTarget.Field;
                 _selectSearchText = true;
                 return;
@@ -383,6 +390,7 @@ namespace YARG.Menu.Navigation
             if (ShouldBlockInputs() || _schemeStack.Count == 0)
                 return;
 
+            MarkDesktopInput(true);
             var context = new NavigationContext(action, null, isRepeat);
             InvokeNavigationEvent(context);
         }
@@ -399,6 +407,7 @@ namespace YARG.Menu.Navigation
                 keyboard.altKey.isPressed || keyboard.metaKey.isPressed)
                 return;
 
+            MarkDesktopInput(true);
             var target = ActiveSearchTarget();
             if (target is not { } search || search.Field.isFocused ||
                 (character == ' ' && !search.HasQuery()))
@@ -439,6 +448,8 @@ namespace YARG.Menu.Navigation
         private void ProcessInput(YargPlayer player, ref GameInput input)
         {
             if (ShouldBlockInputs()) return;
+            if (input.Button)
+                MarkDesktopInput(false);
 
             var action = (MenuAction) input.Action;
 
