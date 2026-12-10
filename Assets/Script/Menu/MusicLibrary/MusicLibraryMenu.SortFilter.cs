@@ -24,6 +24,9 @@ namespace YARG.Menu.MusicLibrary
 #nullable disable
 
         private static string _currentSearch = string.Empty;
+        private SongEntry _desktopSelectionBeforeSearch;
+        private int _desktopIndexBeforeSearch;
+        private bool _restoreDesktopSearchSelection;
 
         [Space]
         [SerializeField]
@@ -142,6 +145,13 @@ namespace YARG.Menu.MusicLibrary
             bool searchChanged = !PlaylistMode &&
                 !string.Equals(previousSearch, currentSearch, StringComparison.Ordinal);
             bool searchExpanded = !PlaylistMode && currentSearch.Length > previousSearch.Length;
+            if (previousSearch.Length == 0 && currentSearch.Length > 0)
+            {
+                _desktopSelectionBeforeSearch = previousSelectedSong;
+                _desktopIndexBeforeSearch = previousSelectedIndex;
+                _restoreDesktopSearchSelection = true;
+            }
+
             _currentSearch = currentSearch;
             _searchField.UpdateSearchText();
 
@@ -236,6 +246,20 @@ namespace YARG.Menu.MusicLibrary
                         SelectedIndex = Mathf.Clamp(previousSelectedIndex, 0, ViewList.Count - 1);
                     }
                 }
+            }
+
+            if (previousSearch.Length > 0 && currentSearch.Length == 0 && _restoreDesktopSearchSelection)
+            {
+                if (_desktopSelectionBeforeSearch == null ||
+                    !SetIndexTo(view => view is SongViewType song &&
+                        song.SongEntry == _desktopSelectionBeforeSearch))
+                {
+                    if (ViewList.Count > 0)
+                        SelectedIndex = Mathf.Clamp(_desktopIndexBeforeSearch, 0, ViewList.Count - 1);
+                }
+
+                _restoreDesktopSearchSelection = false;
+                _desktopSelectionBeforeSearch = null;
             }
 
             UpdateSortInformationHeader();
