@@ -74,16 +74,18 @@ namespace YARG.Menu.Navigation
 
         public static readonly Entry[] Entries =
         {
+            new(DesktopShortcutAction.FocusSearch, "Focus search", "Ctrl+F"),
             new(DesktopShortcutAction.OpenSortMenu, "Sort menu", "Alt+S"),
             new(DesktopShortcutAction.OpenFilters, "Filters", "Alt+F"),
             new(DesktopShortcutAction.PlayShow, "Play a show", "Alt+P"),
+            new(DesktopShortcutAction.OpenMoreOptions, "More options", "Alt+M"),
             new(DesktopShortcutAction.AddToSetlist, "Add to setlist", "Alt+A"),
             new(DesktopShortcutAction.StartSetlist, "Start setlist", "Ctrl+Enter"),
-            new(DesktopShortcutAction.OpenMoreOptions, "More options", "Alt+M"),
-            new(DesktopShortcutAction.FocusSearch, "Focus search", "Ctrl+F"),
             new(DesktopShortcutAction.PreviousSection, "Previous section", "Alt+UpArrow"),
             new(DesktopShortcutAction.NextSection, "Next section", "Alt+DownArrow")
         };
+
+        public static int Revision { get; private set; }
 
         private static SettingsManager.SettingContainer _loadedSettings;
         private static readonly Chord[] Resolved = new Chord[Entries.Length];
@@ -186,6 +188,7 @@ namespace YARG.Menu.Navigation
             var settings = SettingsManager.Settings;
             if (ReferenceEquals(settings, _loadedSettings)) return;
             _loadedSettings = settings;
+            Revision++;
 
             for (int i = 0; i < Entries.Length; i++)
             {
@@ -249,6 +252,7 @@ namespace YARG.Menu.Navigation
                 if (Entries[i].Action == action)
                     Resolved[i] = chord;
 
+            Revision++;
             SettingsManager.SaveSettings();
             error = null;
             return true;
