@@ -331,6 +331,20 @@ namespace YARG.Menu.Navigation
                 return;
             }
 
+            if (ctrl && !alt && keyboard.vKey.wasPressedThisFrame && search is { } pasteTarget &&
+                !pasteTarget.Field.isFocused)
+            {
+                string text = GUIUtility.systemCopyBuffer;
+                if (!string.IsNullOrEmpty(text))
+                {
+                    pasteTarget.Field.text += text.Replace('\r', ' ').Replace('\n', ' ');
+                    _pendingSearchFocus = pasteTarget.Field;
+                    _selectSearchText = false;
+                    MarkDesktopInput(true);
+                }
+                return;
+            }
+
             if (keyboard.escapeKey.wasPressedThisFrame)
             {
                 if (search is { } active && active.HasQuery())
