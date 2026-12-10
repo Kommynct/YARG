@@ -4,7 +4,7 @@ using System.Linq;
 using System.Text.RegularExpressions;
 using TMPro;
 using UnityEngine;
-using UnityEngine.InputSystem;
+using YARG.Menu.Navigation;
 using YARG.Core;
 using YARG.Core.Extensions;
 using YARG.Helpers.Extensions;
@@ -55,6 +55,7 @@ namespace YARG.Menu.MusicLibrary
         private void OnEnable()
         {
             _searchFilters.ClickedButton += OnClickedSearchFilter;
+            Navigator.RegisterSearchField(_searchField, ClearFilterQueries, () => IsSearching);
         }
 
         public void Focus()
@@ -172,14 +173,6 @@ namespace YARG.Menu.MusicLibrary
             OnSearchQueryUpdated?.Invoke(true);
         }
 
-        private void Update()
-        {
-            if (Keyboard.current.escapeKey.wasPressedThisFrame)
-            {
-                ClearFilterQueries();
-            }
-        }
-
         private void OnClickedSearchFilter()
         {
             var button = _searchFilters.ActiveButton;
@@ -282,6 +275,7 @@ namespace YARG.Menu.MusicLibrary
 
         private void OnDisable()
         {
+            Navigator.UnregisterSearchField(_searchField);
             _searchFilters.ClickedButton -= OnClickedSearchFilter;
         }
 
