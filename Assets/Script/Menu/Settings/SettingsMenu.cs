@@ -164,6 +164,7 @@ namespace YARG.Menu.Settings
 
             // Set navigation scheme
             PushNavigationScheme();
+            Navigator.RegisterSearchField(_searchBar, ClearDesktopSearch, () => !string.IsNullOrEmpty(_searchBar.text));
 
             if (CurrentTab == null)
             {
@@ -362,6 +363,11 @@ namespace YARG.Menu.Settings
             SettingChanged?.Invoke();
         }
 
+        private void ClearDesktopSearch()
+        {
+            _searchBar.text = string.Empty;
+        }
+
         public void OnSearchBarChanged()
         {
             // Update header
@@ -428,7 +434,8 @@ namespace YARG.Menu.Settings
 
         private void OnDisable()
         {
-            if (!_ready)
+            Navigator.UnregisterSearchField(_searchBar);
+            if (!_ready
             {
                 return;
             }
