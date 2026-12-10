@@ -182,7 +182,7 @@ namespace YARG.Menu.Navigation
             UpdateHelpBar().Forget();
         }
 
-        private void OnDestroy()
+        protected override void SingletonDestroy()
         {
             InputManager.MenuInput -= ProcessInput;
             if (_textKeyboard != null)
