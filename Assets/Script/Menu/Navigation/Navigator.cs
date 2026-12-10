@@ -155,6 +155,11 @@ namespace YARG.Menu.Navigation
             SearchTargets.RemoveAll(target => target.Field == null || target.Field == field);
         }
 
+        public static bool IsRegisteredSearchField(TMP_InputField field)
+        {
+            return field != null && SearchTargets.Exists(target => target.Field == field);
+        }
+
         private void SetDisableMenuInputs(bool value)
         {
             if (_disableMenuInputs == value) return;
