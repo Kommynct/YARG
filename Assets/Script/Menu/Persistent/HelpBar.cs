@@ -68,8 +68,12 @@ namespace YARG.Menu.Persistent
 
         private int ShortcutCapacity()
         {
-            int reserved = MusicPlayer.gameObject.activeSelf ? 750 : 0;
-            return Mathf.Clamp((Screen.width - reserved - 110) / 155, 2, Mathf.Min(9, _buttons.Count));
+            float width = ((RectTransform)transform).rect.width;
+            float reserved = MusicPlayer.gameObject.activeSelf
+                ? ((RectTransform)MusicPlayer.transform).rect.width
+                : 0f;
+            return Mathf.Clamp(Mathf.FloorToInt((width - reserved - 110f) / 155f),
+                2, Mathf.Min(9, _buttons.Count));
         }
 
         private static string ShortcutLabel(DesktopShortcutAction action)
