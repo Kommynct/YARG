@@ -55,6 +55,8 @@ namespace YARG.Input
 
         private CancellationTokenSource _cancellationToken;
 
+        public bool IsCapturing { get; private set; }
+
         /// <summary>
         /// Eventually returns one or more controls that the user actuated. Caller must add the binding if desired.
         /// </summary>
@@ -64,6 +66,7 @@ namespace YARG.Input
         /// <returns></returns>
         public async UniTask<List<InputControl>> GetControl(YargPlayer player, CancellationToken token, ControlBinding binding)
         {
+            IsCapturing = true;
             _state = State.Waiting;
             _possibleControls.Clear();
             _binding = binding;
@@ -85,6 +88,7 @@ namespace YARG.Input
             }
             finally
             {
+                IsCapturing = false;
                 _state = State.Done;
                 _bindGroupingTimer = null;
                 InputState.onChange -= Listen;
