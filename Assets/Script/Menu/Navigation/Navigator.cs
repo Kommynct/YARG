@@ -273,6 +273,19 @@ namespace YARG.Menu.Navigation
                 HelpBar.Instance.SetDesktopKeyboardMode(keyboard);
         }
 
+        private YARG.Menu.MusicLibrary.MusicLibraryMenu ActiveDesktopLibrary()
+        {
+            if (DialogManager.Instance is { IsDialogShowing: true } ||
+                YARG.Menu.Settings.SettingsMenu.Instance is { isActiveAndEnabled: true } ||
+                YARG.Menu.Filters.FiltersMenu.Instance is { isActiveAndEnabled: true })
+                return null;
+
+            var library = FindFirstObjectByType<YARG.Menu.MusicLibrary.MusicLibraryMenu>();
+            return library != null && library.isActiveAndEnabled && !library.HasDesktopSearchOverlay
+                ? library
+                : null;
+        }
+
         private void UpdateDesktopTextKeyboard()
         {
             var keyboard = Keyboard.current;
@@ -329,6 +342,18 @@ namespace YARG.Menu.Navigation
                 return;
             }
 
+            if (alt && !ctrl && !keyboard.metaKey.isPressed &&
+                (keyboard.upArrowKey.wasPressedThisFrame || keyboard.downArrowKey.wasPressedThisFrame))
+            {
+                var library = ActiveDesktopLibrary();
+                if (library != null)
+                {
+                    library.DesktopNavigateSection(keyboard.downArrowKey.wasPressedThisFrame);
+                    MarkDesktopInput(true);
+                }
+                return;
+            }
+
             if (ctrl || alt || keyboard.metaKey.isPressed)
                 return;
 
@@ -346,6 +371,25 @@ namespace YARG.Menu.Navigation
             {
                 InvokeDesktopNavigation(keyboard.shiftKey.isPressed ? MenuAction.Up : MenuAction.Down);
                 return;
+            }
+
+            var activeLibrary = ActiveDesktopLibrary();
+            if (activeLibrary != null)
+            {
+                if (keyboard.pageUpKey.wasPressedThisFrame || keyboard.pageDownKey.wasPressedThisFrame)
+                {
+                    activeLibrary.DesktopNavigatePage(keyboard.pageDownKey.wasPressedThisFrame ? 10 : -10);
+                    MarkDesktopInput(true);
+                    return;
+                }
+
+                if (!(search?.Field.isFocused ?? false) &&
+                    (keyboard.homeKey.wasPressedThisFrame || keyboard.endKey.wasPressedThisFrame))
+                {
+                    activeLibrary.DesktopNavigateEdge(keyboard.endKey.wasPressedThisFrame);
+                    MarkDesktopInput(true);
+                    return;
+                }
             }
 
             if (keyboard.spaceKey.wasPressedThisFrame && !(search?.Field.isFocused ?? false))
