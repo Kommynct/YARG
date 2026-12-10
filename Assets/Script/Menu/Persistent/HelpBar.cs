@@ -172,14 +172,6 @@ namespace YARG.Menu.Persistent
         public void SetInfoFromScheme(NavigationScheme scheme)
         {
             _activeScheme = scheme;
-            if (ShouldShowLibraryShortcuts())
-            {
-                RenderLibraryShortcuts();
-                return;
-            }
-
-            _showingLibraryShortcuts = false;
-            ResetHelpBar();
 
             // Show/hide music player
             if (GlobalVariables.Instance.CurrentScene == SceneIndex.Menu)
@@ -192,6 +184,14 @@ namespace YARG.Menu.Persistent
             {
                 MusicPlayer.gameObject.SetActive(false);
             }
+            if (ShouldShowLibraryShortcuts())
+            {
+                RenderLibraryShortcuts();
+                return;
+            }
+
+            _showingLibraryShortcuts = false;
+            ResetHelpBar();
 
             if (scheme.SuppressHelpBar)
             {
