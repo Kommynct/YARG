@@ -919,6 +919,30 @@ namespace YARG.Menu.MusicLibrary
             _heldInputs.RemoveAll(i => i.Context.IsSameAs(ctx));
         }
 
+        public void DesktopNavigatePage(int offset)
+        {
+            if (ViewList == null || ViewList.Count == 0)
+                return;
+
+            SelectedIndex = Mathf.Clamp(SelectedIndex + offset, 0, ViewList.Count - 1);
+        }
+
+        public void DesktopNavigateEdge(bool last)
+        {
+            if (ViewList == null || ViewList.Count == 0)
+                return;
+
+            SelectedIndex = last ? ViewList.Count - 1 : 0;
+        }
+
+        public void DesktopNavigateSection(bool next)
+        {
+            if (next)
+                GoToNextSection();
+            else
+                GoToPreviousSection();
+        }
+
         private void GoToNextSection()
         {
             var i = _sectionHeaderIndices.BinarySearch(SelectedIndex);
