@@ -43,6 +43,7 @@ namespace YARG.Menu.Persistent
         private readonly Color _coolGrey      = new(123 / 255f, 127 / 255f, 154 / 255f, 1f);
         private readonly Color _darkCoolGrey = new(123 / 255f, 127 / 255f, 154 / 255f, 0.05f);
 
+        private string _controllerButtonText;
         private bool _clickable = true;
         private bool _isPointerOver;
         private ButtonState _defaultState = ButtonState.NONE;
@@ -64,6 +65,7 @@ namespace YARG.Menu.Persistent
         {
             _clickable = clickable;
             _entry = entry;
+            _controllerButtonText ??= _buttonText.text;
 
             if (entry.HasHoldHandler)
             {
@@ -90,8 +92,29 @@ namespace YARG.Menu.Persistent
 
             // Set sprite and fill color, then apply idle state
             _buttonImage.sprite = icons.GetIcon(entry.Action);
+            SetDesktopHint(HelpBar.Instance.DesktopKeyboardMode);
             _buttonHoldFill.color = _buttonFillColor;
             ApplyState(_defaultState);
+        }
+
+        public void SetDesktopHint(bool enabled)
+        {
+            if (_entry is not { } entry) return;
+
+            string shortcut = enabled ? entry.Action switch
+            {
+                MenuAction.Green => "Enter",
+                MenuAction.Red => "Esc",
+                MenuAction.Up => "Up",
+                MenuAction.Down => "Down",
+                MenuAction.Left => "Left",
+                MenuAction.Right => "Right",
+                _ => null
+            } : null;
+
+            _buttonImage.gameObject.SetActive(shortcut == null);
+            _buttonText.gameObject.SetActive(shortcut != null || !_isSpecialButton);
+            _buttonText.text = shortcut ?? _controllerButtonText;
         }
 
         public void OnPointerEnter(PointerEventData eventData)
