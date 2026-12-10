@@ -1,5 +1,6 @@
 using Cysharp.Threading.Tasks;
 using UnityEngine;
+using UnityEngine.InputSystem;
 using UnityEngine.UI;
 using YARG.Core;
 using YARG.Helpers.Extensions;
@@ -71,10 +72,13 @@ namespace YARG.Menu.ProfileInfo
             gameModeView.GetComponent<GameModeView>().Init(_currentPlayer.Profile.GameMode, this);
             _gameModeNavGroup.AddNavigatable(gameModeView);
 
-            // Spawn in a game mode view for the menu binds
-            gameModeView = Instantiate(_gameModeViewPrefab, _gameModeList);
-            gameModeView.GetComponent<GameModeView>().InitAsMenuBindings(this);
-            _gameModeNavGroup.AddNavigatable(gameModeView);
+            // Desktop keyboard menus are not player-configurable. Keep controller mappings available.
+            if (_currentPlayer.Bindings.InputDevices.Exists(device => device is not Keyboard))
+            {
+                gameModeView = Instantiate(_gameModeViewPrefab, _gameModeList);
+                gameModeView.GetComponent<GameModeView>().InitAsMenuBindings(this);
+                _gameModeNavGroup.AddNavigatable(gameModeView);
+            }
 
             // Select first game mode
             _gameModeNavGroup.SelectFirst();
