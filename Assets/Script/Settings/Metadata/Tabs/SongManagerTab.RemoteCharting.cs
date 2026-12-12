@@ -160,6 +160,13 @@ namespace YARG.Settings.Metadata
                     Save();
                 });
 
+            Dropdown("Video preparation", new[] { "Compatible VP8 (default)", "Native VP9 / AV1 (VLC, experimental)",
+                "Native + hardware H.264 (Linux VA-API, experimental)" }, (int)settings.VideoMode >= 0 && (int)settings.VideoMode <= 2 ? (int)settings.VideoMode : 0, index =>
+                {
+                    settings.VideoMode = (VideoPreparationMode)index;
+                    Save();
+                });
+
             var folders = new[] { "" }.Concat(SettingsManager.Settings.SongFolders.Distinct().Where(folder => folder != "")).ToArray();
             Dropdown("Save songs to", folders.Select(folder => folder == "" ? "YARG managed storage" : FolderLabel(folder)).ToArray(),
                 Array.IndexOf(folders, settings.SharedSongFolder ?? ""), index =>

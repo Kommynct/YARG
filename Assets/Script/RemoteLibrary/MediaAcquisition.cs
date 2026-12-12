@@ -410,6 +410,7 @@ namespace YARG.RemoteLibrary
     public sealed class PreparedMedia
     {
         public double DurationSeconds;
+        public string VideoFile = "video.webm";
         public long VideoStartMilliseconds;
         public long VideoEndMilliseconds;
     }
@@ -419,7 +420,7 @@ namespace YARG.RemoteLibrary
         private readonly RemoteLibrarySettings _settings;
         public MediaPreparation(RemoteLibrarySettings settings) { _settings = settings; }
         public async Task<PreparedMedia> Prepare(string original, string output, CancellationToken token,
-            Action<string, double> progress = null, int maxHeight = 0, Action audioReady = null)
+            Action<string, double> progress = null, int maxHeight = 0, Action audioReady = null, VideoPreparationMode? videoMode = null)
         {
             var json = await WorkerProcess.Run(_settings.FfprobePath, new[]
             {
@@ -436,10 +437,13 @@ namespace YARG.RemoteLibrary
             var origin = (double?)probe["format"]?["start_time"] ?? 0;
             var videoDelay = Math.Max(0, ((double?)videoStream["start_time"] ?? origin) - origin);
             var height = AuthorizedVideoAcquisition.NormalizeVideoHeight(maxHeight == 0 ? _settings.VideoMaxHeight : maxHeight);
+            var mode = videoMode ?? _settings.VideoMode;
+            bool native = mode is VideoPreparationMode.Native or VideoPreparationMode.Hardware;
             // Pad delayed audio to the source timeline origin. Normalize video timestamps separately,
             // then preserve its original delay through YARG's native video_start_time metadata.
             var audioPath = SafePath.Child(output, "song.ogg");
-            var videoPath = SafePath.Child(output, "video.webm");
+            var videoFile = "video.webm";
+            var videoPath = SafePath.Child(output, videoFile);
             var common = new[]
             {
                 "-nostdin", "-hide_banner", "-loglevel", "error", "-nostats", "-progress", "pipe:1",
@@ -481,13 +485,61 @@ namespace YARG.RemoteLibrary
                     audioReady == null ? 0 : 0.15, audioReady == null ? 0.90 : 0.75),
                 token, 7200, background: true, limitCpu: true, mediaWorker: true);
 
-            // Retain the known native VP8 format and only bypass encoding when no spatial or timestamp conversion is needed.
-            var copyVideo = (string)videoStream["codec_name"] == "vp8" &&
-                (string)videoStream["pix_fmt"] == "yuv420p" && (string)videoStream["sample_aspect_ratio"] == "1:1" &&
+            // VLC can retain VP9/AV1 in WebM; the Unity fallback is guaranteed only for the
+            // conservative VP8 path. Native modes are explicit opt-ins until live player validation.
+            string codec = (string)videoStream["codec_name"];
+            string pixelFormat = (string)videoStream["pix_fmt"];
+            var copyVideo = (codec == "vp8" || native && codec is "vp9" or "av1") &&
+                (pixelFormat == "yuv420p" || native && codec != "vp8" && pixelFormat == "yuv420p10le") && (string)videoStream["sample_aspect_ratio"] == "1:1" &&
                 (string)videoStream["time_base"] == "1/1000" &&
                 (int?)videoStream["width"] is int w && w > 0 && w % 2 == 0 &&
                 (int?)videoStream["height"] is int h && h > 0 && h <= height && h % 2 == 0 &&
                 videoStream["tags"]?["rotate"] == null && videoStream["side_data_list"] == null;
+            async Task EncodeVideo()
+            {
+                if (mode == VideoPreparationMode.Hardware && WorkerProcess.FrameBudget.Level == 0 &&
+                    System.Runtime.InteropServices.RuntimeInformation.IsOSPlatform(System.Runtime.InteropServices.OSPlatform.Linux))
+                {
+                    foreach (string device in VaapiDevices())
+                    {
+                        token.ThrowIfCancellationRequested();
+                        var mp4 = SafePath.Child(output, "video.mp4");
+                        try
+                        {
+                            progress?.Invoke("Encoding H.264 using VA-API", audioReady == null ? 0 : 0.15);
+                            // Use the same source-time normalization and aspect-ratio handling as CPU encoding.
+                            var hw = new[] { "-c:v", "h264_vaapi", "-qp", "18", "-vf",
+                                encode[Array.IndexOf(encode, "-vf") + 1] + ",format=nv12,hwupload", "-movflags", "+faststart" };
+                            await WorkerProcess.Run(_settings.FfmpegPath,
+                                new[] { "-vaapi_device", device }.Concat(videoInput).Concat(hw).Append(mp4),
+                                output, null, line => ReportConversion(line, "Encoding H.264 using VA-API",
+                                    audioReady == null ? 0 : 0.15, audioReady == null ? 0.90 : 0.75),
+                                token, 7200, background: true, limitCpu: true, mediaWorker: true);
+                            var result = JObject.Parse(await WorkerProcess.Run(_settings.FfprobePath, new[] {
+                                "-v", "error", "-select_streams", "v:0", "-show_streams", "-show_format", "-of", "json", mp4
+                            }, output, null, null, token, 60, background: true, limitCpu: true, mediaWorker: true));
+                            var stream = result["streams"]?.FirstOrDefault();
+                            double start = (double?)stream?["start_time"] ?? double.NaN;
+                            double length = (double?)result["format"]?["duration"] ?? 0;
+                            if ((string)stream?["codec_name"] != "h264" || !(Math.Abs(start) < 0.05) ||
+                                length <= 0 || (int?)stream?["height"] > height)
+                                throw new InvalidDataException("Hardware encoder produced incompatible timing or format.");
+                            videoFile = "video.mp4";
+                            videoPath = mp4;
+                            File.Delete(SafePath.Child(output, "video.webm"));
+                            return;
+                        }
+                        catch (Exception ex) when (ex is IOException or InvalidDataException or UnauthorizedAccessException)
+                        {
+                            token.ThrowIfCancellationRequested();
+                            File.Delete(mp4);
+                        }
+                    }
+                    progress?.Invoke("Hardware encode unavailable; using compatible VP8", audioReady == null ? 0 : 0.15);
+                }
+                await Convert(false);
+            }
+
             if (copyVideo)
             {
                 try
@@ -505,10 +557,10 @@ namespace YARG.RemoteLibrary
                 {
                     token.ThrowIfCancellationRequested();
                     progress?.Invoke("Video copy failed; encoding compatible video", audioReady == null ? 0 : 0.15);
-                    await Convert(false);
+                    await EncodeVideo();
                 }
             }
-            else await Convert(false);
+            else await EncodeVideo();
             progress?.Invoke("Saving artwork and verifying video", 0.95);
             await WorkerProcess.Run(_settings.FfmpegPath, new[]
             {
@@ -516,13 +568,27 @@ namespace YARG.RemoteLibrary
                 "-map", "0:V:0", "-frames:v", "1", "-update", "1", SafePath.Child(output, "album.jpg")
             }, output, null, null, token, 60, background: true, limitCpu: true, mediaWorker: true);
             var preparedVideo = JObject.Parse(await WorkerProcess.Run(_settings.FfprobePath, new[]
-            { "-v", "error", "-show_format", "-of", "json", SafePath.Child(output, "video.webm", true) }, output, null, null, token, 60));
+            { "-v", "error", "-show_format", "-of", "json", SafePath.Child(output, videoFile, true) }, output, null, null, token, 60));
             return new PreparedMedia
             {
                 DurationSeconds = duration,
+                VideoFile = videoFile,
                 VideoStartMilliseconds = -(long)Math.Round(videoDelay * 1000),
                 VideoEndMilliseconds = (long)Math.Round(((double?)preparedVideo["format"]?["duration"] ?? duration - videoDelay) * 1000)
             };
+        }
+        private static string[] VaapiDevices()
+        {
+            try
+            {
+                if (!Directory.Exists("/dev/dri")) return Array.Empty<string>();
+                return Directory.GetFiles("/dev/dri", "renderD*").OrderByDescending(device =>
+                {
+                    try { return File.ReadAllText("/sys/class/drm/" + Path.GetFileName(device) + "/device/vendor").Trim() == "0x1002"; }
+                    catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return false; }
+                }).ToArray();
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return Array.Empty<string>(); }
         }
     }
 }
