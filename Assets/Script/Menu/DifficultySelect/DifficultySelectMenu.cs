@@ -736,7 +736,8 @@ namespace YARG.Menu.DifficultySelect
                     job?.ShowsProgress == true && job.UpdateOptions?.Difficulties.Contains(level) == true ? "Generating" :
                     "Generate";
                 var row = CreateItem(label, selected, () => OfferDifficulty(difficulty));
-                row.SetChartIndicator("AI", status, offer: true);
+                // The AI badge is reserved for verified playable results.
+                row.SetChartIndicator(status == "Generating" ? "…" : "+", status, offer: true);
             }
         }
 
@@ -818,10 +819,10 @@ namespace YARG.Menu.DifficultySelect
         {
             if (_difficultyGeneration != null) return;
             using var cancellation = new CancellationTokenSource();
-            _difficultyGeneration = cancellation;
             var token = cancellation.Token;
             var manager = DialogManager.Instance;
             var dialog = manager.ShowMessage("Generating " + difficulty.ToLocalizedName(), "Preparing chart…");
+            _difficultyGeneration = cancellation;
             _generationDialog = dialog;
             dialog.ClearButtons();
             bool refreshing = false, ownsUpdate = false;
