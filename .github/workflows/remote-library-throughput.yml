@@ -1,0 +1,41 @@
+name: Remote library sustained throughput
+on:
+  workflow_dispatch:
+  push:
+    branches: [remote-music-library]
+    paths:
+      - '.github/workflows/remote-library-throughput.yml'
+      - 'Tests/RemoteLibrary/benchmark-autochart.py'
+permissions:
+  contents: read
+jobs:
+  throughput:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+          lfs: false
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - run: |
+          if ! command -v ffmpeg >/dev/null; then
+            sudo apt-get update
+            sudo apt-get install -y ffmpeg
+          fi
+          ffmpeg -version | head -n 1
+          node --version
+          lscpu
+      - run: python3 Tests/RemoteLibrary/benchmark-autochart.py --throughput-only
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: sustained-throughput
+          path: benchmark-results.json
+          if-no-files-found: warn
