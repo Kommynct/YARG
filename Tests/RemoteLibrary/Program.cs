@@ -39,6 +39,11 @@ internal static class Program
             await RemoteImport(args.Contains("--remote-media-only"));
             return;
         }
+        if (args.Contains("--queue-benchmark"))
+        {
+            await RealQueueBenchmark();
+            return;
+        }
         if (args.Contains("--real-only"))
         {
             await MakeVideo(Path.Combine(Root, "original.mkv"));
@@ -1413,6 +1418,98 @@ send({type:'error',message:'unsupported'});
         Console.WriteLine((mediaOnly ? "Resolved metadata" : "Remote search") + " -> exact video acquisition -> preparation -> real Fretformer inference -> Core song/chart/video loading passed. Unity gameplay remains a separate test.");
         Console.WriteLine("Imported song: " + finished.SongDirectory);
     }
+    private static async Task RealQueueBenchmark()
+    {
+        var pluginRoot = Environment.GetEnvironmentVariable("YARG_REAL_PLUGIN_ROOT") ?? throw new Exception("Set YARG_REAL_PLUGIN_ROOT.");
+        var modelRoot = Environment.GetEnvironmentVariable("YARG_REAL_MODEL_ROOT") ?? throw new Exception("Set YARG_REAL_MODEL_ROOT.");
+        var demo = Path.Combine(pluginRoot, "Autochart", "runtime", "autochart", "fixtures", "demo", "autochart-demo-30s.wav");
+        var settings = new RemoteLibrarySettings { PluginRoot = pluginRoot, ModelRoot = modelRoot,
+            StorageRoot = Path.Combine(Root, "queue-benchmark"), NodePath = Node };
+        settings.Generation.Device = "cpu";
+        settings.Generation.Difficulties = new[] { "expert" };
+        var plugins = new ChartPlugins(settings);
+        var plugin = plugins.Discover().Single(p => p.Id == "org.yarg.autochart");
+        settings.TrustedPlugins[plugin.Id] = plugin.Digest;
+        var tracks = new List<RemoteTrack>();
+        var durations = new[] { 120, 180, 240 };
+        for (int i = 0; i < durations.Length; i++)
+        {
+            var track = new RemoteTrack { VideoId = "QueueTest" + (i + 1).ToString("00"),
+                Title = "Queue " + durations[i] + " seconds", Artist = "Procedural fixture" };
+            var video = Path.Combine(Root, track.VideoId + ".mkv");
+            await WorkerProcess.Run("ffmpeg", new[] { "-nostdin", "-v", "error", "-y",
+                "-f", "lavfi", "-i", "testsrc2=size=160x120:rate=12", "-stream_loop", "-1", "-i", demo,
+                "-t", durations[i].ToString(CultureInfo.InvariantCulture), "-c:v", "libvpx", "-deadline", "realtime",
+                "-cpu-used", "8", "-threads", "2", "-b:v", "200k", "-c:a", "libvorbis", video },
+                Root, null, null, Token, 180);
+            settings.LocalVideos[track.Identity] = video;
+            tracks.Add(track);
+        }
+        var queue = new SongImportQueue(settings, plugins, new AuthorizedVideoAcquisition(settings), RemoteLibraryRuntime.ValidateChart);
+        await queue.Recovery;
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+        var stages = new Dictionary<string, Dictionary<string, double>>();
+        var warnings = new Dictionary<string, HashSet<string>>();
+        var metricsGate = new object();
+        void Record()
+        {
+            var snapshot = queue.Snapshot();
+            lock (metricsGate)
+            {
+                foreach (var job in snapshot)
+                {
+                    if (!stages.TryGetValue(job.Id, out var times))
+                        stages[job.Id] = times = new Dictionary<string, double>();
+                    if (!times.ContainsKey(job.Stage.ToString()))
+                    {
+                        times[job.Stage.ToString()] = clock.Elapsed.TotalSeconds;
+                        Console.WriteLine("QUEUE " + job.Track.VideoId + " " + job.Stage + " " + clock.Elapsed.TotalSeconds.ToString("F2", CultureInfo.InvariantCulture));
+                    }
+                    if (job.Detail.Contains("model coverage warning", StringComparison.OrdinalIgnoreCase))
+                    {
+                        if (!warnings.TryGetValue(job.Id, out var details))
+                            warnings[job.Id] = details = new HashSet<string>();
+                        details.Add(job.Detail);
+                    }
+                }
+            }
+        }
+        queue.Changed += Record;
+        var ids = tracks.Select(track => queue.Enqueue(track).Id).ToArray();
+        while (true)
+        {
+            Record();
+            var jobs = queue.Snapshot();
+            if (jobs.Any(j => j.Stage is ImportStage.Failed or ImportStage.Cancelled or ImportStage.Interrupted))
+                throw new Exception("Queue benchmark failed: " + string.Join("; ", jobs.Select(j => j.Track.Title + ": " + j.Stage + " " + j.Error)));
+            if (jobs.Length == tracks.Count && jobs.All(j => j.Stage == ImportStage.Registration))
+                break;
+            if (clock.Elapsed > TimeSpan.FromMinutes(45)) throw new TimeoutException("Queue benchmark exceeded 45 minutes.");
+            await Task.Delay(100);
+        }
+        var packageSeconds = clock.Elapsed.TotalSeconds;
+        Scan(queue.SongsRoot, tracks.Count);
+        foreach (var id in ids) queue.MarkRegistered(id);
+        Record();
+        queue.Changed -= Record;
+        var seconds = clock.Elapsed.TotalSeconds;
+        var result = new
+        {
+            case_name = "sustained-host-queue",
+            fixture_seconds = durations,
+            network_downloads = false,
+            seconds,
+            package_seconds = packageSeconds,
+            songs_per_hour = tracks.Count * 3600.0 / seconds,
+            audio_seconds_per_second = durations.Sum() / seconds,
+            jobs = ids.Select((id, i) => new { id, audio_seconds = durations[i],
+                first_observed_stage_seconds = stages[id],
+                coverage_warnings = warnings.TryGetValue(id, out var details) ? details.ToArray() : Array.Empty<string>() }).ToArray()
+        };
+        File.WriteAllText(Path.Combine(Root, "queue-benchmark.json"), JsonConvert.SerializeObject(result, Formatting.Indented));
+        Console.WriteLine(JsonConvert.SerializeObject(result));
+    }
+
     private static async Task RealImport()
     {
         var pluginsRoot = Environment.GetEnvironmentVariable("YARG_REAL_PLUGIN_ROOT") ?? throw new Exception("Set YARG_REAL_PLUGIN_ROOT.");

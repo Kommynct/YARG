@@ -58,6 +58,7 @@ def main():
     parser.add_argument("--host-integration", action="store_true")
     parser.add_argument("--long-songs", action="store_true", help="Run additional multi-minute procedural fixtures")
     parser.add_argument("--gpu-probe", action="store_true", help="Compare explicit WebGPU with CPU and record actual provider")
+    parser.add_argument("--throughput-only", action="store_true", help="Measure long songs and sustained real host queue without parity suite")
     args = parser.parse_args()
     records = []
     with tempfile.TemporaryDirectory(prefix="yarg-real-benchmark-") as root:
@@ -68,7 +69,7 @@ def main():
             shutil.copyfile(ADAPTER / name, plugin / name)
         worker = plugin / "worker.cjs"
         candidate = worker.read_bytes()
-        baseline = subprocess.check_output(["git", "show", f"{args.baseline}:{ADAPTER}/worker.cjs"])
+        baseline = None if args.throughput_only else subprocess.check_output(["git", "show", f"{args.baseline}:{ADAPTER}/worker.cjs"])
         models = root / "models"
         models.mkdir()
         # The requested benchmark uses the actual noncommercial model under its
@@ -109,6 +110,24 @@ def main():
                 records[-1]["cache_bytes"] = sum(f.stat().st_size for f in cache.rglob("*") if f.is_file())
             return chart
         try:
+            if args.throughput_only:
+                for duration in (120, 240, 480):
+                    long_audio = root / f"procedural-{duration}s.wav"
+                    subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-y", "-stream_loop", "-1",
+                                    "-i", str(audio), "-t", str(duration), "-c:a", "pcm_s16le", str(long_audio)], check=True)
+                    generate(f"long-{duration}s", candidate, ["expert"], root / f"cache-{duration}",
+                             input_audio=long_audio)
+                    records[-1]["audio_seconds"] = duration
+                    records[-1]["real_time_factor"] = records[-1]["seconds"] / duration
+                worker.write_bytes(candidate)
+                subprocess.run(["dotnet", "build", "Tests/RemoteLibrary/RemoteLibrary.Tests.csproj"], check=True)
+                host_root = root / "host-queue"
+                host_environment = dict(os.environ, YARG_REAL_PLUGIN_ROOT=str(root), YARG_REAL_MODEL_ROOT=str(models),
+                                        YARG_TEST_ROOT=str(host_root))
+                subprocess.run(["dotnet", "run", "--no-build", "--project", "Tests/RemoteLibrary/RemoteLibrary.Tests.csproj",
+                                "--", "--queue-benchmark"], env=host_environment, check=True)
+                records.append(json.loads((host_root / "queue-benchmark.json").read_text()))
+                return
             reference = generate("baseline-four", baseline, difficulties)
             cache = root / "candidate-cache"
             cold = generate("candidate-four", candidate, difficulties, cache)
