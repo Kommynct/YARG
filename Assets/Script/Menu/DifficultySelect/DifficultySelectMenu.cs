@@ -23,6 +23,7 @@ using YARG.Menu.MusicLibrary;
 using YARG.Player;
 using YARG.Playlists;
 using YARG.Song;
+using YARG.RemoteLibrary;
 
 namespace YARG.Menu.DifficultySelect
 {
@@ -471,7 +472,7 @@ namespace YARG.Menu.DifficultySelect
                 }
 
                 CreateItem(LocalizeHeader("Difficulty"),
-                    player.Profile.CurrentDifficulty.ToLocalizedName(),
+                    DifficultyLabel(player.Profile.CurrentInstrument, player.Profile.CurrentDifficulty),
                     _lastMenuState == State.Difficulty, () =>
                 {
                     _menuState = State.Difficulty;
@@ -625,12 +626,22 @@ namespace YARG.Menu.DifficultySelect
             }
         }
 
+        private string DifficultyLabel(Instrument instrument, Difficulty difficulty)
+        {
+            var label = difficulty.ToLocalizedName();
+            if (_songList != null && _songList.Any(song => LocalChartGeneration.IsGenerated(song, instrument, difficulty)))
+                return label + " · AI generated";
+            if (_songList != null && _songList.Any(LocalChartGeneration.HasUnverifiedProvenance))
+                return label + " · provenance unknown";
+            return label;
+        }
+
         private void CreateDifficultyMenu()
         {
             foreach (var difficulty in _possibleDifficulties)
             {
                 bool selected = CurrentPlayer.Profile.CurrentDifficulty == difficulty;
-                CreateItem(difficulty.ToLocalizedName(), selected, () =>
+                CreateItem(DifficultyLabel(CurrentPlayer.Profile.CurrentInstrument, difficulty), selected, () =>
                 {
                     CurrentPlayer.Profile.CurrentDifficulty
                         = CurrentPlayer.Profile.DifficultyFallback

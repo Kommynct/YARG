@@ -7,6 +7,7 @@ using YARG.Player;
 using YARG.Playlists;
 using YARG.Scores;
 using YARG.Song;
+using YARG.RemoteLibrary;
 
 namespace YARG.Menu.MusicLibrary
 {
@@ -46,7 +47,7 @@ namespace YARG.Menu.MusicLibrary
 
         public override string GetPrimaryText(bool selected)
         {
-            return FormatAs(SongEntry.Name, TextType.Primary, selected);
+            return FormatAs(LocalChartGeneration.Badge(SongEntry) + SongEntry.Name.Original, TextType.Primary, selected);
         }
 
         public override string GetSecondaryText(bool selected)
@@ -58,7 +59,43 @@ namespace YARG.Menu.MusicLibrary
         public override Sprite? GetIcon()
 #nullable disable
         {
+            if (LocalChartGeneration.IsFullyGenerated(SongEntry)) return GeneratedChartIcon(false);
+            if (LocalChartGeneration.HasGeneratedDifficulties(SongEntry)) return GeneratedChartIcon(true);
             return SongSources.SourceToIcon(SongEntry.Source);
+        }
+
+        private static Sprite _generatedIcon, _mixedIcon;
+
+        private static Sprite GeneratedChartIcon(bool mixed)
+        {
+            var cached = mixed ? _mixedIcon : _generatedIcon;
+            if (cached != null) return cached;
+            const int size = 32;
+            var pixels = new Color32[size * size];
+            var background = mixed ? new Color32(30, 112, 150, 255) : new Color32(100, 71, 180, 255);
+            var ink = new Color32(255, 255, 255, 255);
+            void Rect(int x, int y, int w, int h, Color32 color)
+            {
+                for (int j = y; j < y + h; j++)
+                    for (int i = x; i < x + w; i++) pixels[j * size + i] = color;
+            }
+            Rect(5, 5, 22, 22, background);
+            for (int p = 9; p <= 23; p += 7)
+            {
+                Rect(p, 2, 2, 4, ink); Rect(p, 26, 2, 4, ink);
+                Rect(2, p, 4, 2, ink); Rect(26, p, 4, 2, ink);
+            }
+            // Stylized AI lettering, with a plus for mixed manual/generated songs.
+            Rect(9, 11, 2, 10, ink); Rect(15, 11, 2, 10, ink);
+            Rect(11, 19, 4, 2, ink); Rect(11, 15, 4, 2, ink);
+            Rect(20, 11, 2, 10, ink); Rect(18, 19, 6, 2, ink); Rect(18, 11, 6, 2, ink);
+            if (mixed) { Rect(24, 0, 8, 8, background); Rect(27, 1, 2, 6, ink); Rect(25, 3, 6, 2, ink); }
+            var texture = new Texture2D(size, size, TextureFormat.RGBA32, false) { filterMode = FilterMode.Point };
+            texture.SetPixels32(pixels);
+            texture.Apply(false, true);
+            var sprite = Sprite.Create(texture, new Rect(0, 0, size, size), new Vector2(0.5f, 0.5f));
+            if (mixed) _mixedIcon = sprite; else _generatedIcon = sprite;
+            return sprite;
         }
 
         public override string GetSideText(bool selected)

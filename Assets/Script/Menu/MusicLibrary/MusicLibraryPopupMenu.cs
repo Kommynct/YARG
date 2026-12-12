@@ -355,6 +355,18 @@ namespace YARG.Menu.MusicLibrary
                 CreateHoldActionItems();
             }
 
+            if (viewType is SongViewType chartSong &&
+                (YARG.RemoteLibrary.LocalChartGeneration.IsFullyGenerated(chartSong.SongEntry) ||
+                 YARG.RemoteLibrary.LocalChartGeneration.Available(chartSong.SongEntry).Length > 0 ||
+                 YARG.RemoteLibrary.LocalChartGeneration.HasUnverifiedProvenance(chartSong.SongEntry)))
+            {
+                CreateItemUnlocalized("Manage generated difficulties", () =>
+                {
+                    Close();
+                    _musicLibrary.OpenSongChartActions(chartSong.SongEntry);
+                });
+            }
+
             // Only show these options if we are selecting a song
             if (viewType is SongViewType songViewType &&
                 SettingsManager.Settings.ShowAdvancedMusicLibraryOptions.Value)
