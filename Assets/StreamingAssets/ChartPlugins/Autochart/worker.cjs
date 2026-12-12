@@ -79,12 +79,15 @@ function runtimeReady() {
       JSON.parse(fs.readFileSync(path.join(ROOT, 'node_modules', name, 'package.json'), 'utf8')).version === version);
   } catch { return false; }
 }
-function pinnedJson(relative, blob) {
-  const bytes = fs.readFileSync(contained(UPSTREAM, relative));
-  const actual = crypto.createHash('sha1').update('blob ' + bytes.length + '\0').update(bytes).digest('hex');
-  if (actual !== blob) throw Error('Pinned Autochart source file changed: ' + relative);
-  return JSON.parse(bytes.toString('utf8'));
+function pinnedSource(relative, blob) {
+  let bytes = fs.readFileSync(contained(UPSTREAM, relative));
+  const identity = value => crypto.createHash('sha1').update('blob ' + value.length + '\0').update(value).digest('hex');
+  if (identity(bytes) !== blob && process.platform === 'win32')
+    bytes = Buffer.from(bytes.toString('utf8').replace(/\r\n/g, '\n'));
+  if (identity(bytes) !== blob) throw Error('Pinned Autochart source file changed: ' + relative);
+  return bytes.toString('utf8');
 }
+function pinnedJson(relative, blob) { return JSON.parse(pinnedSource(relative, blob)); }
 function source() {
   if (!fs.existsSync(path.join(UPSTREAM, 'engine', 'manifest.json'))) throw Error('Install the Autochart runtime first.');
   const head = fs.readFileSync(path.join(UPSTREAM, '.git', 'HEAD'), 'utf8').trim();
@@ -284,6 +287,86 @@ function resolveGeneration(options, generator, difficulty) {
     guidanceScale: controls.GuidanceScale, timingSmoothing: { enabled: controls.TimingSmoothing },
     knobs: controls.Knobs, ...(soloMarkers ? { solos: controls.Solos, forceSolo: controls.ForceSolo } : {}) };
 }
+// Local derivative of the exact pinned AGPL-3.0-or-later Autochart CLI.
+// The upstream checkout remains unchanged; one derived runner lives beside it
+// so relative imports and upstream session caching retain their semantics.
+async function batchEnginePath() {
+  const original = pinnedSource('engine/bin/autochart-engine.cjs', '804c65b1d5b26bf4c618608e6c353f0bdb8b2d3b');
+  const anchor = 'async function main() {\n  const [command, ...args] = process.argv.slice(2);';
+  if (original.split(anchor).length !== 2) throw Error('Pinned batch entry point changed.');
+  const modified = original.replace(anchor, 'async function main(argv) {\n  const [command, ...args] = argv;');
+  const entry = modified.lastIndexOf('if (require.main === module) main().then(');
+  if (entry < 0) throw Error('Pinned CLI entry point changed.');
+  const runner = '// Autochart-derived code, AGPL-3.0-or-later; upstream pin ' + PIN + '\n' +
+    modified.slice(0, entry) + `
+async function yargBatch() {
+  const input = require("node:readline").createInterface({ input: process.stdin, crlfDelay: Infinity });
+  for await (const line of input) {
+    const command = JSON.parse(line);
+    const result = await main(["generate", "--job", command.jobPath]);
+    emit({ type: "yarg_batch_result", id: command.id, status: result?.status });
+    if (result?.status !== "completed") return 1;
+  }
+  return 0;
+}
+yargBatch().then(finishProcess, error => {
+  emit({ type: "error", message: String(error.message || error) });
+  return finishProcess(1);
+});
+`;
+  const file = contained(UPSTREAM, 'engine/bin/.yarg-batch-v1.cjs');
+  const temp = file + '.' + crypto.randomUUID();
+  try {
+    await fsp.writeFile(temp, runner, { flag: 'wx' });
+    await fsp.rename(temp, file);
+  } finally { await fsp.rm(temp, { force: true }); }
+  return file;
+}
+function startBatchEngine(script, ffmpeg) {
+  const child = spawn(process.execPath, [script], { cwd: UPSTREAM, detached: false,
+    env: { ...process.env, AUTOCHART_FFMPEG_PATH: ffmpeg }, stdio: ['pipe', 'pipe', 'pipe'] });
+  children.add(child);
+  let pending = null, failure = null, tail = '';
+  function fail(error) {
+    failure = error;
+    if (pending) { const old = pending; pending = null; old.reject(error); }
+  }
+  child.on('error', fail);
+  child.stdin.on('error', fail);
+  child.stderr.on('data', data => { tail = (tail + data).slice(-8192); });
+  const output = readline.createInterface({ input: child.stdout, crlfDelay: Infinity });
+  output.on('line', line => {
+    let event;
+    try { event = JSON.parse(line); } catch { tail = (tail + line).slice(-8192); return; }
+    if (event.type === 'yarg_batch_result') {
+      if (!pending || pending.id !== event.id) {
+        fail(Error('Mismatched batch completion.'));
+        return;
+      }
+      const old = pending; pending = null;
+      if (event.status === 'completed') old.resolve();
+      else old.reject(Error('Batch difficulty failed.'));
+    } else if (pending) pending.onLine(line);
+  });
+  const exited = new Promise(resolve => child.on('close', code => {
+    children.delete(child);
+    fail(Error('Batch engine exited (' + code + '): ' + tail));
+    resolve(code);
+  }));
+  return {
+    run(jobPath, onLine) {
+      if (failure) return Promise.reject(failure);
+      if (pending) return Promise.reject(Error('Batch engine already has an active job.'));
+      return new Promise((resolve, reject) => {
+        const id = crypto.randomUUID();
+        pending = { id, onLine, resolve, reject };
+        child.stdin.write(JSON.stringify({ id, jobPath }) + '\n');
+      });
+    },
+    async close() { child.stdin.end(); return exited; },
+    async abort() { try { child.kill('SIGKILL'); } catch {} return exited; },
+  };
+}
 async function generate(p) {
   const { engine, component } = await prepareGenerationModel(p);
   const generator = engine.generators.find(g => g.id === p.modelId && !g.capabilities?.inpaint);
@@ -317,6 +400,9 @@ async function generate(p) {
   if (cache.reusable) progress('Reusing verified inference preprocessing');
   const demucsSafety = require(path.join(UPSTREAM, 'electron/demucsWorkspace.cjs'));
   const demucsWorkspace = await demucsSafety.resolveDemucsWorkspace(cacheDir, digest, 'demucs_default');
+  let batch = null;
+  const tryBatch = options.Device === 'cpu' && options.Difficulties.length > 1 && process.env.YARG_AUTOCHART_BATCH === '1';
+  try {
   for (const [index, difficulty] of options.Difficulties.entries()) {
     const resolved = resolveGeneration(options, generator, difficulty);
     const chartKey = hashText(JSON.stringify([scope, p.requestedDevice || options.Device, resolved, p.track.Title, p.track.Artist]));
@@ -335,17 +421,35 @@ async function generate(p) {
       engine: { modelsFolder: p.modelRoot }, createdAt: Date.now() };
     const jobPath = contained(out, 'job.json');
     await fsp.writeFile(jobPath, JSON.stringify(job));
-    await run(process.execPath, [path.join(UPSTREAM, 'engine/bin/autochart-engine.cjs'), 'generate', '--job', jobPath], UPSTREAM,
-      line => { try {
-        const event = JSON.parse(line);
-        if (event.type === 'runtime_fallback') {
-          progress(difficulty + ': ' + String(event.from || 'GPU') + ' → CPU (runtime fallback)', index / options.Difficulties.length);
-          return;
-        }
-        if (event.type === 'stage') progress(difficulty + ': ' + (event.stage || event.type) +
-          (Number.isFinite(event.progress) ? ' ' + Math.round(event.progress * 100) + '%' : ''), index / options.Difficulties.length);
-      } catch {} },
-      { AUTOCHART_FFMPEG_PATH: p.ffmpegPath || 'ffmpeg' });
+    let lastPartial = 0;
+    const onLine = line => { try {
+      const event = JSON.parse(line);
+      if (event.type === 'runtime_fallback') {
+        progress(difficulty + ': ' + String(event.from || 'GPU') + ' → CPU (runtime fallback)', index / options.Difficulties.length);
+        return;
+      }
+      if (event.type === 'partial_chart' && Number.isFinite(event.committedBeats) && event.totalBeats > 0 && Date.now() - lastPartial >= 500) {
+        lastPartial = Date.now();
+        const fraction = Math.max(0, Math.min(1, event.committedBeats / event.totalBeats));
+        progress(difficulty + ': transcription ' + Math.round(fraction * 100) + '%', (index + fraction) / options.Difficulties.length);
+        return;
+      }
+      if (event.type === 'stage') progress(difficulty + ': ' + (event.stage || event.type) +
+        (event.device ? ' (' + event.device + ')' : '') + (event.cacheHit ? ' [cached]' : '') +
+        (Number.isFinite(event.progress) ? ' ' + Math.round(event.progress * 100) + '%' : ''), index / options.Difficulties.length);
+    } catch {} };
+    if (tryBatch && batch !== false) {
+      try {
+        if (!batch) batch = startBatchEngine(await batchEnginePath(), p.ffmpegPath || 'ffmpeg');
+        await batch.run(jobPath, onLine);
+      } catch (error) {
+        if (batch) await batch.abort();
+        batch = false;
+        progress('Batch engine unavailable; using isolated engine');
+      }
+    }
+    if (!batch) await run(process.execPath, [path.join(UPSTREAM, 'engine/bin/autochart-engine.cjs'), 'generate', '--job', jobPath], UPSTREAM,
+      onLine, { AUTOCHART_FFMPEG_PATH: p.ffmpegPath || 'ffmpeg' });
     const result = JSON.parse(await fsp.readFile(contained(out, 'result.json'), 'utf8'));
     if (result.status !== 'completed') throw Error(result.error?.message || 'Autochart did not complete.');
     const chartPath = result.chartPath;
@@ -366,6 +470,7 @@ async function generate(p) {
     all.set(name, parts.get(name));
     progress(difficulty + ': completed', (index + 1) / options.Difficulties.length);
   }
+  } finally { if (batch) await batch.close(); }
   if (!all.has('Song') || !all.has('SyncTrack')) throw Error('Invalid chart sections.');
   all.set('Song', all.get('Song').replace(/^\s*(MusicStream|GuitarStream|BassStream|RhythmStream|DrumStream)\s*=.*$/gm, '') + '\n  MusicStream = "song.ogg"\n');
   const output = contained(p.outputDirectory, 'notes.chart');
