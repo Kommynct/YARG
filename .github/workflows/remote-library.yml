@@ -30,5 +30,5 @@ jobs:
       - run: dotnet build Tests/RemoteLibrary/Compatibility.csproj
       - run: dotnet run --project Tests/RemoteLibrary/RemoteLibrary.Tests.csproj
       - run: node --check Assets/StreamingAssets/ChartPlugins/Autochart/worker.cjs
-      - run: node --test Tests/RemoteLibrary/test-autochart-options.cjs
+      - run: node --test Tests/RemoteLibrary/test-autochart-options.cjs Tests/RemoteLibrary/test-autochart-cache.cjs
       - run: python3 Tests/RemoteLibrary/test-ci-auth.py

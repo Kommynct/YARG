@@ -1,0 +1,123 @@
+#!/usr/bin/env python3
+"""Real CPU inference benchmark, using only Autochart's procedural demo music."""
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import tempfile
+import time
+import uuid
+
+BASELINE = "eb285c8176b157eca0bab7c2fd5444c2363d2010"
+MODEL = "autochart.fretformer.v2-onnx"
+ADAPTER = Path("Assets/StreamingAssets/ChartPlugins/Autochart")
+
+def invoke(worker, method, parameters, label, records):
+    request_id = uuid.uuid4().hex
+    request = {"protocolVersion": 1, "id": request_id, "method": method, "params": parameters}
+    start = time.monotonic()
+    terminal = None
+    stages = []
+    stats_path = worker.parent / "usage.txt"
+    command = ["/usr/bin/time", "-f", "%U %S %M", "-o", str(stats_path), "node", str(worker)]
+    with subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as process:
+        process.stdin.write(json.dumps(request) + "\n")
+        process.stdin.close()
+        for line in process.stdout:
+            message = json.loads(line)
+            assert message["protocolVersion"] == 1 and message["id"] == request_id
+            if message["type"] == "progress":
+                stage = message["stage"]
+                if not stages or stages[-1]["stage"] != stage:
+                    stages.append({"stage": stage, "elapsed": time.monotonic() - start})
+                    print(label, stage, flush=True)
+            elif message["type"] in ("result", "error"):
+                assert terminal is None
+                terminal = message
+        status = process.wait()
+    if status or not terminal or terminal["type"] != "result":
+        raise RuntimeError(f"{label}: {terminal}, exit {status}")
+    user, system, rss = map(float, stats_path.read_text().split())
+    result = {"case": label, "seconds": time.monotonic() - start, "user_seconds": user,
+              "system_seconds": system, "max_child_rss_kib": int(rss), "stages": stages}
+    records.append(result)
+    print(json.dumps({k: v for k, v in result.items() if k != "stages"}), flush=True)
+    return terminal["result"]
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--output", type=Path, default=Path("benchmark-results.json"))
+    parser.add_argument("--baseline", default=BASELINE)
+    args = parser.parse_args()
+    records = []
+    with tempfile.TemporaryDirectory(prefix="yarg-real-benchmark-") as root:
+        root = Path(root)
+        plugin = root / "Autochart"
+        plugin.mkdir()
+        for name in ("worker.cjs", "plugin.json", "LICENSE"):
+            shutil.copyfile(ADAPTER / name, plugin / name)
+        worker = plugin / "worker.cjs"
+        candidate = worker.read_bytes()
+        baseline = subprocess.check_output(["git", "show", f"{args.baseline}:{ADAPTER}/worker.cjs"])
+        models = root / "models"
+        models.mkdir()
+        # The requested benchmark uses the actual noncommercial model under its
+        # upstream license; neither weights nor runtime binaries are uploaded.
+        invoke(worker, "installRuntime", {"modelRoot": str(models)}, "runtime-install", records)
+        invoke(worker, "installModel", {"modelRoot": str(models), "modelId": MODEL,
+               "modelRevision": "2.0.0", "licenseAccepted": True}, "model-install", records)
+        audio = plugin / "runtime/autochart/fixtures/demo/autochart-demo-30s.wav"
+        assert audio.is_file(), "Pinned procedural fixture missing"
+        difficulties = ["easy", "medium", "hard", "expert"]
+        def generate(label, implementation, requested, cache=None):
+            worker.write_bytes(implementation)
+            directory = root / label
+            directory.mkdir()
+            params = {"audioPath": str(audio), "outputDirectory": str(directory), "modelRoot": str(models),
+                      "modelId": MODEL, "modelRevision": "2.0.0", "ffmpegPath": "ffmpeg",
+                      "options": {"PluginId": "org.yarg.autochart", "ModelId": MODEL,
+                                  "Instruments": ["five-fret-guitar"], "Difficulties": requested,
+                                  "Device": "cpu", "Seed": 12345},
+                      "track": {"Provider": "youtube-music", "VideoId": "Benchmark01",
+                                "Title": "Pinned demo", "Artist": "Procedural fixture"}}
+            if cache is not None:
+                params["cacheDirectory"] = str(cache)
+            result = invoke(worker, "generate", params, label, records)
+            chart = (directory / result["chartPath"]).read_bytes()
+            for difficulty in requested:
+                assert ("[" + difficulty.capitalize() + "Single]").encode() in chart
+            records[-1]["chart_sha256"] = hashlib.sha256(chart).hexdigest()
+            if cache is not None:
+                records[-1]["cache_bytes"] = sum(f.stat().st_size for f in cache.rglob("*") if f.is_file())
+            return chart
+        try:
+            reference = generate("baseline-four", baseline, difficulties)
+            cache = root / "candidate-cache"
+            cold = generate("candidate-four", candidate, difficulties, cache)
+            assert cold == reference, "Cold candidate changed the seeded chart output"
+            warm = generate("candidate-retry-four", candidate, difficulties, cache)
+            assert warm == reference, "Warm retry changed the seeded chart output"
+            expansion = root / "expansion-cache"
+            expert = generate("candidate-single", candidate, ["expert"], expansion)
+            hard = generate("candidate-add-hard", candidate, ["hard"], expansion)
+            reference_expert = generate("baseline-single", baseline, ["expert"])
+            assert expert == reference_expert, "Candidate single chart changed seeded output"
+            import re
+            def part(chart, name):
+                match = re.search(rb"\[" + name.encode() + rb"\]\s*\{([^}]*)\}", chart)
+                assert match, name
+                return match.group(1)
+            assert part(hard, "HardSingle") == part(reference, "HardSingle")
+            assert part(hard, "SyncTrack") == part(reference, "SyncTrack")
+            print("Real model chart equality and expansion timing passed.", flush=True)
+        finally:
+            args.output.write_text(json.dumps({"baseline": args.baseline, "fixture": str(audio.name),
+                "audio_sha256": hashlib.sha256(audio.read_bytes()).hexdigest(),
+                "model": MODEL, "seed": 12345, "device": "cpu",
+                "cpu_count": len(os.sched_getaffinity(0)), "records": records}, indent=2) + "\n")
+
+if __name__ == "__main__":
+    main()
