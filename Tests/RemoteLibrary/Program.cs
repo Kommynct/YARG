@@ -63,6 +63,7 @@ internal static class Program
         TestBundledAdapterUpdate();
         TestLocalChartMerge();
         TestImportProgress();
+        TestGameplayCpuBudget();
         TestSearch();
         await TestSearchResponseBounds();
         await TestLinkedVideo();
@@ -260,6 +261,27 @@ send({type:'error',message:'unsupported'});
             "external chart modification invalidates provenance and prevents destructive replacement");
     }
 
+    private static void TestGameplayCpuBudget()
+    {
+        var budget = new GameplayCpuBudget();
+        var cores = Enumerable.Range(0, 12).Select(i => new[] { i, i + 12 }).ToArray();
+        var menuChart = GameplayCpuBudget.Allocate(cores, 0, false);
+        var menuMedia = GameplayCpuBudget.Allocate(cores, 0, true);
+        Check(menuChart.Length == 18 && menuMedia.Length == 6 && !menuChart.Intersect(menuMedia).Any(),
+            "idle charting uses spare physical cores without overlapping media workers");
+        budget.SetGameplay(true);
+        var limited = GameplayCpuBudget.Allocate(cores, budget.Level, false);
+        Check(limited.Length == 2 && limited[1] - limited[0] == 12,
+            "gameplay starts with one entire physical core including SMT sibling");
+        for (int i = 0; i < 300; i++) budget.Observe(1.0 / 60);
+        Check(budget.Level == 3 && GameplayCpuBudget.Allocate(cores, budget.Level, false).Length == 6,
+            "sustained sixty FPS allows more charting cores");
+        for (int i = 0; i < 50; i++) budget.Observe(0.025);
+        Check(budget.Level == 1, "sustained missed frame deadlines tighten the charting budget");
+        budget.SetGameplay(false);
+        Check(budget.Level == 0, "leaving gameplay restores the full menu budget");
+    }
+
     private static void TestImportProgress()
     {
         var job = new ImportJob { Stage = ImportStage.Acquisition };
@@ -408,6 +430,9 @@ send({type:'error',message:'unsupported'});
                 var foreground = await WorkerProcess.Run(Node, new[] { "-p", "require('node:os').getPriority()" },
                     Root, null, null, Token, 10);
                 int foregroundPriority = int.Parse(foreground, CultureInfo.InvariantCulture);
+                WorkerProcess.FrameBudget.SetGameplay(true);
+                try
+                {
                 var scheduling = await WorkerProcess.Run(Node, new[]
                 {
                     "-e", "console.log(JSON.stringify([require('node:os').getPriority(),require('node:os').availableParallelism()]));"
@@ -417,7 +442,9 @@ send({type:'error',message:'unsupported'});
                 int allowedCpus = (int)result[1];
                 // Linux nice adds to the inherited niceness and caps the result at 19.
                 Check(backgroundPriority >= Math.Min(foregroundPriority + 12, 19) && allowedCpus <= 4,
-                    $"Linux chart worker has reduced priority and a bounded CPU set (nice {foregroundPriority} to {backgroundPriority}, {allowedCpus} CPUs)");
+                    $"Linux chart worker has reduced priority and a bounded gameplay CPU set (nice {foregroundPriority} to {backgroundPriority}, {allowedCpus} CPUs)");
+                }
+                finally { WorkerProcess.FrameBudget.SetGameplay(false); }
             }
             catch (FileNotFoundException) { }
         }

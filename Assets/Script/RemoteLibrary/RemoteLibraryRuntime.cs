@@ -17,7 +17,28 @@ namespace YARG.RemoteLibrary
     public sealed class RemoteLibraryRuntime
     {
         private static RemoteLibraryRuntime _instance;
-        internal static volatile bool GameplayActive;
+        private static volatile bool _gameplayActive;
+        internal static bool GameplayActive
+        {
+            get => _gameplayActive;
+            set
+            {
+                if (_gameplayActive == value) return;
+                _gameplayActive = value;
+                WorkerProcess.FrameBudget.SetGameplay(value);
+            }
+        }
+        internal static void ObserveGameplayFrame(double seconds) => WorkerProcess.FrameBudget.Observe(seconds);
+        internal static RemoteLibraryRuntime Existing => _instance;
+        internal static void StopForShutdown() => _instance?.Queue.PauseImports(shutdown: true);
+        private bool _importsActivated;
+
+        internal void ActivateImports()
+        {
+            if (_importsActivated) return;
+            _importsActivated = true;
+            Queue.ResumeImports();
+        }
         internal static int ActiveImportJobs => _instance?.Queue.ActiveJobs ?? 0;
         public static RemoteLibraryRuntime Instance => _instance ??= new RemoteLibraryRuntime();
         private static readonly HttpClient Http = new HttpClient { Timeout = TimeSpan.FromSeconds(45) };

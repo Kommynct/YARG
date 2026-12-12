@@ -45,3 +45,11 @@ The runner's wall time fell 11.5% relative to the same candidate with isolated s
 The initial model pack included unnecessary inpainting weights. The pinned catalog's chart-only Fretformer 2 component totals 500,780,621 remote bytes, compared with 952,319,821 for the full pack. This removes 451,539,200 bytes (47.4%) of download demand without changing the chart model. Full SHA-256 verification still precedes inference.
 
 CPU/GPU and media-worker limits continue to prioritize gameplay. VP8 stream copy is limited to compatible video and is validated by decoding the result. Native playback for VP9/AV1, hardware encoding, GPU performance on the user's AMD system, sustained long-song throughput, and live-game frame times require separate device testing. Do not claim these short host benchmarks establish a global optimum.
+
+## Background queue and frame-time budget
+
+The remote queue now belongs to the application rather than the music library scene. Leaving the library does not interrupt inference. Downloads can be explicitly paused from the Downloads view; shutdown records interrupted jobs for recovery. Registration runs in the library, not while playing.
+
+On Linux, CPU-limited worker groups start on physical-core partitions derived from the process's permitted CPU list and kernel SMT topology. Menu mode assigns available non-media cores to charting; gameplay starts at a single physical core shared with media, relaxes after four healthy half-second frame-time windows, and tightens after a missed window. Existing worker threads are re-affinitized within their dedicated process groups without restarting inference. Nice and idle I/O priority remain. GPU inference still yields to CPU on gameplay entry. Platforms without supported process-group affinity retain their existing scheduling safeguards.
+
+This is a conservative 60 FPS feedback target, not a hardware-independent FPS guarantee. Actual player frame times, including no-import baseline and video playback, must be measured on the target AMD system. Host tests verify the controller policy and Linux scheduling; they cannot validate real GPU contention or Unity frame presentation.
