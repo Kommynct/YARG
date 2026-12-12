@@ -72,6 +72,7 @@ internal static class Program
         await TestParallelAcquisition(settings);
         await TestPauseAndResumeImports(settings);
         await TestGpuSwitch(settings);
+        await TestGpuSwitch(settings, "auto");
         await TestSharedImports(settings);
         TestDestinationSettings();
         await TestOffsetPreparation(settings);
@@ -403,7 +404,7 @@ if(r.method==='installModel'||r.method==='updateModel'){if(p.modelRevision&&p.li
 if(r.method==='bad'){send({type:'result',id:'wrong',result:{}});return;}
 if(r.method==='hang'){setInterval(()=>{},1000);return;}
 if(r.method==='generate'){
-if(p.options.Device==='webgpu'){send({type:'progress',stage:'gpu-fixture-running',fraction:0.1});setInterval(()=>{},1000);return;}
+if(p.options.Device==='webgpu'||(p.options.Device==='auto'&&p.track.VideoId==='auto-switc0')){send({type:'progress',stage:'gpu-fixture-running',fraction:0.1});setInterval(()=>{},1000);return;}
 send({type:'progress',stage:'test-generation',fraction:0.5});
 const sync='[Song]\n{\n Resolution = 192\n MusicStream = '+String.fromCharCode(34)+'song.ogg'+String.fromCharCode(34)+'\n}\n[SyncTrack]\n{\n 0 = B 120000\n}\n[Events]\n{\n}\n';
 const notes=p.options.Difficulties.map(d=>'['+d[0].toUpperCase()+d.slice(1)+'Single]\n{\n 192 = N 0 0\n 384 = N 1 0\n 576 = N 2 0\n 768 = N 3 0\n 960 = N 4 0\n}\n');
@@ -412,7 +413,7 @@ send({type:'result',result:{chartPath:'notes.chart'}});return;}
 send({type:'error',message:'unsupported'});
 });");
         var manifest = new PluginManifest { ProtocolVersion = 1, Id = "org.yarg.test", Version = "1.0.0", EntryPoint = "worker.cjs",
-            Models = new[] { new ChartModel { Id = "test", Revision = "1", Label = "Protocol test fixture", Instruments = new[] { "five-fret-guitar" }, Difficulties = new[] { "hard", "expert" }, InputFormats = new[] { "audio/ogg" }, Devices = new[] { "cpu", "webgpu" } } } };
+            Models = new[] { new ChartModel { Id = "test", Revision = "1", Label = "Protocol test fixture", Instruments = new[] { "five-fret-guitar" }, Difficulties = new[] { "hard", "expert" }, InputFormats = new[] { "audio/ogg" }, Devices = new[] { "auto", "cpu", "webgpu" } } } };
         File.WriteAllText(Path.Combine(directory, "plugin.json"), JsonConvert.SerializeObject(manifest));
         settings.Generation.PluginId = manifest.Id; settings.Generation.ModelId = "test";
         return settings;
@@ -681,13 +682,13 @@ send({type:'error',message:'unsupported'});
         throw new TimeoutException("Timed out waiting for the download queue.");
     }
 
-    private static async Task TestGpuSwitch(RemoteLibrarySettings settings)
+    private static async Task TestGpuSwitch(RemoteLibrarySettings settings, string device = "webgpu")
     {
-        settings.StorageRoot = Path.Combine(Root, "gpu-switch-state");
-        var track = new RemoteTrack { VideoId = "gpu-switch0", Title = "GPU to CPU during gameplay" };
+        settings.StorageRoot = Path.Combine(Root, "gpu-switch-state-" + device);
+        var track = new RemoteTrack { VideoId = device == "auto" ? "auto-switc0" : "gpu-switch0", Title = "GPU to CPU during gameplay" };
         settings.LocalVideos[track.Identity] = Path.Combine(Root, "original.mkv");
         var gameplay = false;
-        settings.Generation.Device = "webgpu";
+        settings.Generation.Device = device;
         try
         {
             var queue = new SongImportQueue(settings, new ChartPlugins(settings), new AuthorizedVideoAcquisition(settings),
@@ -695,10 +696,10 @@ send({type:'error',message:'unsupported'});
             queue.Enqueue(track);
             for (int attempt = 0; attempt < 200 && queue.Snapshot().Single().Detail != "gpu-fixture-running"; attempt++)
                 await Task.Delay(50);
-            Check(queue.Snapshot().Single().Detail == "gpu-fixture-running", "explicit GPU remains available in the menu");
+            Check(queue.Snapshot().Single().Detail == "gpu-fixture-running", device + " reaches the worker unchanged in the menu");
             Volatile.Write(ref gameplay, true);
             await WaitFor(queue, ImportStage.Registration);
-            Check(queue.Snapshot().Single().Options.Device == "webgpu", "gameplay switches a running GPU job to CPU without changing the saved device preference");
+            Check(queue.Snapshot().Single().Options.Device == device, "gameplay switches a running GPU job to CPU without changing the saved device preference");
         }
         finally { settings.Generation.Device = "auto"; }
     }
@@ -778,6 +779,17 @@ send({type:'error',message:'unsupported'});
         var prepared = await new MediaPreparation(settings).Prepare(original, output, Token);
         Check(Math.Abs(prepared.VideoStartMilliseconds + 500) <= 20, "source video delay preserved through native millisecond offset");
         Check(prepared.VideoEndMilliseconds > 2000 && prepared.VideoEndMilliseconds <= 3000, "normalized video end time measures actual prepared video");
+        async Task<string> DecodedVideoHash(string input) => await WorkerProcess.Run("ffmpeg", new[]
+        {
+            "-nostdin", "-v", "error", "-i", input, "-map", "0:V:0", "-an", "-f", "hash", "-"
+        }, Root, null, null, Token, 30);
+        var copied = Path.Combine(output, "video.webm");
+        Check(await DecodedVideoHash(original) == await DecodedVideoHash(copied),
+            "compatible delayed VP8 is copied without changing decoded frames");
+        var probe = JObject.Parse(await WorkerProcess.Run("ffprobe", new[]
+        { "-v", "error", "-show_streams", "-of", "json", copied }, Root, null, null, Token, 30));
+        Check(Math.Abs((double?)probe["streams"][0]["start_time"] ?? double.MaxValue) < 0.001,
+            "copied video starts at the normalized timeline origin");
     }
     private static async Task TestLargeVideoPreparation(RemoteLibrarySettings settings)
     {
