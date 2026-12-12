@@ -125,6 +125,31 @@ function blocks(chart) {
   for (const match of chart.matchAll(/\[([^\]\r\n]+)\]\s*\{([^}]*)\}/g)) result.set(match[1], match[2]);
   return result;
 }
+function resolveGeneration(options, generator, difficulty) {
+  const resolved = { difficulty, seed: options.Seed, timingDetector: 'beat_this_custom_timing',
+    detector: 'beat_this_custom_timing', timingRaw: true, bpmTolerance: 0, temperature: 0.9, topP: 0.95,
+    guidanceScale: 2.5, stripSustains: false };
+  if (!Number.isInteger(resolved.seed) || resolved.seed < 0 || resolved.seed > 2147483646)
+    throw Error('Invalid generation seed.');
+  const controls = options.Autochart;
+  if (controls == null) return resolved;
+  const range = (value, min, max) => typeof value === 'number' && Number.isFinite(value) && value >= min && value <= max;
+  const names = generator.capabilities.descriptorKnobs === true
+    ? ['speed', 'chords', 'technique', 'movement', 'repetition']
+    : generator.capabilities.descriptorKnobs || [];
+  const soloMarkers = generator.capabilities.structureMarkers?.includes('solos') === true;
+  if (typeof controls !== 'object' || Array.isArray(controls) ||
+      !range(controls.Temperature, 0.05, 2) || !range(controls.TopP, 0.01, 1) ||
+      !range(controls.GuidanceScale, 1, 8) || typeof controls.TimingSmoothing !== 'boolean' ||
+      typeof controls.Solos !== 'boolean' || typeof controls.ForceSolo !== 'boolean' ||
+      (controls.ForceSolo && (!controls.Solos || !soloMarkers)) || (!controls.Solos && !soloMarkers) ||
+      !controls.Knobs || typeof controls.Knobs !== 'object' || Array.isArray(controls.Knobs) ||
+      Object.entries(controls.Knobs).some(([name, value]) => !names.includes(name) || !Number.isInteger(value) || value < 0 || value > 6))
+    throw Error('Unsupported Autochart generation controls.');
+  return { ...resolved, temperature: controls.Temperature, topP: controls.TopP,
+    guidanceScale: controls.GuidanceScale, timingSmoothing: { enabled: controls.TimingSmoothing },
+    knobs: controls.Knobs, ...(soloMarkers ? { solos: controls.Solos, forceSolo: controls.ForceSolo } : {}) };
+}
 async function generate(p) {
   const { engine, catalog } = source();
   const generator = engine.generators.find(g => g.id === p.modelId && !g.capabilities?.inpaint);
@@ -136,6 +161,7 @@ async function generate(p) {
       options.Difficulties.some(d => !generator.capabilities.difficulties.includes(d))) throw Error('Unsupported difficulty.');
   if (!['auto', 'cpu', 'webgpu', 'cuda'].includes(options.Device)) throw Error('Unsupported device.');
   if (!fs.existsSync(p.audioPath)) throw Error('Input audio missing.');
+  for (const difficulty of options.Difficulties) resolveGeneration(options, generator, difficulty);
   progress('verifying-model');
   await verifyModel(p, componentFor(p.modelId, catalog));
   const all = new Map();
@@ -156,9 +182,7 @@ async function generate(p) {
       demucsWorkspace, title: p.track.Title,
       metadata: { title: p.track.Title, artist: p.track.Artist, charter: 'Autochart' }, difficulty,
       hardwareMode: options.Device, sourceTransform: { kind: 'original', leadInSilenceSeconds: 0 },
-      generation: { resolved: { difficulty, seed: options.Seed, timingDetector: 'beat_this_custom_timing',
-        detector: 'beat_this_custom_timing', timingRaw: true, bpmTolerance: 0, temperature: 0.9, topP: 0.95,
-        guidanceScale: 2.5, stripSustains: false } },
+      generation: { resolved: resolveGeneration(options, generator, difficulty) },
       engine: { modelsFolder: p.modelRoot }, createdAt: Date.now() };
     const jobPath = contained(out, 'job.json');
     await fsp.writeFile(jobPath, JSON.stringify(job));
@@ -209,4 +233,4 @@ async function main() {
   catch (error) { emit({ type: 'error', message: String(error.message || error), code: 'autochart_failure' }); }
 }
 if (require.main === module) main().catch(error => { process.stderr.write(error.message + '\n'); process.exitCode = 1; });
-module.exports = { contained, blocks };
+module.exports = { contained, blocks, resolveGeneration };

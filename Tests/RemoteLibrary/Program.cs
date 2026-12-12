@@ -69,6 +69,7 @@ internal static class Program
         await TestOnDemandModelSetup(settings);
         await MakeVideo(Path.Combine(Root, "original.mkv"));
         await TestImports(settings);
+        await TestPerSongOptions(settings);
         await TestParallelAcquisition(settings);
         await TestPauseAndResumeImports(settings);
         await TestGpuSwitch(settings);
@@ -566,6 +567,53 @@ send({type:'error',message:'unsupported'});
         var crash = new SongImportQueue(settings, new ChartPlugins(settings), acquire);
         await crash.Recovery;
         Check(crash.Snapshot().Single().Stage == ImportStage.Interrupted, "crash journal transitions to retryable interrupted state");
+    }
+
+    private static async Task TestPerSongOptions(RemoteLibrarySettings settings)
+    {
+        var originalRoot = settings.StorageRoot;
+        settings.StorageRoot = Path.Combine(Root, "per-song-options-state");
+        try
+        {
+            var plugins = new ChartPlugins(settings);
+            var model = plugins.Discover().Single().Models.Single();
+            var defaults = JsonConvert.SerializeObject(settings.Generation);
+            var options = settings.Generation.Copy();
+            options.Seed = 734;
+            options.Difficulties = new[] { "hard", "expert" };
+            options.Device = "cpu";
+            var track = new RemoteTrack { VideoId = "per-song001", Title = "Per-song options fixture" };
+            settings.LocalVideos[track.Identity] = Path.Combine(Root, "original.mkv");
+            var queue = new SongImportQueue(settings, plugins, new AuthorizedVideoAcquisition(settings), RemoteLibraryRuntime.ValidateChart);
+            await queue.Recovery;
+            var job = queue.Enqueue(track, options, 720);
+            Reject(() => queue.Enqueue(track, options, 1080), "a different video quality cannot silently replace an existing import");
+            options.Seed = 735;
+            options.Difficulties[0] = "expert";
+            await WaitFor(queue, ImportStage.Registration);
+            var saved = queue.Snapshot().Single();
+            Check(saved.Options.Seed == 734 && saved.Options.Difficulties.SequenceEqual(new[] { "hard", "expert" }) &&
+                saved.VideoMaxHeight == 720 && JsonConvert.SerializeObject(settings.Generation) == defaults,
+                "per-song options are detached, persisted and never modify defaults");
+            Check(JObject.FromObject(new GenerationOptions())["Autochart"] == null, "legacy default generation serialization remains unchanged");
+            options.Autochart = new AutochartGenerationOptions();
+            Reject(() => options.ValidateFor(model), "advanced options require declared plugin support");
+            model.AutochartOptionsVersion = 1;
+            model.StyleKnobs = new[] { "speed" };
+            model.SupportsSoloMarkers = true;
+            options.Autochart.Knobs["speed"] = 4;
+            options.ValidateFor(model);
+            var copy = options.Copy();
+            copy.Autochart.Knobs["speed"] = 6;
+            Check(options.Autochart.Knobs["speed"] == 4, "advanced chart options are deep copied");
+            options.Autochart.Knobs["unknown"] = 3;
+            Reject(() => options.ValidateFor(model), "undeclared style knob rejected");
+            options.Autochart.Knobs.Remove("unknown");
+            options.Autochart.Temperature = double.NaN;
+            Reject(() => options.ValidateFor(model), "nonfinite sampling parameter rejected");
+            queue.MarkRegistered(job.Id);
+        }
+        finally { settings.StorageRoot = originalRoot; }
     }
 
     private sealed class ConcurrentAcquisition : IMediaAcquisition

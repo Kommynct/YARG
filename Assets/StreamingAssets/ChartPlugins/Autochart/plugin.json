@@ -1,7 +1,7 @@
 {
   "ProtocolVersion": 1,
   "Id": "org.yarg.autochart",
-  "Version": "0.2.0",
+  "Version": "0.3.0",
   "SupportsRuntimeInstall": true,
   "EntryPoint": "worker.cjs",
   "Models": [
@@ -30,7 +30,16 @@
         "webgpu",
         "cuda"
       ],
-      "Requirements": "Standalone Node >=24; FFmpeg; ONNX Runtime. GPU support depends on the driver and runtime. Approximately 1.2 GB model storage."
+      "Requirements": "Standalone Node >=24; FFmpeg; ONNX Runtime. GPU support depends on the driver and runtime. Approximately 1.2 GB model storage.",
+      "AutochartOptionsVersion": 1,
+      "StyleKnobs": [
+        "speed",
+        "chords",
+        "technique",
+        "movement",
+        "repetition"
+      ],
+      "SupportsSoloMarkers": false
     },
     {
       "Id": "autochart.fretformer.v2-onnx",
@@ -57,7 +66,16 @@
         "webgpu",
         "cuda"
       ],
-      "Requirements": "Standalone Node >=24; FFmpeg; ONNX Runtime. GPU support depends on the driver and runtime. Approximately 1.2 GB model storage."
+      "Requirements": "Standalone Node >=24; FFmpeg; ONNX Runtime. GPU support depends on the driver and runtime. Approximately 1.2 GB model storage.",
+      "AutochartOptionsVersion": 1,
+      "StyleKnobs": [
+        "speed",
+        "chords",
+        "hopos",
+        "taps",
+        "movement"
+      ],
+      "SupportsSoloMarkers": true
     }
   ]
 }
