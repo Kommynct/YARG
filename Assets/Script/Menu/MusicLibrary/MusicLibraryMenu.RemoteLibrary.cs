@@ -536,14 +536,9 @@ namespace YARG.Menu.MusicLibrary
                     PlayRemoteSong(job);
                     return;
                 }
-                if (job != null && !CanRetry(job))
+                if (job?.ShowsProgress == true)
                 {
-                    if (job.UpdateOptions != null)
-                    {
-                        ShowImportActions(track.Title, "YARG is updating your chart. You can still play the saved version.",
-                            ("Play saved chart", () => PlayRemoteSong(job)));
-                        return;
-                    }
+                    ShowRemoteImportProgress(job);
                     return;
                 }
                 if (job?.Stage == ImportStage.Failed)
@@ -564,6 +559,75 @@ namespace YARG.Menu.MusicLibrary
                 else PrepareRemoteImport(track, job);
             }
             catch (Exception ex) { ReportImportError(ex); }
+        }
+
+        private void ShowRemoteImportProgress(ImportJob initial)
+        {
+            var manager = DialogManager.Instance;
+            var dialog = manager.ShowMessage(SafeDialogText(initial.Track.Title), "Preparing progress details…");
+            dialog.ClearButtons();
+            dialog.BackAction = () => manager.TryClearDialog(dialog);
+            if (initial.UpdateOptions != null)
+            {
+                var play = dialog.AddDialogButton("Menu.Common.Confirm", MenuData.Colors.ConfirmButton, () =>
+                {
+                    if (!manager.TryClearDialog(dialog)) return;
+                    try { PlayRemoteSong(_remote.Queue.FindByTrack(initial.Track) ?? initial); }
+                    catch (Exception ex) { ReportImportError(ex); }
+                });
+                play.Text.text = "Play saved chart";
+            }
+            var cancel = dialog.AddDialogButton("Menu.Common.Cancel", MenuData.Colors.CancelButton, () =>
+            {
+                var job = _remote.Queue.FindByTrack(initial.Track);
+                if (job?.ShowsProgress == true && job.Stage != ImportStage.Registration)
+                    CancelRemoteImport(job);
+                manager.TryClearDialog(dialog);
+            });
+            cancel.Text.text = "Cancel import";
+            dialog.AddDialogButton("Menu.Common.Close", MenuData.Colors.BrightButton, () => manager.TryClearDialog(dialog));
+            WatchImportProgress(initial.Track, dialog, cancel).Forget();
+        }
+
+        private async UniTaskVoid WatchImportProgress(RemoteTrack track, YARG.Menu.Dialogs.MessageDialog dialog, ColoredButton cancel)
+        {
+            string last = null;
+            while (this != null && dialog != null && dialog.IsOpen)
+            {
+                var job = _remote.Queue.FindByTrack(track);
+                if (job == null || !job.ShowsProgress || job.Stage == ImportStage.Registration || job.DiscardOnCancel)
+                    cancel.DisableButton();
+                if (job == null)
+                {
+                    dialog.Message.text = "Import removed.";
+                    return;
+                }
+
+                bool published = job.Stage is ImportStage.Registration or ImportStage.Completed;
+                bool saving = job.Stage == ImportStage.Packaging;
+                bool finishedWork = published || saving;
+                string Step(double fraction, bool active) => finishedWork || fraction >= 1 ? "Done" :
+                    fraction > 0 || active ? "Working" : "Pending";
+                string message = "Estimated overall progress: " + job.OverallPercent + "%\n\n" +
+                    (job.ReusesMedia ? "Reusing saved audio and video" :
+                        Step(job.AcquisitionFraction, job.Stage == ImportStage.Acquisition) + " — Download original media\n" +
+                        Step(job.PreparationFraction, job.Stage == ImportStage.Preparation) + " — Prepare audio and video") + "\n" +
+                    Step(job.ChartFraction, job.Stage is ImportStage.Generation or ImportStage.ModelSetup or ImportStage.WaitingForChart) +
+                        " — Model setup and chart generation\n" +
+                    (published ? "Done" : saving ? "Working" : "Pending") + " — Save song\n" +
+                    (job.Stage == ImportStage.Completed ? "Done" : published ? "Working" : "Pending") + " — Register in library\n\n" +
+                    (job.Stage == ImportStage.Completed ? "Complete" :
+                        CanRetry(job) ? job.Stage + (string.IsNullOrEmpty(job.Error) ? "" : ": " + job.Error) :
+                        job.DiscardOnCancel ? "Cancelling…" :
+                        string.IsNullOrWhiteSpace(job.Detail) ? job.Stage.ToString() : job.Detail);
+                if (message != last)
+                {
+                    dialog.Message.text = SafeDialogText(message);
+                    last = message;
+                }
+                if (!job.ShowsProgress) return;
+                await UniTask.Delay(250, ignoreTimeScale: true);
+            }
         }
 
         private void PlayRemoteSong(ImportJob job)

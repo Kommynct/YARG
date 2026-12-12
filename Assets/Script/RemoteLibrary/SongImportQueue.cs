@@ -52,6 +52,11 @@ namespace YARG.RemoteLibrary
             _ => !ShowsProgress ? 0 : _chartOnlyProgress ? 0.94 * _generationProgress :
                 0.20 * _acquisitionProgress + 0.25 * _preparationProgress + 0.49 * _generationProgress
         };
+        [JsonIgnore] internal bool ReusesMedia => _chartOnlyProgress;
+        [JsonIgnore] internal double AcquisitionFraction => _acquisitionProgress;
+        [JsonIgnore] internal double PreparationFraction => _preparationProgress;
+        [JsonIgnore] internal double ChartFraction => _generationProgress;
+
         [JsonIgnore] public int OverallPercent => Stage == ImportStage.Completed ? 100 :
             Math.Min(99, (int)Math.Floor(OverallProgress * 100 + 1e-8));
 

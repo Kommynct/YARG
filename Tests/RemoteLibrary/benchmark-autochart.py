@@ -143,8 +143,10 @@ def main():
             if args.host_integration:
                 worker.write_bytes(candidate)
                 subprocess.run(["dotnet", "build", "Tests/RemoteLibrary/RemoteLibrary.Tests.csproj"], check=True)
+                local_source = root / "local-source.chart"
+                local_source.write_bytes(source)
                 host_environment = dict(os.environ, YARG_REAL_PLUGIN_ROOT=str(root), YARG_REAL_MODEL_ROOT=str(models),
-                                        YARG_TEST_ROOT=str(root / "host-integration"))
+                                        YARG_TEST_ROOT=str(root / "host-integration"), YARG_REAL_LOCAL_SOURCE=str(local_source))
                 host_environment.pop("YARG_AUTOCHART_BATCH", None)
                 start = time.monotonic()
                 subprocess.run(["dotnet", "run", "--no-build", "--project", "Tests/RemoteLibrary/RemoteLibrary.Tests.csproj",
