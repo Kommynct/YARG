@@ -2,6 +2,9 @@
 using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
+using Cysharp.Threading.Tasks;
 using TMPro;
 using UnityEngine;
 using UnityEngine.Events;
@@ -10,12 +13,14 @@ using YARG.Core;
 using YARG.Core.Extensions;
 using YARG.Core.Game;
 using YARG.Core.Input;
+using YARG.Core.Logging;
 using YARG.Core.Song;
 using YARG.Core.Utility;
 using YARG.Helpers;
 using YARG.Helpers.Extensions;
 using YARG.Localization;
 using YARG.Menu.Data;
+using YARG.Menu.Dialogs;
 using YARG.Menu.Navigation;
 using YARG.Menu.Persistent;
 using YARG.Menu.Filters;
@@ -145,6 +150,19 @@ namespace YARG.Menu.DifficultySelect
         private readonly List<Modifier> _itemModifiers = new();
 
         private List<SongEntry> _songList;
+        private Difficulty? _difficultyFocus;
+        private CancellationTokenSource _difficultyGeneration;
+        private MessageDialog _generationDialog;
+
+        private sealed class GenerationOffer
+        {
+            public RemoteLibraryRuntime Runtime;
+            public PluginManifest Plugin;
+            public ChartModel Model;
+            public GenerationOptions Options;
+            public ImportJob Managed;
+            public string[] Levels;
+        }
 
         private YargPlayer CurrentPlayer => PlayerContainer.Players[_playerIndex];
 
@@ -213,6 +231,7 @@ namespace YARG.Menu.DifficultySelect
 
             // ChangePlayer(0) will update for the current player
             _playerIndex = 0;
+            _difficultyFocus = null;
             _vocalModifierSelectIndex = -1;
             ChangePlayer(0);
 
@@ -471,13 +490,14 @@ namespace YARG.Menu.DifficultySelect
                     ApplyInstrumentFieldFocus(instrumentItem.Button.Selected);
                 }
 
-                CreateItem(LocalizeHeader("Difficulty"),
-                    DifficultyLabel(player.Profile.CurrentInstrument, player.Profile.CurrentDifficulty),
+                var difficultyItem = CreateItem(LocalizeHeader("Difficulty"),
+                    player.Profile.CurrentDifficulty.ToLocalizedName(),
                     _lastMenuState == State.Difficulty, () =>
                 {
                     _menuState = State.Difficulty;
                     UpdateForPlayer();
                 });
+                MarkChartProvenance(difficultyItem, player.Profile.CurrentInstrument, player.Profile.CurrentDifficulty);
 
                 // Harmony players must pick their harmony index
                 if (player.Profile.CurrentInstrument == Instrument.Harmony)
@@ -626,30 +646,313 @@ namespace YARG.Menu.DifficultySelect
             }
         }
 
-        private string DifficultyLabel(Instrument instrument, Difficulty difficulty)
+        private void MarkChartProvenance(DifficultyItem item, Instrument instrument, Difficulty difficulty)
         {
-            var label = difficulty.ToLocalizedName();
-            if (_songList != null && _songList.Any(song => LocalChartGeneration.IsGenerated(song, instrument, difficulty)))
-                return label + " · AI generated";
-            if (_songList != null && _songList.Any(LocalChartGeneration.HasUnverifiedProvenance))
-                return label + " · provenance unknown";
-            return label;
+            if (_songList.Any(song => LocalChartGeneration.IsGenerated(song, instrument, difficulty)))
+                item.SetChartIndicator("AI");
+            else if (instrument == Instrument.FiveFretGuitar && _songList.Any(LocalChartGeneration.HasUnverifiedProvenance))
+                item.SetChartIndicator("AI?");
         }
+
+        private bool CanOfferGeneration => _songList?.Count == 1 && !Setlist.IsPlaying &&
+            GlobalVariables.State.CurrentCareer == null && !GlobalVariables.State.IsReplay &&
+            !GlobalVariables.State.PlayingWithReplay && CurrentPlayer.Profile.CurrentInstrument == Instrument.FiveFretGuitar;
+
+        private GenerationOffer GetGenerationOffer()
+        {
+            if (!CanOfferGeneration) return null;
+            var song = _songList[0];
+            var missing = LocalChartGeneration.Missing(song);
+            bool remote = LocalChartGeneration.IsFullyGenerated(song);
+            if (!remote && missing.Length == 0) return null;
+
+            var runtime = RemoteLibraryRuntime.Instance;
+            var managed = remote ? runtime.Queue.FindBySongDirectory(song.ActualLocation) : null;
+            if (remote && managed == null) return null;
+            var options = (managed?.Options ?? runtime.Settings.Generation).Copy();
+            var models = runtime.Plugins.Discover()
+                .Where(plugin => managed != null ? plugin.Id == options.PluginId : plugin.SupportsImportedChartSync)
+                .SelectMany(plugin => plugin.Models.Where(model => model.Instruments.Contains("five-fret-guitar") &&
+                    model.InputFormats.Contains("audio/ogg") &&
+                    (managed == null || model.Revision == managed.ModelRevision))
+                    .Select(model => (Plugin: plugin, Model: model))).ToArray();
+            var choice = models.FirstOrDefault(pair => pair.Plugin.Id == options.PluginId && pair.Model.Id == options.ModelId);
+            if (choice.Model == null && managed == null)
+                choice = models.FirstOrDefault(pair => pair.Plugin.Id == "org.yarg.autochart" &&
+                    pair.Model.Id == "autochart.fretformer.v2-onnx");
+            if (choice.Model == null) return null;
+            if (managed == null)
+            {
+                options.SelectModel(choice.Plugin, choice.Model);
+                options.Instruments = new[] { "five-fret-guitar" };
+            }
+            return new GenerationOffer
+            {
+                Runtime = runtime, Plugin = choice.Plugin, Model = choice.Model,
+                Options = options, Managed = managed,
+                Levels = (remote ? LocalChartGeneration.Levels : missing).Intersect(choice.Model.Difficulties).ToArray()
+            };
+        }
+
+        private static string LevelName(Difficulty difficulty) => difficulty.ToString().ToLowerInvariant();
 
         private void CreateDifficultyMenu()
         {
-            foreach (var difficulty in _possibleDifficulties)
-            {
-                bool selected = CurrentPlayer.Profile.CurrentDifficulty == difficulty;
-                CreateItem(DifficultyLabel(CurrentPlayer.Profile.CurrentInstrument, difficulty), selected, () =>
-                {
-                    CurrentPlayer.Profile.CurrentDifficulty
-                        = CurrentPlayer.Profile.DifficultyFallback
-                        = difficulty;
+            var instrument = CurrentPlayer.Profile.CurrentInstrument;
+            GenerationOffer offer = null;
+            try { offer = GetGenerationOffer(); }
+            catch (Exception ex) { YargLogger.LogException(ex); }
 
-                    _menuState = State.Main;
-                    UpdateForPlayer();
+            var choices = _possibleDifficulties.AsEnumerable();
+            if (offer != null)
+                choices = choices.Concat(offer.Levels.Select(level => (Difficulty)Enum.Parse(typeof(Difficulty), level, true))).Distinct();
+            // Expert above lower levels; no model-only Beginner or Expert+ rows.
+            if (instrument == Instrument.FiveFretGuitar)
+                choices = choices.OrderByDescending(difficulty => (int)difficulty);
+
+            var focus = _difficultyFocus ?? CurrentPlayer.Profile.CurrentDifficulty;
+            _difficultyFocus = null;
+            foreach (var difficulty in choices)
+            {
+                bool selected = focus == difficulty;
+                string label = difficulty.ToLocalizedName();
+                if (_possibleDifficulties.Contains(difficulty))
+                {
+                    var item = CreateItem(label, selected, () =>
+                    {
+                        CurrentPlayer.Profile.CurrentDifficulty
+                            = CurrentPlayer.Profile.DifficultyFallback
+                            = difficulty;
+                        _menuState = State.Main;
+                        UpdateForPlayer();
+                    });
+                    MarkChartProvenance(item, instrument, difficulty);
+                    continue;
+                }
+
+                var job = offer?.Managed;
+                var level = LevelName(difficulty);
+                string status = job?.Options.Difficulties.Contains(level) == true ? "Refresh" :
+                    job?.ShowsProgress == true && job.UpdateOptions?.Difficulties.Contains(level) == true ? "Generating" :
+                    "Generate";
+                var row = CreateItem(label, selected, () => OfferDifficulty(difficulty));
+                row.SetChartIndicator("AI", status, offer: true);
+            }
+        }
+
+        private static string SafeText(string value) =>
+            (value ?? "").Replace("<", "‹").Replace(">", "›");
+
+        private void OfferDifficulty(Difficulty difficulty)
+        {
+            if (_difficultyGeneration != null || DialogManager.Instance.IsDialogShowing) return;
+            try
+            {
+                var offer = GetGenerationOffer();
+                string level = LevelName(difficulty);
+                if (offer == null || !offer.Levels.Contains(level) || _possibleDifficulties.Contains(difficulty))
+                    throw new InvalidOperationException("This difficulty cannot be generated for the selected song.");
+                var song = _songList[0];
+                var job = offer.Managed;
+                bool saved = job?.Options.Difficulties.Contains(level) == true;
+                bool pending = job?.UpdateOptions?.Difficulties.Contains(level) == true;
+                if (job != null && !saved && !pending && job.Stage != ImportStage.Completed)
+                    throw new InvalidOperationException("Another chart update is pending. Finish it or discard it in Manage generated difficulties first.");
+
+                var options = offer.Options.Copy();
+                if (job == null)
+                {
+                    options.Difficulties = new[] { level };
+                    options.ApplyModelDefaults(offer.Model);
+                    options.ValidateFor(offer.Model);
+                }
+                bool needsTrust = !saved && !offer.Runtime.Plugins.IsTrusted(offer.Plugin);
+                bool needsLicense = !saved && offer.Plugin.CanInstallModelOnDemand &&
+                    !offer.Runtime.Plugins.HasModelConsent(offer.Plugin, offer.Model);
+                string label = difficulty.ToLocalizedName();
+                string action = saved ? "Refresh" : pending && job.ShowsProgress ? "View progress" : "Generate";
+                string message = saved ? "Reload the saved chart to select this difficulty." :
+                    pending && job.ShowsProgress ? "This difficulty is already being generated." :
+                    "Generate " + label + " using " + SafeText(offer.Model.Label) +
+                    ". Existing difficulties, timing, audio and video are kept.";
+                if (needsTrust)
+                    message += "\n\nEnable " + SafeText(offer.Plugin.Id) + " only if you trust its executable code.";
+                if (needsLicense)
+                    message += "\n\nModel license: " + SafeText(offer.Model.License) + ". " + SafeText(offer.Model.Requirements);
+
+                var manager = DialogManager.Instance;
+                var confirm = manager.ShowMessage(action + " " + label + "?", SafeText(song.Name.Original) + "\n\n" + message);
+                confirm.ClearButtons();
+                confirm.BackAction = () => manager.TryClearDialog(confirm);
+                var button = confirm.AddDialogButton("Menu.Common.Confirm", MenuData.Colors.ConfirmButton, () =>
+                {
+                    if (!manager.TryClearDialog(confirm) || !isActiveAndEnabled) return;
+                    try
+                    {
+                        if (needsTrust) offer.Runtime.Plugins.SetTrust(offer.Plugin, true);
+                        if (needsLicense) offer.Runtime.Plugins.AcceptModelLicense(offer.Plugin, offer.Model);
+                        if (needsTrust || needsLicense) offer.Runtime.Save();
+                        GenerateDifficulty(song, difficulty, offer, options).Forget();
+                    }
+                    catch (Exception ex) { ShowGenerationError(ex); }
                 });
+                button.Text.text = action;
+                confirm.AddDialogButton("Menu.Common.Cancel", MenuData.Colors.CancelButton, () => manager.TryClearDialog(confirm));
+            }
+            catch (Exception ex) { ShowGenerationError(ex); }
+        }
+
+        private static void ShowGenerationError(Exception ex)
+        {
+            YargLogger.LogException(ex);
+            if (!DialogManager.Instance.IsDialogShowing)
+            {
+                var manager = DialogManager.Instance;
+                var error = manager.ShowMessage("Could not generate difficulty", SafeText(ex.Message));
+                error.BackAction = () => manager.TryClearDialog(error);
+            }
+        }
+
+        private async UniTaskVoid GenerateDifficulty(SongEntry original, Difficulty difficulty, GenerationOffer offer,
+            GenerationOptions options)
+        {
+            if (_difficultyGeneration != null) return;
+            using var cancellation = new CancellationTokenSource();
+            _difficultyGeneration = cancellation;
+            var token = cancellation.Token;
+            var manager = DialogManager.Instance;
+            var dialog = manager.ShowMessage("Generating " + difficulty.ToLocalizedName(), "Preparing chart…");
+            _generationDialog = dialog;
+            dialog.ClearButtons();
+            bool refreshing = false, ownsUpdate = false;
+            void Cancel()
+            {
+                if (refreshing) return;
+                cancellation.Cancel();
+                if (dialog.IsOpen) dialog.Message.text = "Cancelling…";
+            }
+            dialog.BackAction = Cancel;
+            var cancelButton = dialog.AddDialogButton("Menu.Common.Cancel", MenuData.Colors.CancelButton, Cancel);
+
+            string level = LevelName(difficulty);
+            var runtime = offer.Runtime;
+            var queue = runtime.Queue;
+            try
+            {
+                await queue.Recovery;
+                token.ThrowIfCancellationRequested();
+                if (offer.Managed == null)
+                {
+                    var progress = new Progress<string>(message =>
+                    {
+                        if (!token.IsCancellationRequested && !refreshing && dialog.IsOpen)
+                            dialog.Message.text = SafeText(message);
+                    });
+                    await Task.Run(() => LocalChartGeneration.Generate(original, options, queue, runtime.Settings,
+                        runtime.Plugins, (stage, fraction) => ((IProgress<string>)progress).Report(
+                            "~" + (int)Math.Floor(fraction * 100) + "% · " + stage), token), token);
+                }
+                else
+                {
+                    var job = queue.FindBySongDirectory(original.ActualLocation) ??
+                        throw new InvalidOperationException("The saved import no longer exists.");
+                    if (!job.Options.Difficulties.Contains(level))
+                    {
+                        if (job.Stage == ImportStage.Completed)
+                        {
+                            queue.AddDifficulty(job.Id, level);
+                            ownsUpdate = true;
+                        }
+                        else if (job.UpdateOptions?.Difficulties.Contains(level) == true)
+                        {
+                            if (job.Stage is ImportStage.Failed or ImportStage.Interrupted or ImportStage.Cancelled)
+                            {
+                                queue.Retry(job.Id);
+                                ownsUpdate = true;
+                            }
+                        }
+                        else throw new InvalidOperationException("Another chart update is pending.");
+                    }
+
+                    bool cancelSent = false;
+                    while (true)
+                    {
+                        job = queue.FindBySongDirectory(original.ActualLocation) ??
+                            throw new InvalidOperationException("The saved import no longer exists.");
+                        if (job.Stage is ImportStage.Completed or ImportStage.Registration)
+                        {
+                            if (job.Options.Difficulties.Contains(level)) break;
+                            token.ThrowIfCancellationRequested();
+                            throw new InvalidOperationException("The requested difficulty was not saved.");
+                        }
+                        if (job.Stage is ImportStage.Failed or ImportStage.Interrupted or ImportStage.Cancelled)
+                        {
+                            token.ThrowIfCancellationRequested();
+                            throw new InvalidOperationException(string.IsNullOrWhiteSpace(job.Error) ?
+                                "Chart generation was interrupted." : job.Error);
+                        }
+                        if (token.IsCancellationRequested)
+                        {
+                            if (!ownsUpdate) token.ThrowIfCancellationRequested();
+                            if (!cancelSent && job.Stage != ImportStage.Packaging)
+                            {
+                                queue.Cancel(job.Id);
+                                cancelSent = true;
+                            }
+                        }
+                        else if (dialog.IsOpen)
+                            dialog.Message.text = SafeText("~" + job.OverallPercent + "% · " +
+                                (string.IsNullOrWhiteSpace(job.Detail) ? job.Stage.ToString() : job.Detail));
+                        await UniTask.Delay(200, ignoreTimeScale: true);
+                    }
+                }
+
+                // Only the scanner can turn an offer into a playable difficulty.
+                refreshing = true;
+                if (dialog.IsOpen)
+                {
+                    cancelButton.DisableButton();
+                    dialog.Message.text = "Refreshing saved chart…";
+                }
+                if (this == null || !isActiveAndEnabled) return;
+                await SongContainer.RunRefresh(false);
+                FiltersMenu.RefreshActiveFilterPredicate();
+                var refreshed = SongContainer.UnfilteredSongs.FirstOrDefault(song =>
+                    song.SubType == original.SubType && string.Equals(song.ActualLocation, original.ActualLocation, StringComparison.Ordinal));
+                if (refreshed == null || !HasPlayableDifficulty(refreshed, Instrument.FiveFretGuitar, difficulty) ||
+                    !LocalChartGeneration.IsGenerated(refreshed, Instrument.FiveFretGuitar, difficulty))
+                    throw new InvalidOperationException("The saved chart could not be verified by the song scanner.");
+
+                if (offer.Managed != null)
+                {
+                    var job = queue.FindBySongDirectory(original.ActualLocation);
+                    if (job?.Stage == ImportStage.Registration) queue.MarkRegistered(job.Id);
+                }
+                if (this != null && isActiveAndEnabled && ReferenceEquals(GlobalVariables.State.CurrentSong, original))
+                {
+                    GlobalVariables.State.CurrentSong = refreshed;
+                    _songList[0] = refreshed;
+                    var previous = CurrentPlayer.Profile.CurrentDifficulty;
+                    UpdatePossibleDifficulties();
+                    if (_possibleDifficulties.Contains(previous)) CurrentPlayer.Profile.CurrentDifficulty = previous;
+                    UpdatePossibleModifiers();
+                    _difficultyFocus = difficulty;
+                    _menuState = State.Difficulty;
+                    UpdateForPlayer();
+                }
+            }
+            catch (OperationCanceledException) when (token.IsCancellationRequested) { }
+            catch (Exception ex)
+            {
+                manager.TryClearDialog(dialog);
+                if (this != null && isActiveAndEnabled) ShowGenerationError(ex);
+                else YargLogger.LogException(ex);
+            }
+            finally
+            {
+                manager.TryClearDialog(dialog);
+                _generationDialog = null;
+                _difficultyGeneration = null;
             }
         }
 
@@ -1225,6 +1528,9 @@ namespace YARG.Menu.DifficultySelect
 
         private void OnDisable()
         {
+            _difficultyGeneration?.Cancel();
+            if (_generationDialog != null && DialogManager.Instance != null)
+                DialogManager.Instance.TryClearDialog(_generationDialog);
             Navigator.Instance.PopScheme();
         }
 
