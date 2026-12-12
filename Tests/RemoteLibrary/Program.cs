@@ -68,6 +68,7 @@ internal static class Program
         TestBundledAdapterUpdate();
         TestLocalChartMerge();
         TestImportProgress();
+        TestMissingDifficultyActions();
         TestGameplayCpuBudget();
         TestSearch();
         await TestSearchResponseBounds();
@@ -328,6 +329,28 @@ send({type:'error',message:'unsupported'});
         Check(budget.Level == 1, "sustained missed frame deadlines tighten the charting budget");
         budget.SetGameplay(false);
         Check(budget.Level == 0, "leaving gameplay restores the full menu budget");
+    }
+
+    private static void TestMissingDifficultyActions()
+    {
+        var job = new ImportJob { Stage = ImportStage.Completed,
+            Options = new GenerationOptions { Difficulties = new[] { "expert" } } };
+        Check(job.ActionForMissingDifficulty("hard") == MissingDifficultyAction.Generate &&
+            job.ActionForMissingDifficulty("expert") == MissingDifficultyAction.Refresh,
+            "inline actions distinguish missing levels from saved chart entries awaiting refresh");
+        job.UpdateOptions = new GenerationOptions { Difficulties = new[] { "expert", "hard" } };
+        job.Stage = ImportStage.Generation;
+        Check(job.ActionForMissingDifficulty("hard") == MissingDifficultyAction.Generating &&
+            job.ActionForMissingDifficulty("easy") == MissingDifficultyAction.Busy,
+            "inline offers distinguish active generation from another busy difficulty");
+        job.Stage = ImportStage.Failed;
+        Check(job.ActionForMissingDifficulty("hard") == MissingDifficultyAction.Retry &&
+            job.ActionForMissingDifficulty("easy") == MissingDifficultyAction.Resolve,
+            "failed chart updates expose retry or explicit resolution without replacing saved notes");
+        job.Stage = ImportStage.Completed;
+        job.UpdateOptions = null;
+        Check(job.ActionForMissingDifficulty("hard") == MissingDifficultyAction.Generate,
+            "cancelled update returns to an ordinary generation offer");
     }
 
     private static void TestImportProgress()
