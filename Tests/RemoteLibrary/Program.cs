@@ -210,7 +210,8 @@ if(!p.cacheDirectory){send({type:'error',message:'persistent cache missing'});re
 const cache=path.join(p.cacheDirectory,'fixture-runs');
 fs.appendFileSync(cache,'1');
 if(p.options.Seed===998){send({type:'error',message:'fixture failure'});return;}
-const notes=p.options.Difficulties.map(d=>'['+d[0].toUpperCase()+d.slice(1)+'Single]\n{\n 480 = N '+(p.options.Seed%3)+' 0\n}\n');
+// Core's fast scanner can skip the next section after a single-note track.
+const notes=p.options.Difficulties.map(d=>'['+d[0].toUpperCase()+d.slice(1)+'Single]\n{\n 480 = N '+(p.options.Seed%3)+' 0\n 960 = N 2 0\n 1440 = N 3 0\n}\n');
 fs.writeFileSync(path.join(p.outputDirectory,'notes.chart'),timing+notes.join(''));
 send({type:'result',result:{chartPath:'notes.chart'}});return;}
 send({type:'error',message:'unsupported'});
