@@ -283,7 +283,7 @@ namespace YARG.Menu.MusicLibrary
                 ImportStage.Preparation => "Preparing media",
                 ImportStage.WaitingForChart => "Waiting to chart",
                 ImportStage.ModelSetup => "Setting up " + ModelName(job),
-                ImportStage.Generation => "Generating chart",
+                ImportStage.Generation => string.IsNullOrWhiteSpace(job.Detail) ? "Generating chart" : job.Detail,
                 ImportStage.Packaging => "Saving song",
                 ImportStage.Registration => "Adding to library",
                 ImportStage.Completed => "Ready · Manage chart",
@@ -653,8 +653,9 @@ namespace YARG.Menu.MusicLibrary
                         });
                     }
                 if (model.Devices.Length > 0)
-                    Button("Device: " + options.Device, () =>
-                        RemoteChartingOptionsMenu.Choose("Inference device", model.Devices,
+                    Button("Device: " + RemoteChartingOptionsMenu.DeviceLabel(selected.Plugin, options.Device), () =>
+                        RemoteChartingOptionsMenu.Choose("Inference device", model.Devices.Select(device =>
+                            RemoteChartingOptionsMenu.DeviceLabel(selected.Plugin, device)).ToArray(),
                             index => { options.Device = model.Devices[index]; Reopen(); }, Reopen));
                 Button("Seed: " + options.Seed, () => RemoteChartingOptionsMenu.EditSeed(options, () => { }, Reopen));
                 if (model.AutochartOptionsVersion == 1)
