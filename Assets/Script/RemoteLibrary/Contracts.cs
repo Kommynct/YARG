@@ -58,6 +58,9 @@ namespace YARG.RemoteLibrary
         public string[] InputFormats = Array.Empty<string>();
         public string[] Devices = Array.Empty<string>();
         public string Requirements = "";
+        public int AutochartOptionsVersion;
+        public string[] StyleKnobs = Array.Empty<string>();
+        public bool SupportsSoloMarkers;
     }
 
     public sealed class PluginManifest
@@ -102,22 +105,66 @@ namespace YARG.RemoteLibrary
         public string[] Difficulties = { "expert" };
         public string Device = "auto";
         public int Seed = 12345;
+        [JsonProperty(NullValueHandling = NullValueHandling.Ignore)]
+        public AutochartGenerationOptions Autochart;
 
         internal GenerationOptions Copy()
         {
             var copy = (GenerationOptions)MemberwiseClone();
             copy.Instruments = (string[])Instruments?.Clone();
             copy.Difficulties = (string[])Difficulties?.Clone();
+            copy.Autochart = Autochart?.Copy();
             return copy;
+        }
+
+        public void ValidateFor(ChartModel model)
+        {
+            if (Instruments == null || Instruments.Length == 0 || Difficulties == null || Difficulties.Length == 0 ||
+                Instruments.Any(i => !model.Instruments.Contains(i)) || Difficulties.Any(d => !model.Difficulties.Contains(d)) ||
+                !model.InputFormats.Contains("audio/ogg") ||
+                (model.Devices.Length > 0 && !model.Devices.Contains(Device)))
+                throw new InvalidDataException("Model does not support the requested chart or device.");
+            if (Seed < 0 || Seed >= int.MaxValue) throw new InvalidDataException("Seed must be between 0 and 2147483646.");
+            Autochart?.ValidateFor(model);
         }
 
         public void SelectModel(PluginManifest plugin, ChartModel model)
         {
+            if (PluginId != plugin.Id || ModelId != model.Id) Autochart = null;
             PluginId = plugin.Id;
             ModelId = model.Id;
             Instruments = Instruments.Intersect(model.Instruments).DefaultIfEmpty(model.Instruments[0]).ToArray();
             Difficulties = Difficulties.Intersect(model.Difficulties).DefaultIfEmpty(model.Difficulties[0]).ToArray();
             if (model.Devices.Length > 0 && !model.Devices.Contains(Device)) Device = model.Devices[0];
+        }
+    }
+
+    public sealed class AutochartGenerationOptions
+    {
+        public double Temperature = 0.9;
+        public double TopP = 0.95;
+        public double GuidanceScale = 2.5;
+        public bool TimingSmoothing = true;
+        public bool Solos = true;
+        public bool ForceSolo;
+        public SortedDictionary<string, int> Knobs = new SortedDictionary<string, int>(StringComparer.Ordinal);
+
+        internal AutochartGenerationOptions Copy()
+        {
+            var copy = (AutochartGenerationOptions)MemberwiseClone();
+            copy.Knobs = Knobs == null ? null : new SortedDictionary<string, int>(Knobs, StringComparer.Ordinal);
+            return copy;
+        }
+
+        internal void ValidateFor(ChartModel model)
+        {
+            if (model.AutochartOptionsVersion != 1 ||
+                !(Temperature >= 0.05 && Temperature <= 2) || !(TopP >= 0.01 && TopP <= 1) ||
+                !(GuidanceScale >= 1 && GuidanceScale <= 8) ||
+                Knobs == null || model.StyleKnobs == null ||
+                Knobs.Any(k => !model.StyleKnobs.Contains(k.Key) || k.Value < 0 || k.Value > 6) ||
+                (ForceSolo && (!Solos || !model.SupportsSoloMarkers)) || (!Solos && !model.SupportsSoloMarkers))
+                throw new InvalidDataException("Unsupported Autochart generation controls.");
         }
     }
 

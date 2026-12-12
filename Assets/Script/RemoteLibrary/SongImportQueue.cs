@@ -216,33 +216,33 @@ namespace YARG.RemoteLibrary
             first.VideoId == second.VideoId && first.Provider == second.Provider;
         public static string Fingerprint(RemoteTrack track, GenerationOptions options, PluginManifest plugin, ChartModel model) =>
             SafePath.Hash(track.Identity + "\n" + plugin.Id + "\n" + plugin.Version + "\n" + plugin.Digest + "\n" + model.Id + "\n" + model.Revision + "\n" + JsonConvert.SerializeObject(options));
-        public ImportJob Enqueue(RemoteTrack track)
+        public ImportJob Enqueue(RemoteTrack track, GenerationOptions requestedOptions = null, int? videoMaxHeight = null)
         {
             track.Validate();
             if (!Recovery.IsCompleted) throw new InvalidOperationException("Cached imports are being verified. Wait for recovery to finish.");
-            var plugin = _plugins.Discover().SingleOrDefault(p => p.Id == _settings.Generation.PluginId)
+            var options = (requestedOptions ?? _settings.Generation).Copy();
+            int height = AuthorizedVideoAcquisition.NormalizeVideoHeight(videoMaxHeight ?? _settings.VideoMaxHeight);
+            var plugin = _plugins.Discover().SingleOrDefault(p => p.Id == options.PluginId)
                 ?? throw new InvalidOperationException("Selected chart plugin is not installed.");
             if (!_plugins.IsTrusted(plugin)) throw new InvalidOperationException("Selected chart plugin has not been trusted.");
-            var model = plugin.Models.SingleOrDefault(m => m.Id == _settings.Generation.ModelId)
+            var model = plugin.Models.SingleOrDefault(m => m.Id == options.ModelId)
                 ?? throw new InvalidOperationException("Selected model is unavailable.");
-            var options = _settings.Generation.Copy();
-            if (options.Instruments.Length == 0 || options.Difficulties.Length == 0 ||
-                options.Instruments.Any(i => !model.Instruments.Contains(i)) || options.Difficulties.Any(d => !model.Difficulties.Contains(d)) ||
-                !model.InputFormats.Contains("audio/ogg")) throw new InvalidOperationException("Model does not support the requested chart.");
+            options.ValidateFor(model);
             var fingerprint = Fingerprint(track, options, plugin, model);
             lock (_gate)
             {
                 var existing = _jobs.FindLast(job => SameTrack(job.Track, track));
                 if (existing != null)
                 {
-                    if (existing.Fingerprint == fingerprint) return existing;
+                    if (existing.Fingerprint == fingerprint &&
+                        AuthorizedVideoAcquisition.NormalizeVideoHeight(existing.VideoMaxHeight) == height) return existing;
                     throw new InvalidOperationException("This video already has an import with different chart settings. Remove its managed import before regenerating.");
                 }
                 if (_jobs.Count(IsPending) >= Capacity)
                     throw new InvalidOperationException("Import queue is full (32 jobs).");
                 var job = new ImportJob { Track = track, Options = options, Fingerprint = fingerprint,
                     PluginVersion = plugin.Version, ModelRevision = model.Revision, ModelLabel = model.Label,
-                    VideoMaxHeight = _settings.VideoMaxHeight, Stage = ImportStage.Queued };
+                    VideoMaxHeight = height, Stage = ImportStage.Queued };
                 job.SongDirectory = SafePath.Child(SongsRoot, SafePath.Hash(track.Identity));
                 _jobs.Add(job);
                 QueueImport(job);
@@ -511,6 +511,8 @@ namespace YARG.RemoteLibrary
             job.Track.Validate();
             var plugin = _plugins.Discover().Single(p => p.Id == job.Options.PluginId);
             var model = plugin.Models.Single(m => m.Id == job.Options.ModelId);
+            job.Options.ValidateFor(model);
+            job.UpdateOptions?.ValidateFor(model);
             if (Fingerprint(job.Track, job.Options, plugin, model) != job.Fingerprint)
                 throw new InvalidOperationException("Plugin/model/settings changed; enqueue a new import.");
             var target = SongTarget(job);
