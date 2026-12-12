@@ -26,6 +26,20 @@ These are single executions of a short fixture, not statistical claims about ful
 
 Run `python3 Tests/RemoteLibrary/benchmark-autochart.py --host-integration` on Linux with Node 24+, git, npm, FFmpeg, GNU time and .NET 10. The script installs the exact pinned licensed assets into a temporary directory, checks nonempty difficulties and seeded byte parity, compares CPU session reuse and isolated engines, and tests the actual host import and YARG.Core scanner. Results are emitted as JSON; neither models nor source media are published as artifacts. Use the correct baseline SHA from the repository's history via `--baseline` if reproducing on combined.
 
+The subsequent [real CPU session-reuse run 48911451236](https://github.com/Kommynct/YARG/actions/runs/48911451236), at `96cf0b1ad18540ea06928b8e83080ace3fb63ec1`, validated the chart-only install and the derived CPU runner. All requested tracks contained notes, all cold/warm/batch four-difficulty charts were byte-identical, and no batch fallback occurred.
+
+| Case | Wall seconds | Max child RSS (KiB) |
+|---|---:|---:|
+| Baseline four | 34.967641 | 3785168 |
+| Candidate four, isolated | 36.330996 | 3786752 |
+| Candidate four, reused sessions | 32.157979 | 3812104 |
+| Warm retry four | 0.465319 | 131012 |
+| Baseline single | 25.079416 | 3790600 |
+| Candidate single | 24.946958 | 3790188 |
+| Add Hard with cached Expert preprocessing | 4.252257 | 1041252 |
+
+The runner's wall time fell 11.5% relative to the same candidate with isolated sessions, and 8.0% relative to the baseline in this run. Cold single-track latency was approximately unchanged. Installed model files occupied 500,825,259 bytes including notices and metadata; download/catalog estimates exclude those files. Install took 4.06 seconds on this runner (network and runner dependent). Session reuse is now the default for CPU multi-difficulty jobs, with an explicit opt-out and an isolated-process fallback. The initial runner experiment failed due to a misplaced shebang; the corrected run validated actual reuse.
+
 ## Scope and constraints
 
 The initial model pack included unnecessary inpainting weights. The pinned catalog's chart-only Fretformer 2 component totals 500,780,621 remote bytes, compared with 952,319,821 for the full pack. This removes 451,539,200 bytes (47.4%) of download demand without changing the chart model. Full SHA-256 verification still precedes inference.
