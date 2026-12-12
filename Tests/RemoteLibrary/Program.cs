@@ -306,6 +306,9 @@ send({type:'error',message:'unsupported'});
 
         var tracker = new GenerationProgress(new PluginManifest { Id = "org.yarg.autochart" },
             new GenerationOptions { Difficulties = new[] { "easy", "hard" } });
+        var setup = tracker.Update("downloading", 0.5);
+        Check(setup.Detail == "Downloading chart model" && setup.Fraction == 0.05,
+            "model download progress appears within the charting phase");
         double separation = tracker.Update("easy: demucs (cpu)", 0).Fraction;
         double timing = tracker.Update("easy: timing", 0).Fraction;
         var transcription = tracker.Update("easy: transcription 60%", 0.3);
@@ -1230,12 +1233,16 @@ send({type:'error',message:'unsupported'});
         var output = Path.Combine(Root, "early-audio-package");
         Directory.CreateDirectory(output);
         bool ready = false;
-        var prepared = await new MediaPreparation(settings).Prepare(original, output, Token, audioReady: () =>
+        var audioProgress = new List<double>();
+        var prepared = await new MediaPreparation(settings).Prepare(original, output, Token,
+            (stage, fraction) => { if (!ready) audioProgress.Add(fraction); }, audioReady: () =>
         {
             Check(File.Exists(Path.Combine(output, "song.ogg")) && !File.Exists(Path.Combine(output, "video.webm")),
                 "audio is complete before overlapping video preparation begins");
             ready = true;
         });
+        Check(audioProgress.Count > 1 && audioProgress.Last() == 0.15 && audioProgress.All(x => x >= 0 && x <= 0.15),
+            "early audio preparation reports progress before video and inference overlap");
         Check(ready && Math.Abs(prepared.VideoStartMilliseconds + 500) <= 20,
             "separate audio/video preparation preserves source delay");
         async Task<string> Hash(string directory, string name) => await WorkerProcess.Run("ffmpeg", new[]

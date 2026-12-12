@@ -304,7 +304,11 @@ namespace YARG.RemoteLibrary
                 {
                     if (!TryReadDownloadProgress(line, out var detail, out var fraction)) return;
                     // yt-dlp can report on both stdout and stderr concurrently.
-                    lock (tracker) progress?.Invoke(detail, tracker.Update(detail, fraction));
+                    lock (tracker)
+                    {
+                        double estimate = tracker.Update(detail, fraction);
+                        progress?.Invoke(detail == "Combining audio and video" ? detail : "Downloading " + detail.ToLowerInvariant(), estimate);
+                    }
                 }
                 await WorkerProcess.Run(_settings.YtDlpPath, arguments,
                     workspace, null, line =>
@@ -444,13 +448,21 @@ namespace YARG.RemoteLibrary
             var audioArguments = new[] { "-map", "0:a:0", "-vn", "-af", "aresample=async=1:first_pts=0",
                 "-c:a", "libvorbis", "-q:a", "5", audioPath };
             var videoArguments = new[] { "-map", "0:V:0", "-an" };
+            void ReportConversion(string line, string stage, double start, double weight)
+            {
+                if (line.StartsWith("out_time_us=", StringComparison.Ordinal) && long.TryParse(line.Substring(12), out var time))
+                    progress?.Invoke(stage, start + weight * Math.Max(0, Math.Min(1, time / (duration * 1000000))));
+            }
+
             // A plugin which explicitly supports early audio may begin charting while video is encoded.
             if (audioReady != null)
             {
                 progress?.Invoke("Preparing audio", 0);
-                await WorkerProcess.Run(_settings.FfmpegPath, common.Concat(audioArguments), output, null, null, token,
+                await WorkerProcess.Run(_settings.FfmpegPath, common.Concat(audioArguments), output, null,
+                    line => ReportConversion(line, "Preparing audio", 0, 0.15), token,
                     7200, background: true, limitCpu: true, mediaWorker: true);
                 token.ThrowIfCancellationRequested();
+                progress?.Invoke("Audio ready for charting", 0.15);
                 audioReady();
             }
             var videoInput = audioReady == null ? common.Concat(audioArguments).Concat(videoArguments) :
@@ -463,12 +475,11 @@ namespace YARG.RemoteLibrary
             };
             Task Convert(bool copy) => WorkerProcess.Run(_settings.FfmpegPath,
                 videoInput.Concat(copy ? new[] { "-c:v", "copy", "-avoid_negative_ts", "make_zero" } : encode).Append(videoPath),
-                output, null, line =>
-                {
-                    if (line.StartsWith("out_time_us=", StringComparison.Ordinal) && long.TryParse(line.Substring(12), out var time))
-                        progress?.Invoke(copy ? "Copying video and preparing audio" : "Preparing audio and video",
-                            Math.Max(0, Math.Min(1, time / (duration * 1000000))));
-                }, token, 7200, background: true, limitCpu: true, mediaWorker: true);
+                output, null, line => ReportConversion(line,
+                    audioReady != null ? (copy ? "Copying video" : "Encoding video") :
+                        (copy ? "Copying video and preparing audio" : "Preparing audio and video"),
+                    audioReady == null ? 0 : 0.15, audioReady == null ? 0.90 : 0.75),
+                token, 7200, background: true, limitCpu: true, mediaWorker: true);
 
             // Retain the known native VP8 format and only bypass encoding when no spatial or timestamp conversion is needed.
             var copyVideo = (string)videoStream["codec_name"] == "vp8" &&
@@ -483,7 +494,7 @@ namespace YARG.RemoteLibrary
                 {
                     await Convert(true);
                     // Stream copying does not decode the source. Verify the resulting video before publication.
-                    progress?.Invoke("Validating copied video", 0);
+                    progress?.Invoke("Validating copied video", 0.90);
                     await WorkerProcess.Run(_settings.FfmpegPath, new[]
                     {
                         "-nostdin", "-hide_banner", "-loglevel", "error", "-xerror", "-threads", "2", "-i", videoPath,
@@ -493,11 +504,12 @@ namespace YARG.RemoteLibrary
                 catch (IOException)
                 {
                     token.ThrowIfCancellationRequested();
-                    progress?.Invoke("Video copy failed; encoding compatible video", 0);
+                    progress?.Invoke("Video copy failed; encoding compatible video", audioReady == null ? 0 : 0.15);
                     await Convert(false);
                 }
             }
             else await Convert(false);
+            progress?.Invoke("Saving artwork and verifying video", 0.95);
             await WorkerProcess.Run(_settings.FfmpegPath, new[]
             {
                 "-nostdin", "-hide_banner", "-loglevel", "error", "-y", "-i", original,

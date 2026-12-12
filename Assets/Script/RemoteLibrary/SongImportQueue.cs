@@ -156,6 +156,15 @@ namespace YARG.RemoteLibrary
                     else if (detail == "runtime-source") detail = "Installing chart engine";
                     else if (detail == "runtime-dependencies") detail = "Installing chart engine dependencies";
                     else if (detail == "Reusing verified inference preprocessing") fraction = 0.10;
+                    else detail = detail switch
+                    {
+                        "catalog" or "checking" => "Checking required model files",
+                        "downloading" => "Downloading chart model",
+                        "verifying" => "Verifying downloaded model files",
+                        "extracting" => "Extracting chart model",
+                        "complete" => "Chart model installed",
+                        _ => detail
+                    };
                 }
             }
             else if (_separateSetup) fraction = 0.10 + 0.90 * fraction;

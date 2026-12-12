@@ -579,12 +579,12 @@ namespace YARG.Menu.MusicLibrary
             }
             var cancel = dialog.AddDialogButton("Menu.Common.Cancel", MenuData.Colors.CancelButton, () =>
             {
+                if (!manager.TryClearDialog(dialog)) return;
                 var job = _remote.Queue.FindByTrack(initial.Track);
                 if (job?.ShowsProgress == true && job.Stage != ImportStage.Registration)
                     CancelRemoteImport(job);
-                manager.TryClearDialog(dialog);
             });
-            cancel.Text.text = "Cancel import";
+            cancel.Text.text = initial.UpdateOptions == null ? "Cancel import" : "Cancel chart update";
             dialog.AddDialogButton("Menu.Common.Close", MenuData.Colors.BrightButton, () => manager.TryClearDialog(dialog));
             WatchImportProgress(initial.Track, dialog, cancel).Forget();
         }
@@ -608,7 +608,9 @@ namespace YARG.Menu.MusicLibrary
                 bool finishedWork = published || saving;
                 string Step(double fraction, bool active) => finishedWork || fraction >= 1 ? "Done" :
                     fraction > 0 || active ? "Working" : "Pending";
-                string message = "Estimated overall progress: " + job.OverallPercent + "%\n\n" +
+                string message = (job.ShowsProgress || job.Stage == ImportStage.Completed
+                    ? "Estimated overall progress: " + job.OverallPercent + "%"
+                    : "Import stopped") + "\n\n" +
                     (job.ReusesMedia ? "Reusing saved audio and video" :
                         Step(job.AcquisitionFraction, job.Stage == ImportStage.Acquisition) + " — Download original media\n" +
                         Step(job.PreparationFraction, job.Stage == ImportStage.Preparation) + " — Prepare audio and video") + "\n" +
@@ -785,7 +787,7 @@ namespace YARG.Menu.MusicLibrary
             });
             var progress = new Progress<string>(message =>
             {
-                if (dialog != null && dialog.gameObject.activeInHierarchy)
+                if (!cancellation.IsCancellationRequested && dialog != null && dialog.gameObject.activeInHierarchy)
                     dialog.Message.text = SafeDialogText(message);
             });
             try
