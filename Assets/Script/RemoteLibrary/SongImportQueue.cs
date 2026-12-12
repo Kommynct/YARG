@@ -848,7 +848,7 @@ namespace YARG.RemoteLibrary
                     TrimInferenceCache(null);
                     inferenceCache = GetInferenceCache(job);
                 }
-                if (plugin.CanInstallModelOnDemand)
+                if (plugin.CanInstallModelOnDemand && !plugin.SupportsInlineModelSetup)
                 {
                     job.ModelLabel = model.Label;
                     Transition(job, ImportStage.ModelSetup);
@@ -863,7 +863,10 @@ namespace YARG.RemoteLibrary
                     ["modelRevision"] = model.Revision, ["ffmpegPath"] = _settings.FfmpegPath,
                     ["options"] = workerOptions, ["track"] = JObject.FromObject(job.Track)
                 };
+                if (plugin.SupportsInlineModelSetup)
+                    request["licenseAccepted"] = _plugins.HasModelConsent(plugin, model);
                 if (inferenceCache != null) request["cacheDirectory"] = inferenceCache;
+                request["requestedDevice"] = options.Device;
                 var result = await GenerateWithGameplayPriority(job, plugin, model, options.Device, request, workerOptions, token);
                 var chart = SafePath.Child(output, (string)result["chartPath"] ?? "", true);
                 ChartValidation.Validate(chart, options);
@@ -881,7 +884,7 @@ namespace YARG.RemoteLibrary
             string selectedDevice, JObject request, JObject workerOptions, CancellationToken token)
         {
             Task<JObject> Start(CancellationToken runToken) =>
-                _plugins.Invoke(plugin, "generate", request, (stage, fraction) => Report(job, fraction, stage), runToken);
+                _plugins.InvokeGeneration(plugin, request, (stage, fraction) => Report(job, fraction, stage), runToken);
 
             if (!model.Devices.Contains("cpu") || selectedDevice == "cpu") return await Start(token);
             if (_prioritizeGameplay?.Invoke() == true)
