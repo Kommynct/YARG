@@ -961,7 +961,8 @@ namespace YARG.RemoteLibrary
                     request["licenseAccepted"] = _plugins.HasModelConsent(plugin, model);
                 if (inferenceCache != null) request["cacheDirectory"] = inferenceCache;
                 request["requestedDevice"] = options.Device;
-                var result = await GenerateWithGameplayPriority(job, plugin, model, options.Device, request, workerOptions, token);
+                var result = await GenerateWithGameplayPriority(plugin, model, options.Device, request, workerOptions,
+                    (stage, fraction) => Report(job, fraction, stage), token);
                 var chart = SafePath.Child(output, (string)result["chartPath"] ?? "", true);
                 ChartValidation.Validate(chart, options);
                 _validateChart?.Invoke(chart, options);
@@ -974,11 +975,46 @@ namespace YARG.RemoteLibrary
             }
         }
 
-        private async Task<JObject> GenerateWithGameplayPriority(ImportJob job, PluginManifest plugin, ChartModel model,
-            string selectedDevice, JObject request, JObject workerOptions, CancellationToken token)
+        internal async Task GenerateFromLocalAudio(GenerationOptions options, PluginManifest plugin, ChartModel model,
+            string output, string audio, string timing, string title, string artist, Action<string, double> progress, CancellationToken token)
+        {
+            if (!plugin.SupportsImportedChartSync || !_plugins.IsTrusted(plugin))
+                throw new InvalidOperationException("Enable the updated Autochart adapter first.");
+            options.ValidateFor(model);
+            progress?.Invoke("Waiting to chart", 0);
+            await _generation.WaitAsync(token);
+            Interlocked.Increment(ref _activeJobs);
+            try
+            {
+                if (plugin.CanInstallModelOnDemand && !plugin.SupportsInlineModelSetup)
+                    await _plugins.ManageModels(plugin, "ensureModel", model, progress, token);
+                var workerOptions = JObject.FromObject(options);
+                var request = new JObject
+                {
+                    ["audioPath"] = audio, ["outputDirectory"] = output, ["sourceChartPath"] = timing,
+                    ["modelRoot"] = _settings.ModelRoot, ["modelId"] = model.Id, ["modelRevision"] = model.Revision,
+                    ["ffmpegPath"] = _settings.FfmpegPath, ["requestedDevice"] = options.Device,
+                    ["options"] = workerOptions, ["track"] = new JObject { ["Title"] = title, ["Artist"] = artist }
+                };
+                if (plugin.SupportsInlineModelSetup) request["licenseAccepted"] = _plugins.HasModelConsent(plugin, model);
+                var result = await GenerateWithGameplayPriority(plugin, model, options.Device, request, workerOptions, progress, token);
+                var chart = SafePath.Child(output, (string)result["chartPath"] ?? "", true);
+                ChartValidation.Validate(chart, options);
+                _validateChart?.Invoke(chart, options);
+                if (Path.GetFileName(chart) != "notes.chart") File.Copy(chart, SafePath.Child(output, "notes.chart"), true);
+            }
+            finally
+            {
+                Interlocked.Decrement(ref _activeJobs);
+                _generation.Release();
+            }
+        }
+
+        private async Task<JObject> GenerateWithGameplayPriority(PluginManifest plugin, ChartModel model,
+            string selectedDevice, JObject request, JObject workerOptions, Action<string, double> progress, CancellationToken token)
         {
             Task<JObject> Start(CancellationToken runToken) =>
-                _plugins.InvokeGeneration(plugin, request, (stage, fraction) => Report(job, fraction, stage), runToken);
+                _plugins.InvokeGeneration(plugin, request, progress, runToken);
 
             if (!model.Devices.Contains("cpu") || selectedDevice == "cpu") return await Start(token);
             if (_prioritizeGameplay?.Invoke() == true)
@@ -1002,7 +1038,7 @@ namespace YARG.RemoteLibrary
                 gpuCancellation.Cancel();
                 try { return await gpu; }
                 catch (OperationCanceledException) when (!token.IsCancellationRequested) { }
-                Report(job, 0, "Switched charting to CPU for gameplay");
+                progress?.Invoke("Switched charting to CPU for gameplay", 0);
                 workerOptions[nameof(GenerationOptions.Device)] = "cpu";
                 return await Start(token);
             }
