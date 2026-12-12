@@ -91,6 +91,7 @@ namespace YARG.Menu.DifficultySelect
             var normal = _body.color;
             void Apply(bool selected)
             {
+                if (this == null || _body == null || icon == null || background == null) return;
                 var ink = normal;
                 ink.a *= selected ? 1f : 0.82f;
                 icon.color = ink;

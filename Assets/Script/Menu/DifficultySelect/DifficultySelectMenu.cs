@@ -732,12 +732,12 @@ namespace YARG.Menu.DifficultySelect
 
                 var job = offer?.Managed;
                 var level = LevelName(difficulty);
-                string status = job?.Options.Difficulties.Contains(level) == true ? "Refresh" :
-                    job?.ShowsProgress == true && job.UpdateOptions?.Difficulties.Contains(level) == true ? "Generating" :
-                    "Generate";
+                var action = job?.ActionForMissingDifficulty(level) ?? MissingDifficultyAction.Generate;
+                string status = action == MissingDifficultyAction.Busy ? "Waiting" : action.ToString();
                 var row = CreateItem(label, selected, () => OfferDifficulty(difficulty));
                 // The AI badge is reserved for verified playable results.
-                row.SetChartIndicator(status == "Generating" ? "…" : "+", status, offer: true);
+                row.SetChartIndicator(action is MissingDifficultyAction.Generating or MissingDifficultyAction.Busy ? "…" : "+",
+                    status, offer: true);
             }
         }
 
@@ -755,10 +755,36 @@ namespace YARG.Menu.DifficultySelect
                     throw new InvalidOperationException("This difficulty cannot be generated for the selected song.");
                 var song = _songList[0];
                 var job = offer.Managed;
-                bool saved = job?.Options.Difficulties.Contains(level) == true;
-                bool pending = job?.UpdateOptions?.Difficulties.Contains(level) == true;
-                if (job != null && !saved && !pending && job.Stage != ImportStage.Completed)
-                    throw new InvalidOperationException("Another chart update is pending. Finish it or discard it in Manage generated difficulties first.");
+                var missingAction = job?.ActionForMissingDifficulty(level) ?? MissingDifficultyAction.Generate;
+                bool saved = missingAction == MissingDifficultyAction.Refresh;
+                bool pending = missingAction == MissingDifficultyAction.Generating;
+                if (missingAction is MissingDifficultyAction.Resolve or MissingDifficultyAction.Busy)
+                {
+                    var dialogs = DialogManager.Instance;
+                    bool failed = missingAction == MissingDifficultyAction.Resolve;
+                    var blocked = dialogs.ShowMessage(failed ? "Previous chart update failed" : "Chart generation in progress",
+                        failed ? SafeText(job.Error) + "\n\nKeep the saved chart and discard the failed update request to generate another difficulty." :
+                        "Another difficulty is being updated. Existing difficulties remain playable.");
+                    blocked.ClearButtons();
+                    blocked.BackAction = () => dialogs.TryClearDialog(blocked);
+                    if (failed)
+                    {
+                        var keep = blocked.AddDialogButton("Menu.Common.Confirm", MenuData.Colors.ConfirmButton, () =>
+                        {
+                            if (!dialogs.TryClearDialog(blocked)) return;
+                            try
+                            {
+                                offer.Runtime.Queue.KeepSavedChart(job.Id);
+                                _difficultyFocus = difficulty;
+                                UpdateForPlayer();
+                            }
+                            catch (Exception ex) { ShowGenerationError(ex); }
+                        });
+                        keep.Text.text = "Keep saved chart";
+                    }
+                    blocked.AddDialogButton("Menu.Common.Back", MenuData.Colors.CancelButton, () => dialogs.TryClearDialog(blocked));
+                    return;
+                }
 
                 var options = offer.Options.Copy();
                 if (job == null)
@@ -771,9 +797,10 @@ namespace YARG.Menu.DifficultySelect
                 bool needsLicense = !saved && offer.Plugin.CanInstallModelOnDemand &&
                     !offer.Runtime.Plugins.HasModelConsent(offer.Plugin, offer.Model);
                 string label = difficulty.ToLocalizedName();
-                string action = saved ? "Refresh" : pending && job.ShowsProgress ? "View progress" : "Generate";
+                string action = saved ? "Refresh" : pending ? "View progress" :
+                    missingAction == MissingDifficultyAction.Retry ? "Retry" : "Generate";
                 string message = saved ? "Reload the saved chart to select this difficulty." :
-                    pending && job.ShowsProgress ? "This difficulty is already being generated." :
+                    pending ? "This difficulty is already being generated." :
                     "Generate " + label + " using " + SafeText(offer.Model.Label) +
                     ". Existing difficulties, timing, audio and video are kept.";
                 if (needsTrust)
@@ -954,6 +981,14 @@ namespace YARG.Menu.DifficultySelect
                 manager.TryClearDialog(dialog);
                 _generationDialog = null;
                 _difficultyGeneration = null;
+                // A cancellation or failure must not leave a stale Generate/Retry
+                // label or move focus away from the attempted difficulty.
+                if (this != null && isActiveAndEnabled && _menuState == State.Difficulty &&
+                    ReferenceEquals(GlobalVariables.State.CurrentSong, original))
+                {
+                    _difficultyFocus = difficulty;
+                    UpdateForPlayer();
+                }
             }
         }
 

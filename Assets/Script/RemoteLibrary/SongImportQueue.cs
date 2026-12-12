@@ -13,6 +13,8 @@ using Newtonsoft.Json.Linq;
 namespace YARG.RemoteLibrary
 {
     public enum ImportStage { Queued, Metadata, Acquisition, Preparation, Generation, Packaging, Registration, Completed, Failed, Cancelled, Interrupted, ModelSetup, WaitingForChart }
+    internal enum MissingDifficultyAction { Generate, Refresh, Generating, Retry, Resolve, Busy }
+
     public sealed class ImportJob
     {
         public string Id = Guid.NewGuid().ToString("N");
@@ -39,6 +41,18 @@ namespace YARG.RemoteLibrary
         [JsonIgnore] public long LastProgressWrite;
         [JsonIgnore] private double _acquisitionProgress, _preparationProgress, _generationProgress;
         [JsonIgnore] private bool _chartOnlyProgress;
+
+        internal MissingDifficultyAction ActionForMissingDifficulty(string level)
+        {
+            if (Options?.Difficulties?.Contains(level) == true)
+                return MissingDifficultyAction.Refresh;
+            if (Stage == ImportStage.Completed) return MissingDifficultyAction.Generate;
+            bool failed = Stage is ImportStage.Failed or ImportStage.Cancelled or ImportStage.Interrupted;
+            if (UpdateOptions?.Difficulties?.Contains(level) == true)
+                return failed ? MissingDifficultyAction.Retry : MissingDifficultyAction.Generating;
+            if (failed && UpdateOptions != null) return MissingDifficultyAction.Resolve;
+            return MissingDifficultyAction.Busy;
+        }
 
         [JsonIgnore] public bool ShowsProgress => Stage is ImportStage.Queued or ImportStage.Metadata or
             ImportStage.Acquisition or ImportStage.Preparation or ImportStage.WaitingForChart or
