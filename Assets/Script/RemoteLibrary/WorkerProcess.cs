@@ -10,10 +10,68 @@ using System.Linq;
 
 namespace YARG.RemoteLibrary
 {
+    // 0 = menu/unrestricted, 1 = protect gameplay, 2 = moderate, 3 = healthy headroom.
+    // Main-thread sampling is allocation-free; worker threads only read the published level.
+    internal sealed class GameplayCpuBudget
+    {
+        private int _level, _healthy;
+        private double _elapsed;
+        private int _frames, _late;
+        internal int Level => Volatile.Read(ref _level);
+
+        internal void SetGameplay(bool active)
+        {
+            _elapsed = 0;
+            _frames = _late = _healthy = 0;
+            Volatile.Write(ref _level, active ? 1 : 0);
+        }
+
+        internal void Observe(double seconds)
+        {
+            if (Level == 0 || seconds <= 0 || double.IsNaN(seconds) || double.IsInfinity(seconds)) return;
+            _elapsed += seconds;
+            _frames++;
+            if (seconds > 0.018) _late++;
+            if (_elapsed < 0.5) return;
+            // Hysteresis: tighten on one poor window, relax only after four good windows.
+            bool slow = _elapsed / _frames > 1.0 / 60 + 0.0002 || _late * 10 > _frames;
+            if (slow)
+            {
+                Volatile.Write(ref _level, Math.Max(1, Level - 1));
+                _healthy = 0;
+            }
+            else if (++_healthy >= 4)
+            {
+                Volatile.Write(ref _level, Math.Min(3, Level + 1));
+                _healthy = 0;
+            }
+            _elapsed = 0;
+            _frames = _late = 0;
+        }
+
+        internal static int[] Allocate(int[][] cores, int level, bool media)
+        {
+            int n = cores.Length;
+            if (n == 0) return Array.Empty<int>();
+            int reserve = n == 1 ? 0 : Math.Max(1, n / 4);
+            int chart = n - reserve;
+            if (level == 0)
+                return (media && reserve > 0 ? cores.Take(reserve) : cores.Skip(media ? 0 : reserve)).SelectMany(c => c).ToArray();
+            int count = Math.Min(chart, level == 1 ? 1 : level == 2 ? 2 : Math.Max(2, n / 4));
+            // Reserve physical cores, not independent SMT siblings. At minimum budget
+            // both classes share one core rather than competing with the game on two.
+            if (media)
+                return cores[level == 1 || n <= count ? n - 1 : n - count - 1];
+            return cores.Skip(n - count).SelectMany(c => c).ToArray();
+        }
+    }
+
     /// <summary>Crash boundary, not a privilege sandbox. Only run explicitly trusted executables.</summary>
     public static class WorkerProcess
     {
         private const int PipeBufferSize = 8192;
+        internal static readonly GameplayCpuBudget FrameBudget = new GameplayCpuBudget();
+        private static readonly Lazy<int[][]> LinuxCores = new Lazy<int[][]>(ReadLinuxCores);
 
         public static async Task<string> Run(string executable, IEnumerable<string> arguments, string directory,
             string input, Action<string> onLine, CancellationToken token, int timeoutSeconds = 7200,
@@ -27,11 +85,15 @@ namespace YARG.RemoteLibrary
             deadline.CancelAfter(TimeSpan.FromSeconds(timeoutSeconds));
             var argumentList = arguments.ToArray();
             executable = ResolveExecutable(executable);
+            int initialBudget = FrameBudget.Level;
+            bool adaptiveAffinity = false;
             if (background && RuntimeInformation.IsOSPlatform(OSPlatform.Linux))
             {
-                if (limitCpu && FindHostTool("taskset") is { } taskset && GetBackgroundCpus(mediaWorker) is { } cpus)
+                if (limitCpu && FindHostTool("taskset") is { } taskset &&
+                    GetBackgroundCpus(mediaWorker, initialBudget) is { } cpus)
                 {
-                    argumentList = new[] { "--cpu-list", cpus, executable }.Concat(argumentList).ToArray();
+                    adaptiveAffinity = true;
+                    argumentList = new[] { "--cpu-list", string.Join(",", cpus), executable }.Concat(argumentList).ToArray();
                     executable = taskset;
                 }
                 if (FindHostTool("nice") is { } nice)
@@ -79,6 +141,10 @@ namespace YARG.RemoteLibrary
                 catch (InvalidOperationException) { }
             }
             using var registration = deadline.Token.Register(() => Kill(process, processGroup));
+            using var affinityCancellation = CancellationTokenSource.CreateLinkedTokenSource(deadline.Token);
+            var affinity = adaptiveAffinity && processGroup
+                ? Task.Run(() => AdaptAffinity(process, mediaWorker, initialBudget, affinityCancellation.Token))
+                : Task.CompletedTask;
             var stderr = ReadLines(process.StandardError, onErrorLine, deadline.Token);
             var stdout = onAudioFrames == null
                 ? ReadLines(process.StandardOutput, onLine, deadline.Token)
@@ -102,6 +168,11 @@ namespace YARG.RemoteLibrary
                     throw new TimeoutException("Worker exceeded its time limit.");
                 token.ThrowIfCancellationRequested();
                 throw;
+            }
+            finally
+            {
+                affinityCancellation.Cancel();
+                await affinity;
             }
         }
 
@@ -200,28 +271,100 @@ namespace YARG.RemoteLibrary
             catch (FileNotFoundException) { return null; }
         }
 
-        private static string GetBackgroundCpus(bool mediaWorker)
+        private static int[] ParseCpuList(string value) => value.Trim().Split(',').SelectMany(part =>
         {
+            var bounds = part.Split('-');
+            var first = int.Parse(bounds[0]);
+            var last = int.Parse(bounds[bounds.Length - 1]);
+            return Enumerable.Range(first, last - first + 1);
+        }).ToArray();
+
+        private static int[][] ReadLinuxCores()
+        {
+            if (!RuntimeInformation.IsOSPlatform(OSPlatform.Linux)) return Array.Empty<int[]>();
             try
             {
                 const string field = "Cpus_allowed_list:";
                 var line = File.ReadLines("/proc/self/status").FirstOrDefault(value => value.StartsWith(field, StringComparison.Ordinal));
-                if (line == null) return null;
-                var allowed = line.Substring(field.Length).Trim().Split(',').SelectMany(value =>
+                if (line == null) return Array.Empty<int[]>();
+                var allowed = ParseCpuList(line.Substring(field.Length));
+                var available = new HashSet<int>(allowed);
+                var cores = new List<int[]>();
+                foreach (int cpu in allowed)
                 {
-                    var bounds = value.Split('-');
-                    var first = int.Parse(bounds[0]);
-                    var last = int.Parse(bounds[bounds.Length - 1]);
-                    return Enumerable.Range(first, last - first + 1);
-                }).ToArray();
-                // Keep encoders and inference off each other's CPUs and leave most CPUs available for the game.
-                var chartCpus = Math.Max(1, Math.Min(4, allowed.Length / 4));
-                if (!mediaWorker || allowed.Length < 4) return string.Join(",", allowed.TakeLast(chartCpus));
-                var mediaCpus = Math.Min(2, Math.Max(1, allowed.Length / 8));
-                return string.Join(",", allowed.Skip(allowed.Length - chartCpus - mediaCpus).Take(mediaCpus));
+                    if (!available.Contains(cpu)) continue;
+                    int[] siblings;
+                    try
+                    {
+                        siblings = ParseCpuList(File.ReadAllText("/sys/devices/system/cpu/cpu" + cpu + "/topology/thread_siblings_list"))
+                            .Where(available.Contains).ToArray();
+                    }
+                    catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or FormatException)
+                    { siblings = new[] { cpu }; }
+                    if (siblings.Length == 0) siblings = new[] { cpu };
+                    foreach (int sibling in siblings) available.Remove(sibling);
+                    cores.Add(siblings);
+                }
+                return cores.ToArray();
             }
-            catch (IOException) { return null; }
-            catch (UnauthorizedAccessException) { return null; }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or FormatException or ArgumentException)
+            { return Array.Empty<int[]>(); }
+        }
+
+        private static int[] GetBackgroundCpus(bool mediaWorker, int level)
+        {
+            var cpus = GameplayCpuBudget.Allocate(LinuxCores.Value, level, mediaWorker);
+            return cpus.Length == 0 ? null : cpus;
+        }
+
+        [DllImport("libc.so.6", EntryPoint = "getpgid")]
+        private static extern int GetProcessGroup(int pid);
+        [DllImport("libc.so.6", EntryPoint = "sched_setaffinity")]
+        private static extern int SetAffinity(int tid, UIntPtr size, byte[] mask);
+
+        private static async Task AdaptAffinity(Process process, bool mediaWorker, int initial, CancellationToken token)
+        {
+            // A process started by setsid owns a dedicated process group. Never modify
+            // the game process or an unrelated group; newly created threads inherit the mask.
+            int current = initial;
+            int refresh = 0;
+            try
+            {
+                while (!token.IsCancellationRequested)
+                {
+                    await Task.Delay(250, token);
+                    if (process.HasExited) return;
+                    int level = FrameBudget.Level;
+                    bool changed = level != current;
+                    if (!changed && (level == 0 || ++refresh < 8)) continue;
+                    refresh = 0;
+                    int group = process.Id;
+                    if (GetProcessGroup(group) != group) continue;
+                    var cpus = GetBackgroundCpus(mediaWorker, level);
+                    if (cpus == null) return;
+                    int length = Math.Max(128, ((cpus.Max() / 8 + IntPtr.Size) / IntPtr.Size) * IntPtr.Size);
+                    var mask = new byte[length];
+                    foreach (int cpu in cpus) mask[cpu / 8] |= (byte)(1 << (cpu % 8));
+                    foreach (var directory in Directory.EnumerateDirectories("/proc"))
+                    {
+                        if (token.IsCancellationRequested || process.HasExited) return;
+                        if (!int.TryParse(Path.GetFileName(directory), out int pid) || GetProcessGroup(pid) != group) continue;
+                        try
+                        {
+                            foreach (var task in Directory.EnumerateDirectories(Path.Combine(directory, "task")))
+                            {
+                                if (int.TryParse(Path.GetFileName(task), out int tid) && GetProcessGroup(tid) == group)
+                                    SetAffinity(tid, (UIntPtr)mask.Length, mask);
+                            }
+                        }
+                        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+                    }
+                    current = level;
+                }
+            }
+            catch (OperationCanceledException) when (token.IsCancellationRequested) { }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException or
+                EntryPointNotFoundException or DllNotFoundException) { }
         }
 
         public static string ResolveExecutable(string configured)

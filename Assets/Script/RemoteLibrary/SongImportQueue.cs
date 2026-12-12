@@ -256,6 +256,7 @@ namespace YARG.RemoteLibrary
         private const int Capacity = 32;
         public event Action Changed;
         public int ActiveJobs => Volatile.Read(ref _activeJobs);
+        internal bool ImportsPaused { get { lock (_gate) return _importsPaused; } }
         public Task Recovery { get; }
         public string SongsRoot { get; private set; }
         private const string PendingChart = "chart.pending";
@@ -521,14 +522,14 @@ namespace YARG.RemoteLibrary
             }
         }
 
-        public void PauseImports()
+        public void PauseImports(bool shutdown = false)
         {
             lock (_gate)
             {
                 _importsPaused = true;
                 foreach (var job in _jobs)
                 {
-                    if (job.UpdateOptions != null || job.Stage is ImportStage.Registration or ImportStage.Completed ||
+                    if ((!shutdown && job.UpdateOptions != null) || job.Stage is ImportStage.Registration or ImportStage.Completed ||
                         !_cancellations.TryGetValue(job.Id, out var cancellation) || cancellation.IsCancellationRequested)
                         continue;
 

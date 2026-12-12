@@ -119,6 +119,8 @@ namespace YARG
         private void Update()
         {
             GlobalAudioHandler.Update();
+            if (CurrentScene == SceneIndex.Gameplay)
+                RemoteLibrary.RemoteLibraryRuntime.ObserveGameplayFrame(Time.unscaledDeltaTime);
             if (_measureImportFrameTimes) MeasureImportFrames();
 
 #if UNITY_EDITOR
@@ -157,6 +159,8 @@ namespace YARG
             Array.Sort(_importFrameTimes);
             YargLogger.LogInfo(FormattableString.Invariant($"Import frame timing jobs={active} p50={_importFrameTimes[119]:F2}ms p95={_importFrameTimes[227]:F2}ms p99={_importFrameTimes[237]:F2}ms"));
         }
+
+        private void OnApplicationQuit() => RemoteLibrary.RemoteLibraryRuntime.StopForShutdown();
 
         protected override void SingletonDestroy()
         {
@@ -197,6 +201,8 @@ namespace YARG
         public void LoadScene(SceneIndex scene)
         {
             Navigator.Instance.DisableMenuInputs = true;
+            // Tighten worker budgets before gameplay scene loading begins.
+            if (scene == SceneIndex.Gameplay) RemoteLibrary.RemoteLibraryRuntime.GameplayActive = true;
 
             // The setlist lives only as long as a menu scene: every load of the menu starts it empty.
             if (scene == SceneIndex.Menu)
