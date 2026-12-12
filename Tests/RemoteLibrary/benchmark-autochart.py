@@ -125,14 +125,20 @@ def main():
             assert part(hard, "HardSingle") == part(reference, "HardSingle")
             assert part(hard, "SyncTrack") == part(reference, "SyncTrack")
             print("Real model chart equality and expansion timing passed.", flush=True)
-            source = b"[Song]\n{\n  Resolution = 480\n  Offset = 0.125\n}\n[SyncTrack]\n{\n  0 = TS 4\n  0 = B 120000\n  3840 = B 150000\n}\n"
+            # Use the demo's actual detected grid as the existing chart. Arbitrary
+            # synthetic BPMs need not correspond to the supplied audio and can
+            # lead to an empty model prediction.
+            source = b"[Song]\n{" + part(reference_expert, "Song") + b"}\n[SyncTrack]\n{" + part(reference_expert, "SyncTrack") + b"}\n"
             synced = generate("native-imported-sync", candidate, ["easy", "hard"], expansion, batch=True, source=source)
             assert part(synced, "SyncTrack").split() == part(source, "SyncTrack").split(), "Imported sync map changed"
-            assert re.search(rb"Resolution\s*=\s*480\b", part(synced, "Song"))
-            assert re.search(rb"Offset\s*=\s*0\.125\b", part(synced, "Song"))
-            changed = source.replace(b"150000", b"100000")
+            assert re.search(rb"Resolution\s*=\s*192\b", part(synced, "Song"))
+            # Change tick resolution without changing the audio-time grid.
+            scaled_song = re.sub(rb"(Resolution\s*=\s*)192\b", rb"\g<1>480", part(source, "Song"))
+            scaled_sync = re.sub(rb"(?m)^(\s*)(\d+)(\s*=)", lambda m: m[1] + str(round(int(m[2]) * 2.5)).encode() + m[3], part(source, "SyncTrack"))
+            changed = b"[Song]\n{" + scaled_song + b"}\n[SyncTrack]\n{" + scaled_sync + b"}\n"
             synced_changed = generate("native-changed-sync", candidate, ["easy"], expansion, source=changed)
             assert part(synced_changed, "SyncTrack").split() == part(changed, "SyncTrack").split(), "Stale chart cache reused across timing maps"
+            assert re.search(rb"Resolution\s*=\s*480\b", part(synced_changed, "Song"))
             print("Real imported sync and timing-cache separation passed.", flush=True)
             if args.host_integration:
                 worker.write_bytes(candidate)
