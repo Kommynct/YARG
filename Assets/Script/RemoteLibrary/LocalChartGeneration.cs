@@ -108,11 +108,12 @@ namespace YARG.RemoteLibrary
         {
             if (!CanEdit(song)) return Array.Empty<string>();
             var generated = State(song).State?.Generated;
-            return Levels.Where((level, index) => generated?.ContainsKey(level) == true ||
-                (!song.HasDifficultyForInstrument(Instrument.FiveFretGuitar, ParseDifficulty(level)) &&
-                 Levels.Skip(index + 1).Any(higher => song.HasDifficultyForInstrument(Instrument.FiveFretGuitar,
-                    ParseDifficulty(higher))))).ToArray();
+            return Levels.Where(level => generated?.ContainsKey(level) == true ||
+                !song.HasDifficultyForInstrument(Instrument.FiveFretGuitar, ParseDifficulty(level))).ToArray();
         }
+
+        public static string[] Missing(SongEntry song) => Available(song).Where(level =>
+            !song.HasDifficultyForInstrument(Instrument.FiveFretGuitar, ParseDifficulty(level))).ToArray();
 
         public static GenerationOptions SavedOptions(SongEntry song, string level)
         {

@@ -680,7 +680,7 @@ namespace YARG.Menu.MusicLibrary
                 if (available.Length == 0)
                 {
                     ShowImportActions("Chart generation unavailable",
-                        "Only missing lower five-fret guitar difficulties or previously generated difficulties in unpacked notes.chart songs can be edited. Manual notes are never replaced.");
+                        "Only missing five-fret guitar difficulties or previously generated difficulties in unpacked notes.chart songs can be edited. Manual notes are never replaced.");
                     return;
                 }
                 var options = _remote.Settings.Generation.Copy();
