@@ -125,7 +125,8 @@ def main():
                 worker.write_bytes(candidate)
                 subprocess.run(["dotnet", "build", "Tests/RemoteLibrary/RemoteLibrary.Tests.csproj"], check=True)
                 host_environment = dict(os.environ, YARG_REAL_PLUGIN_ROOT=str(root), YARG_REAL_MODEL_ROOT=str(models),
-                                        YARG_TEST_ROOT=str(root / "host-integration"), YARG_AUTOCHART_BATCH="0")
+                                        YARG_TEST_ROOT=str(root / "host-integration"))
+                host_environment.pop("YARG_AUTOCHART_BATCH", None)
                 start = time.monotonic()
                 subprocess.run(["dotnet", "run", "--no-build", "--project", "Tests/RemoteLibrary/RemoteLibrary.Tests.csproj",
                                 "--", "--real-only"], env=host_environment, check=True)

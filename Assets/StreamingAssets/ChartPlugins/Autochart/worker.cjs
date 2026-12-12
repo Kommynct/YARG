@@ -401,7 +401,7 @@ async function generate(p) {
   const demucsSafety = require(path.join(UPSTREAM, 'electron/demucsWorkspace.cjs'));
   const demucsWorkspace = await demucsSafety.resolveDemucsWorkspace(cacheDir, digest, 'demucs_default');
   let batch = null;
-  const tryBatch = options.Device === 'cpu' && options.Difficulties.length > 1 && process.env.YARG_AUTOCHART_BATCH === '1';
+  const tryBatch = options.Device === 'cpu' && options.Difficulties.length > 1 && process.env.YARG_AUTOCHART_BATCH !== '0';
   try {
   for (const [index, difficulty] of options.Difficulties.entries()) {
     const resolved = resolveGeneration(options, generator, difficulty);
@@ -470,7 +470,9 @@ async function generate(p) {
     all.set(name, parts.get(name));
     progress(difficulty + ': completed', (index + 1) / options.Difficulties.length);
   }
-  } finally { if (batch) await batch.close(); }
+  } finally {
+    if (batch && await batch.close() !== 0) throw Error('Batch engine did not exit successfully.');
+  }
   if (!all.has('Song') || !all.has('SyncTrack')) throw Error('Invalid chart sections.');
   all.set('Song', all.get('Song').replace(/^\s*(MusicStream|GuitarStream|BassStream|RhythmStream|DrumStream)\s*=.*$/gm, '') + '\n  MusicStream = "song.ogg"\n');
   const output = contained(p.outputDirectory, 'notes.chart');
