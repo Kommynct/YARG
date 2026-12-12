@@ -16,8 +16,12 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
+          submodules: recursive
           lfs: false
           persist-credentials: false
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
@@ -29,7 +33,7 @@ jobs:
           ffmpeg -version | head -n 1
           node --version
           lscpu
-      - run: python3 Tests/RemoteLibrary/benchmark-autochart.py
+      - run: python3 Tests/RemoteLibrary/benchmark-autochart.py --host-integration
       - uses: actions/upload-artifact@v4
         if: always()
         with:
