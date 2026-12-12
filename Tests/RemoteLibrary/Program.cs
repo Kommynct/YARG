@@ -43,6 +43,8 @@ internal static class Program
         {
             await MakeVideo(Path.Combine(Root, "original.mkv"));
             await RealImport();
+            if (Environment.GetEnvironmentVariable("YARG_REAL_LOCAL_SOURCE") is string source)
+                await RealLocalChartGeneration(source);
             Console.WriteLine("Real inference integration passed.");
             return;
         }
@@ -1356,10 +1358,86 @@ send({type:'error',message:'unsupported'});
         var track = new RemoteTrack { VideoId = "RealTest001", Title = "Synthetic model test", Artist = "Procedural fixture" };
         settings.LocalVideos[track.Identity] = Path.Combine(Root, "original.mkv");
         var queue = new SongImportQueue(settings, plugins, new AuthorizedVideoAcquisition(settings), RemoteLibraryRuntime.ValidateChart);
-        queue.Changed += () => { var j = queue.Snapshot().LastOrDefault(); if (j != null) Console.WriteLine("REAL " + j.Stage + " " + j.Progress.ToString("F2")); };
-        queue.Enqueue(track);
+        queue.Changed += () => { var j = queue.Snapshot().LastOrDefault(); if (j != null) Console.WriteLine("REAL " + j.Stage + " " + j.OverallPercent + "% " + j.Detail); };
+        var imported = queue.Enqueue(track);
         await WaitFor(queue, ImportStage.Registration);
         Scan(settings.SharedSongFolder ?? queue.SongsRoot, 1);
+        Check(queue.Snapshot().Single().OverallPercent == 98, "real import reaches registration but not premature completion");
+        queue.MarkRegistered(imported.Id);
+        Check(queue.Snapshot().Single().OverallPercent == 100, "real scanned import reaches 100 percent");
         Check(true, "real Autochart CPU inference -> original video package -> YARG scanner/loader");
+    }
+
+    private static async Task RealLocalChartGeneration(string source)
+    {
+        var pluginRoot = Environment.GetEnvironmentVariable("YARG_REAL_PLUGIN_ROOT");
+        var settings = new RemoteLibrarySettings
+        {
+            PluginRoot = pluginRoot,
+            ModelRoot = Environment.GetEnvironmentVariable("YARG_REAL_MODEL_ROOT"),
+            StorageRoot = Path.Combine(Root, "real-local-state"), NodePath = Node
+        };
+        var plugins = new ChartPlugins(settings);
+        var plugin = plugins.Discover().Single(p => p.Id == "org.yarg.autochart");
+        plugins.SetTrust(plugin, true);
+        var queue = new SongImportQueue(settings, plugins, new AuthorizedVideoAcquisition(settings), RemoteLibraryRuntime.ValidateChart);
+        await queue.Recovery;
+        var songs = Path.Combine(Root, "real-local-songs");
+        var folder = Path.Combine(songs, "manual");
+        Directory.CreateDirectory(folder);
+        var chart = Path.Combine(folder, "notes.chart");
+        var manual = File.ReadAllText(source).TrimEnd() +
+            "\n[Events]\n{\n}\n[ExpertSingle]\n{\n 192 = N 0 0\n 384 = N 1 0\n 576 = N 2 0\n 768 = N 3 0\n 960 = N 4 0\n}\n";
+        File.WriteAllText(chart, manual);
+        File.WriteAllText(Path.Combine(folder, "song.ini"),
+            "[song]\nname = Real local fixture\nartist = Procedural fixture\ncharter = Test fixture\nsong_length = 30000\n");
+        var demo = Path.Combine(pluginRoot, "Autochart", "runtime", "autochart", "fixtures", "demo", "autochart-demo-30s.wav");
+        var audio = Path.Combine(folder, "song.wav");
+        File.Copy(demo, audio);
+        var audioHash = SafePath.FileHash(audio);
+        YARG.Core.Song.SongEntry ScanLocal()
+        {
+            var badSongs = Path.Combine(Root, "real-local-badsongs.txt");
+            var entries = CacheHandler.RunScan(false, Path.Combine(Root, Guid.NewGuid().ToString("N") + ".bin"),
+                badSongs, false, new List<string> { songs }).Entries.Values.SelectMany(group => group).ToArray();
+            if (entries.Length != 1) throw new InvalidDataException("Real local scan returned " + entries.Length + " songs. " +
+                (File.Exists(badSongs) ? File.ReadAllText(badSongs) : "No bad-song report."));
+            return entries[0];
+        }
+        var song = ScanLocal();
+        Check(LocalChartGeneration.Available(song).SequenceEqual(new[] { "easy", "medium", "hard" }),
+            "real scanner recognizes missing lower difficulties");
+        var options = new GenerationOptions { Device = "cpu", Difficulties = new[] { "easy", "hard" } };
+        var fractions = new List<double>();
+        void Progress(string stage, double fraction)
+        {
+            fractions.Add(fraction);
+            Console.WriteLine("REAL LOCAL " + stage + " " + fraction.ToString("F3", CultureInfo.InvariantCulture));
+        }
+        await LocalChartGeneration.Generate(song, options, queue, settings, plugins, Progress, Token);
+        song = ScanLocal();
+        var merged = File.ReadAllText(chart);
+        Check(merged.StartsWith(manual, StringComparison.Ordinal) && File.ReadAllText(Path.Combine(folder, ".yarg-original.chart.bak")) == manual &&
+            SafePath.FileHash(audio) == audioHash && LocalChartGeneration.Badge(song) == "[AI+]" + " ",
+            "real Fretformer generation preserves manual sections, backup, audio and mixed provenance");
+        Check(LocalChartGeneration.IsGenerated(song, Instrument.FiveFretGuitar, Difficulty.Easy) &&
+            LocalChartGeneration.IsGenerated(song, Instrument.FiveFretGuitar, Difficulty.Hard) &&
+            !LocalChartGeneration.IsGenerated(song, Instrument.FiveFretGuitar, Difficulty.Expert),
+            "real Fretformer results identify generated but not manual difficulties");
+        Check(fractions.Count > 2 && fractions.Last() == 1 && fractions.Zip(fractions.Skip(1), (a, b) => a <= b).All(x => x),
+            "real imported sync reports monotonic progress through host publication");
+        var saved = LocalChartGeneration.SavedOptions(song, "easy");
+        Check(saved.Autochart.Temperature == 0.95 && saved.Autochart.TopP == 0.98,
+            "real generated difficulty records explicit Standard sampling defaults");
+        saved.Seed++;
+        await LocalChartGeneration.Generate(song, saved, queue, settings, plugins, null, Token);
+        song = ScanLocal();
+        string HardSection(string value) => System.Text.RegularExpressions.Regex.Match(value, @"\[HardSingle\]\s*\{[^}]*\}").Value;
+        var regenerated = File.ReadAllText(chart);
+        Check(regenerated.StartsWith(manual, StringComparison.Ordinal) && HardSection(merged).Length > 0 &&
+            HardSection(merged) == HardSection(regenerated) &&
+            LocalChartGeneration.SavedOptions(song, "easy").Seed == saved.Seed &&
+            LocalChartGeneration.SavedOptions(song, "hard").Seed == options.Seed &&
+            SafePath.FileHash(audio) == audioHash, "real Fretformer regeneration changes only the requested generated difficulty");
     }
 }
