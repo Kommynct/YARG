@@ -39,6 +39,70 @@ namespace YARG.Menu.DifficultySelect
             Button.SetOnClickEvent(action);
         }
 
+        // A trailing monochrome AI chip shares the native row's text and highlight.
+        public void SetChartIndicator(string badge, string status = null, bool offer = false)
+        {
+            RectTransform Overlay(string name, float right, float width, float height)
+            {
+                var obj = new GameObject(name, typeof(RectTransform), typeof(LayoutElement));
+                var rect = (RectTransform)obj.transform;
+                rect.SetParent(transform, false);
+                obj.GetComponent<LayoutElement>().ignoreLayout = true;
+                rect.anchorMin = rect.anchorMax = new Vector2(1f, 0.5f);
+                rect.pivot = new Vector2(1f, 0.5f);
+                rect.anchoredPosition = new Vector2(-right, 0f);
+                rect.sizeDelta = new Vector2(width, height);
+                return rect;
+            }
+
+            TextMeshProUGUI Caption(RectTransform parent, string value, TextAlignmentOptions alignment)
+            {
+                var obj = new GameObject("Text", typeof(RectTransform), typeof(TextMeshProUGUI));
+                var rect = (RectTransform)obj.transform;
+                rect.SetParent(parent, false);
+                rect.anchorMin = Vector2.zero;
+                rect.anchorMax = Vector2.one;
+                rect.offsetMin = rect.offsetMax = Vector2.zero;
+                var text = obj.GetComponent<TextMeshProUGUI>();
+                text.font = _body.font;
+                text.fontSharedMaterial = _body.fontSharedMaterial;
+                text.fontSize = 14f;
+                text.fontStyle = FontStyles.Bold;
+                text.alignment = alignment;
+                text.enableWordWrapping = false;
+                text.raycastTarget = false;
+                text.text = value;
+                return text;
+            }
+
+            var chip = Overlay("Chart provenance", 13f, 34f, 23f);
+            var background = chip.gameObject.AddComponent<Image>();
+            background.raycastTarget = false;
+            var icon = Caption(chip, badge, TextAlignmentOptions.Center);
+            TextMeshProUGUI action = null;
+            if (!string.IsNullOrEmpty(status))
+                action = Caption(Overlay("Chart action", 54f, 90f, 26f), status, TextAlignmentOptions.Right);
+
+            // Reserve matching space on both sides so names stay centered.
+            var margin = _body.margin;
+            float inset = status == null ? 52f : 148f;
+            _body.margin = new Vector4(Mathf.Max(margin.x, inset), margin.y,
+                Mathf.Max(margin.z, inset), margin.w);
+            var normal = _body.color;
+            void Apply(bool selected)
+            {
+                var ink = normal;
+                ink.a *= selected ? 1f : 0.82f;
+                icon.color = ink;
+                if (action != null) action.color = ink;
+                background.color = new Color(normal.r, normal.g, normal.b, selected ? 0.23f : 0.12f);
+                if (offer)
+                    _body.color = normal.WithAlpha(normal.a * (selected ? 1f : 0.67f));
+            }
+            Apply(Button.Selected);
+            Button.SelectionStateChanged += (_, selected, _) => Apply(selected);
+        }
+
         /// <summary>
         /// Tints the header/body text, using the selected accent while selected.
         /// Each text's own alpha is preserved.

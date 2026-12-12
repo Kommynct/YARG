@@ -239,6 +239,8 @@ send({type:'error',message:'unsupported'});
         }
         var song = ScanLocal();
         Check(LocalChartGeneration.Available(song).SequenceEqual(new[] { "easy", "medium", "hard" }), "manual Expert song exposes all missing lower difficulties");
+        Check(LocalChartGeneration.Missing(song).SequenceEqual(new[] { "easy", "medium", "hard" }),
+            "selector offers missing levels without changing the playable difficulty set");
         var options = new GenerationOptions { PluginId = plugin.Id, ModelId = plugin.Models[0].Id,
             Device = "cpu", Seed = 12345, Difficulties = new[] { "easy", "hard" } };
         var audioHash = SafePath.FileHash(Path.Combine(folder, "song.ogg"));
@@ -248,6 +250,8 @@ send({type:'error',message:'unsupported'});
             LocalChartGeneration.IsGenerated(song, Instrument.FiveFretGuitar, Difficulty.Easy) &&
             !LocalChartGeneration.IsGenerated(song, Instrument.FiveFretGuitar, Difficulty.Expert),
             "rescanned mixed chart identifies only generated difficulties");
+        Check(LocalChartGeneration.Missing(song).SequenceEqual(new[] { "medium" }),
+            "generated playable levels disappear from missing difficulty offers");
         Check(File.ReadAllText(chart).StartsWith(manual, StringComparison.Ordinal) &&
             File.ReadAllText(Path.Combine(folder, ".yarg-original.chart.bak")) == manual &&
             SafePath.FileHash(Path.Combine(folder, "song.ogg")) == audioHash,
@@ -271,6 +275,22 @@ send({type:'error',message:'unsupported'});
         song = ScanLocal();
         Check(LocalChartGeneration.HasUnverifiedProvenance(song) && LocalChartGeneration.Available(song).Length == 0,
             "external chart modification invalidates provenance and prevents destructive replacement");
+
+        File.Delete(Path.Combine(folder, ".yarg-generated-difficulties.json"));
+        File.Delete(Path.Combine(folder, ".yarg-original.chart.bak"));
+        var mediumOnly = manual.Replace("[ExpertSingle]", "[MediumSingle]");
+        File.WriteAllText(chart, mediumOnly);
+        song = ScanLocal();
+        Check(LocalChartGeneration.Missing(song).SequenceEqual(new[] { "easy", "hard", "expert" }),
+            "selector offers missing higher and lower difficulties around a manual Medium chart");
+        options.Difficulties = new[] { "expert" };
+        await LocalChartGeneration.Generate(song, options, queue, isolated, plugins, null, Token);
+        song = ScanLocal();
+        Check(File.ReadAllText(chart).StartsWith(mediumOnly, StringComparison.Ordinal) &&
+            LocalChartGeneration.IsGenerated(song, Instrument.FiveFretGuitar, Difficulty.Expert) &&
+            !LocalChartGeneration.IsGenerated(song, Instrument.FiveFretGuitar, Difficulty.Medium) &&
+            LocalChartGeneration.Missing(song).SequenceEqual(new[] { "easy", "hard" }),
+            "higher difficulty becomes playable and AI-marked while the manual lower track is preserved");
     }
 
     private static void TestGameplayCpuBudget()
