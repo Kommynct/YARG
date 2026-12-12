@@ -211,7 +211,7 @@ const cache=path.join(p.cacheDirectory,'fixture-runs');
 fs.appendFileSync(cache,'1');
 if(p.options.Seed===998){send({type:'error',message:'fixture failure'});return;}
 // Core's fast scanner can skip the next section after a single-note track.
-const notes=p.options.Difficulties.map(d=>'['+d[0].toUpperCase()+d.slice(1)+'Single]\n{\n 480 = N '+(p.options.Seed%3)+' 0\n 960 = N 2 0\n 1440 = N 3 0\n}\n');
+const notes=p.options.Difficulties.map(d=>'['+d[0].toUpperCase()+d.slice(1)+'Single]\n{\n 480 = N '+(p.options.Seed%3)+' 0\n'+(p.options.Seed===997?'':' 960 = N 2 0\n 1440 = N 3 0\n')+'}\n');
 fs.writeFileSync(path.join(p.outputDirectory,'notes.chart'),timing+notes.join(''));
 send({type:'result',result:{chartPath:'notes.chart'}});return;}
 send({type:'error',message:'unsupported'});
@@ -272,6 +272,21 @@ send({type:'error',message:'unsupported'});
         await RejectAsync(() => LocalChartGeneration.Generate(song, saved, queue, isolated, plugins, null, Token),
             "failed local generation rejected");
         Check(SafePath.FileHash(chart) == hash, "failed local regeneration retains existing playable chart");
+        saved.Seed = 997;
+        var marker = Path.Combine(folder, ".yarg-generated-difficulties.json");
+        var markerHash = SafePath.FileHash(marker);
+        try
+        {
+            await LocalChartGeneration.Generate(song, saved, queue, isolated, plugins, null, Token);
+            throw new Exception("Scanner visibility regression was not rejected.");
+        }
+        catch (InvalidDataException ex)
+        {
+            Check(ex.Message.Contains("scanner would hide an existing"), "one-note regeneration caught by real candidate scanner");
+        }
+        Check(SafePath.FileHash(chart) == hash && SafePath.FileHash(marker) == markerHash &&
+            LocalChartGeneration.Missing(ScanLocal()).SequenceEqual(new[] { "medium" }),
+            "scanner failure retains all playable difficulties and provenance");
         File.AppendAllText(chart, "\n");
         song = ScanLocal();
         Check(LocalChartGeneration.HasUnverifiedProvenance(song) && LocalChartGeneration.Available(song).Length == 0,

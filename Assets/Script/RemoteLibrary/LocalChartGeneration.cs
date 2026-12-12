@@ -12,6 +12,7 @@ using Newtonsoft.Json;
 using YARG.Core;
 using YARG.Core.Chart;
 using YARG.Core.Song;
+using YARG.Core.Song.Cache;
 
 namespace YARG.RemoteLibrary
 {
@@ -24,6 +25,8 @@ namespace YARG.RemoteLibrary
         private const int MaxChartBytes = 32 * 1024 * 1024;
         private static readonly Encoding Utf8 = new UTF8Encoding(false, true);
         private static readonly SemaphoreSlim EditGate = new SemaphoreSlim(1, 1);
+        // Core's scanner exposes global progress and audio logging state.
+        internal static readonly SemaphoreSlim ScanGate = new SemaphoreSlim(1, 1);
         private static readonly ConditionalWeakTable<SongEntry, CachedState> Cache = new();
         private static readonly Regex Sections = new Regex(
             @"(?m)^[ \t\uFEFF]*\[(?<name>[^\]\r\n]+)\][ \t]*\r?\n[ \t]*\{[ \t]*\r?\n(?<body>[\s\S]*?)^[ \t]*\}[ \t]*(?=\r?$)",
@@ -256,6 +259,50 @@ namespace YARG.RemoteLibrary
             return output;
         }
 
+        private static async Task VerifyScannerVisibility(SongEntry original, string chart, string audio, string workspace,
+            GenerationOptions options, CancellationToken token)
+        {
+            var root = SafePath.Child(workspace, "scanner-check");
+            var folder = SafePath.Child(root, "candidate");
+            Directory.CreateDirectory(folder);
+            File.Copy(chart, SafePath.Child(folder, "notes.chart"));
+            var ini = Directory.EnumerateFiles(original.ActualLocation).FirstOrDefault(path =>
+                string.Equals(Path.GetFileName(path), "song.ini", StringComparison.OrdinalIgnoreCase));
+            if (ini != null)
+                File.Copy(SafePath.Child(original.ActualLocation, Path.GetFileName(ini), true), SafePath.Child(folder, "song.ini"));
+            // Use real prepared audio, not a fake media placeholder. The scanner may
+            // need to derive the duration for charts whose metadata omits song_length.
+            File.Copy(audio, SafePath.Child(folder, "song" + Path.GetExtension(audio)));
+            token.ThrowIfCancellationRequested();
+
+            await ScanGate.WaitAsync(token);
+            SongEntry candidate;
+            try
+            {
+                var entries = CacheHandler.RunScan(false, SafePath.Child(workspace, "candidate-cache.bin"),
+                    SafePath.Child(workspace, "candidate-badsongs.txt"), false, new List<string> { root })
+                    .Entries.Values.SelectMany(group => group).ToArray();
+                if (entries.Length != 1)
+                    throw new InvalidDataException("The generated chart could not be indexed. Existing chart was kept.");
+                candidate = entries[0];
+            }
+            finally { ScanGate.Release(); }
+            token.ThrowIfCancellationRequested();
+
+            foreach (Instrument instrument in Enum.GetValues(typeof(Instrument)))
+            {
+                if (instrument == Instrument.Band) continue;
+                var before = original[instrument].SubTracks;
+                if ((candidate[instrument].SubTracks & before) != before)
+                    throw new InvalidDataException("The song scanner would hide an existing " + instrument +
+                        " track. Existing chart was kept.");
+            }
+            foreach (var level in options.Difficulties)
+                if (!candidate.HasDifficultyForInstrument(Instrument.FiveFretGuitar, ParseDifficulty(level)))
+                    throw new InvalidDataException("The song scanner did not recognize generated " + level +
+                        ". Existing chart was kept.");
+        }
+
         public static async Task Generate(SongEntry song, GenerationOptions requested, SongImportQueue queue,
             RemoteLibrarySettings settings, ChartPlugins plugins, Action<string, double> progress, CancellationToken token)
         {
@@ -309,6 +356,8 @@ namespace YARG.RemoteLibrary
                 var mergedPath = SafePath.Child(workspace, "merged.chart");
                 File.WriteAllBytes(mergedPath, mergedBytes);
                 RemoteLibraryRuntime.ValidateChart(mergedPath, options);
+                progress?.Invoke("Checking chart in song scanner", 0.96);
+                await VerifyScannerVisibility(song, mergedPath, audio, workspace, options, token);
                 token.ThrowIfCancellationRequested();
 
                 // Publication is on the original filesystem, with the manual chart backed
