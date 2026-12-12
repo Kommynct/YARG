@@ -286,7 +286,7 @@ namespace YARG.Menu.MusicLibrary
                 ImportStage.Generation => string.IsNullOrWhiteSpace(job.Detail) ? "Generating chart" : job.Detail,
                 ImportStage.Packaging => "Saving song",
                 ImportStage.Registration => "Adding to library",
-                ImportStage.Completed => "Ready · Manage chart",
+                ImportStage.Completed => "Generated · Manage chart",
                 ImportStage.Failed => "Failed · View details",
                 ImportStage.Interrupted when job.ResumeOnOpen => "Paused",
                 _ => "Retry",
@@ -310,7 +310,7 @@ namespace YARG.Menu.MusicLibrary
                 ImportStage.Cancelled or ImportStage.Interrupted => "Retry import",
                 _ => "Import details"
             };
-            return new RemoteLibraryViewType(track.Identity, track.Title, metadata,
+            return new RemoteLibraryViewType(track.Identity, job?.Stage == ImportStage.Completed ? "[AI] " + track.Title : track.Title, metadata,
                 () => ActivateRemoteTrack(track), side: status, art: () => GetRemoteArtwork(track),
                 secondaryAction: job?.Stage == ImportStage.Completed ? () => ManageRemoteSong(job) :
                     cancellable ? () => CancelRemoteImport(job) : canStartPreview ? () => ToggleRemotePreview(track) : null,
@@ -577,6 +577,175 @@ namespace YARG.Menu.MusicLibrary
                 Continuation = _remoteContinuation, Tracks = _remoteTracks.ToArray(), SelectedIdentity = job.Track.Identity
             };
             new SongViewType(this, song).PrimaryButtonClick();
+        }
+
+        private CancellationTokenSource _localChartCancellation;
+
+        internal void OpenSongChartActions(YARG.Core.Song.SongEntry song)
+        {
+            try
+            {
+                if (_localChartCancellation != null)
+                {
+                    ShowImportActions("Chart generation running", "Cancel the current generation before starting another.",
+                        ("Cancel generation", () => _localChartCancellation?.Cancel()));
+                    return;
+                }
+                _remote ??= RemoteLibraryRuntime.Instance;
+                _remote.Queue.Changed -= RemoteChanged;
+                _remote.Queue.Changed += RemoteChanged;
+                if (!_remote.Queue.Recovery.IsCompleted)
+                {
+                    ShowImportActions("Checking saved songs", "Wait for import recovery before editing charts.");
+                    return;
+                }
+                var managed = _remote.Queue.FindBySongDirectory(song.ActualLocation);
+                if (managed != null)
+                {
+                    if (managed.Stage == ImportStage.Completed) ManageRemoteSong(managed);
+                    else if (managed.UpdateOptions != null && CanRetry(managed))
+                        ShowImportActions("Chart update failed", managed.Error,
+                            ("Retry", () => PrepareRemoteImport(managed.Track, managed)),
+                            ("Keep saved chart", () => _remote.Queue.KeepSavedChart(managed.Id)));
+                    else ShowImportActions("Chart generation", "The saved chart can be played while its update is pending.");
+                    return;
+                }
+                var available = LocalChartGeneration.Available(song);
+                if (available.Length == 0)
+                {
+                    ShowImportActions("Chart generation unavailable",
+                        "Only missing lower five-fret guitar difficulties or previously generated difficulties in unpacked notes.chart songs can be edited. Manual notes are never replaced.");
+                    return;
+                }
+                var options = _remote.Settings.Generation.Copy();
+                options.Instruments = new[] { "five-fret-guitar" };
+                options.Difficulties = available.Where(level => LocalChartGeneration.SavedOptions(song, level) == null).ToArray();
+                if (options.Difficulties.Length == 0)
+                    options = LocalChartGeneration.SavedOptions(song, available[0]) ?? options;
+                ShowLocalChartOptions(song, options);
+            }
+            catch (Exception ex) { ReportImportError(ex); }
+        }
+
+        private void ShowLocalChartOptions(YARG.Core.Song.SongEntry song, GenerationOptions options)
+        {
+            var manager = DialogManager.Instance;
+            var dialog = manager.ShowList(SafeDialogText("Chart difficulties · " + song.Name.Original));
+            dialog.ClearButtons();
+            var available = LocalChartGeneration.Available(song);
+            var models = _remote.Plugins.Discover().Where(plugin => plugin.SupportsImportedChartSync)
+                .SelectMany(plugin => SongManagerTab.ImportModels(plugin).Where(model =>
+                    model.Instruments.Contains("five-fret-guitar")).Select(model => (Plugin: plugin, Model: model))).ToArray();
+            var selected = models.FirstOrDefault(pair => pair.Plugin.Id == options.PluginId && pair.Model.Id == options.ModelId);
+            if (selected.Model == null && models.Length != 0)
+            {
+                selected = models[0];
+                options.SelectModel(selected.Plugin, selected.Model);
+            }
+            options.Instruments = new[] { "five-fret-guitar" };
+            options.Difficulties = options.Difficulties.Intersect(available).ToArray();
+            void Reopen() => ShowLocalChartOptions(song, options);
+            void Button(string label, Action action) => dialog.AddNavigatableListButton(SafeDialogText(label), () =>
+            {
+                manager.ClearDialog();
+                try { action(); }
+                catch (Exception ex) { ReportImportError(ex); }
+            });
+            if (selected.Model != null)
+            {
+                var model = selected.Model;
+                options.Difficulties = options.Difficulties.Intersect(model.Difficulties).ToArray();
+                if (options.Difficulties.Length > 0)
+                    Button("Generate · " + string.Join(", ", options.Difficulties), () => ConfirmLocalGeneration(song, options.Copy(), selected.Plugin, model));
+                Button("Model: " + model.Label, () =>
+                    RemoteChartingOptionsMenu.Choose("Charting model", models.Select(pair => pair.Model.Label).ToArray(),
+                        index => { options.SelectModel(models[index].Plugin, models[index].Model); Reopen(); }, Reopen));
+                foreach (var level in available.Intersect(model.Difficulties))
+                {
+                    bool enabled = options.Difficulties.Contains(level);
+                    bool generated = LocalChartGeneration.SavedOptions(song, level) != null;
+                    Button((enabled ? "✓ " : "○ ") + level + (generated ? " · generated (replace)" : " · missing"), () =>
+                    {
+                        options.Difficulties = enabled ? options.Difficulties.Where(item => item != level).ToArray() :
+                            options.Difficulties.Append(level).ToArray();
+                        Reopen();
+                    });
+                    if (generated)
+                        Button("Load saved " + level + " settings", () => ShowLocalChartOptions(song, LocalChartGeneration.SavedOptions(song, level)));
+                }
+                if (model.Devices.Length > 0)
+                    Button("Device: " + RemoteChartingOptionsMenu.DeviceLabel(selected.Plugin, options.Device), () =>
+                        RemoteChartingOptionsMenu.Choose("Inference device",
+                            model.Devices.Select(device => RemoteChartingOptionsMenu.DeviceLabel(selected.Plugin, device)).ToArray(),
+                            index => { options.Device = model.Devices[index]; Reopen(); }, Reopen));
+                Button("Seed: " + options.Seed, () => RemoteChartingOptionsMenu.EditSeed(options, () => { }, Reopen));
+                if (model.AutochartOptionsVersion == 1)
+                    Button("Advanced Autochart options", () => RemoteChartingOptionsMenu.EditAdvanced(options, model, () => { }, Reopen));
+            }
+            else Button("Updated Autochart adapter required", () => ShowImportActions("Autochart",
+                "Launch the updated YARG build to install the bundled imported-sync adapter."));
+            Button("Cancel", () => { });
+            dialog.SelectFirstListButton();
+        }
+
+        private void ConfirmLocalGeneration(YARG.Core.Song.SongEntry song, GenerationOptions options, PluginManifest plugin, ChartModel model)
+        {
+            options.ValidateFor(model);
+            bool trust = !_remote.Plugins.IsTrusted(plugin);
+            bool license = plugin.CanInstallModelOnDemand && !_remote.Plugins.HasModelConsent(plugin, model);
+            var message = "Fretformer generates the selected difficulties from your local audio using the original tempo map. " +
+                "Manual difficulties, timing and audio are kept. An original chart backup is saved. Only previously generated difficulties may be replaced.";
+            if (trust) message += "\n\nEnable " + plugin.Id + " only if you trust its executable code.";
+            if (license) message += "\n\nModel license: " + model.License + ". " + model.Requirements;
+            ShowImportActions("Generate chart difficulties?", message, ("Generate", () =>
+            {
+                if (trust) _remote.Plugins.SetTrust(plugin, true);
+                if (license) _remote.Plugins.AcceptModelLicense(plugin, model);
+                if (trust || license) _remote.Save();
+                RunLocalChartGeneration(song, options).Forget();
+            }));
+        }
+
+        private async UniTaskVoid RunLocalChartGeneration(YARG.Core.Song.SongEntry song, GenerationOptions options)
+        {
+            if (_localChartCancellation != null) return;
+            using var cancellation = new CancellationTokenSource();
+            _localChartCancellation = cancellation;
+            var manager = DialogManager.Instance;
+            var dialog = manager.ShowMessage("Generating chart difficulties", SafeDialogText(song.Name.Original));
+            dialog.ClearButtons();
+            dialog.AddDialogButton("Menu.Common.Cancel", MenuData.Colors.CancelButton, () =>
+            {
+                cancellation.Cancel();
+                dialog.Message.text = "Cancelling generation…";
+            });
+            var progress = new Progress<string>(message =>
+            {
+                if (dialog != null && dialog.gameObject.activeInHierarchy)
+                    dialog.Message.text = SafeDialogText(message);
+            });
+            try
+            {
+                var runtime = _remote;
+                await Task.Run(() => LocalChartGeneration.Generate(song, options, runtime.Queue,
+                    runtime.Settings, runtime.Plugins,
+                    (stage, fraction) => ((IProgress<string>)progress).Report(stage + (fraction > 0 ? $" {fraction:P0}" : "")),
+                    cancellation.Token), cancellation.Token);
+                if (dialog != null && dialog.gameObject.activeInHierarchy) manager.ClearDialog();
+                ToastManager.ToastSuccess("Generated difficulties saved");
+                if (this != null && isActiveAndEnabled) RefreshSongs();
+                else SetReload(MusicLibraryReloadState.Full);
+            }
+            catch (OperationCanceledException) when (cancellation.IsCancellationRequested)
+            {
+                if (dialog != null && dialog.gameObject.activeInHierarchy) manager.ClearDialog();
+            }
+            catch (Exception ex)
+            {
+                if (dialog != null && dialog.gameObject.activeInHierarchy) manager.ClearDialog();
+                ReportImportError(ex);
+            }
+            finally { _localChartCancellation = null; }
         }
 
         private void ManageRemoteSong(ImportJob job)
@@ -885,6 +1054,7 @@ namespace YARG.Menu.MusicLibrary
                 _remote.Queue.Changed -= RemoteChanged;
                 if (_remoteSource) _remote.Queue.PauseImports();
             }
+            _localChartCancellation?.Cancel();
             foreach (var art in _remoteArtwork.Values) { Destroy(art.texture); Destroy(art); }
             _remoteArtwork.Clear(); _remoteArtworkUse.Clear(); _remoteArtworkFailed.Clear();
         }

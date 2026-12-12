@@ -59,6 +59,7 @@ internal static class Program
         }
         await TestPathsAndProcesses();
         TestBundledAdapterUpdate();
+        TestLocalChartMerge();
         TestSearch();
         await TestSearchResponseBounds();
         await TestLinkedVideo();
@@ -174,6 +175,33 @@ internal static class Program
         File.WriteAllText(manifestPath, JsonConvert.SerializeObject(manifest));
         Check(plugins.SyncBundledAutochart(bundled) == null && plugins.Discover().Single().Digest == custom.Digest,
             "older app builds do not downgrade a newer installed adapter");
+    }
+
+    private static void TestLocalChartMerge()
+    {
+        const string original = "[Song]\n{\n  Resolution = 480\n  Offset = 0\n}\n[SyncTrack]\n{\n  0 = B 120000\n  960 = B 90000\n}\n[Events]\n{\n  0 = E \"section intro\"\n}\n[ExpertSingle]\n{\n  480 = N 3 120\n  960 = N 2 0\n}\n";
+        var timing = LocalChartGeneration.TimingSnapshot(original, 0.125);
+        var generated = timing + "[EasySingle]\n{\n  480 = N 0 0\n}\n[HardSingle]\n{\n  480 = N 3 120\n}\n";
+        var merged = LocalChartGeneration.Merge(original, timing, generated, new[] { "easy", "hard" }, Array.Empty<string>());
+        Check(merged.StartsWith(original, StringComparison.Ordinal) && merged.Contains("[EasySingle]") &&
+            merged.Contains("[HardSingle]"), "Fretformer merge appends only requested sections and preserves original chart bytes");
+        var path = Path.Combine(Root, "local-merge.chart");
+        File.WriteAllText(path, merged);
+        RemoteLibraryRuntime.ValidateChart(path, new GenerationOptions { Difficulties = new[] { "easy", "hard", "expert" } });
+        Check(true, "local merge loads all manual and generated difficulties in real YARG.Core");
+        var updated = LocalChartGeneration.Merge(merged, timing, generated.Replace("480 = N 0 0", "960 = N 1 0"),
+            new[] { "easy" }, new[] { "easy", "hard" });
+        Check(updated.StartsWith(original, StringComparison.Ordinal) && updated.Contains("960 = N 1 0") &&
+            updated.Split(new[] { "[EasySingle]" }, StringSplitOptions.None).Length == 2,
+            "regenerating one generated difficulty preserves the manual chart and other generated sections");
+        Reject(() => LocalChartGeneration.Merge(original, timing, generated + "[ExpertSingle]\n{\n  480 = N 0 0\n}\n",
+            new[] { "expert" }, Array.Empty<string>()), "manual difficulty replacement rejected");
+        Reject(() => LocalChartGeneration.Merge(original, timing, generated.Replace("90000", "95000"),
+            new[] { "easy" }, Array.Empty<string>()), "different timing map rejected");
+        Reject(() => LocalChartGeneration.Merge(original, timing, generated.Replace("0.125", "0.250"),
+            new[] { "easy" }, Array.Empty<string>()), "different audio offset rejected");
+        Reject(() => LocalChartGeneration.TimingSnapshot(original.Replace("960 = B 90000", "960 = A 1000000"), 0),
+            "unsupported source timing anchors rejected rather than guessed");
     }
 
     private static async Task TestPathsAndProcesses()
