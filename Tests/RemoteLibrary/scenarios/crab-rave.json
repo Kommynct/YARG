@@ -84,6 +84,12 @@
     "key": "Return"
   },
   {
+    "wait": 1
+  },
+  {
+    "key": "Return"
+  },
+  {
     "wait_import": 3000
   },
   {

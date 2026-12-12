@@ -1,7 +1,9 @@
+using System.Linq;
 using UnityEngine;
 using UnityEngine.Events;
 using YARG.Helpers.Extensions;
 using YARG.Menu.Persistent;
+using YARG.Menu.Navigation;
 
 namespace YARG.Menu.Dialogs
 {
@@ -40,6 +42,17 @@ namespace YARG.Menu.Dialogs
 
             return button;
         }
+
+        public ColoredButton AddNavigatableListButton(string text, UnityAction handler)
+        {
+            var button = AddListButton(text, handler, false);
+            var nav = button.GetComponentInChildren<NavigatableBehaviour>(true);
+            if (nav == null) nav = RuntimeNavigatable.Attach(button.gameObject, button.OnClick.Invoke);
+            if (!NavigationGroup.Navigatables.Contains(nav)) NavigationGroup.AddNavigatable(nav);
+            return button;
+        }
+
+        public void SelectFirstListButton() => NavigationGroup.SelectFirst();
 
         public T AddListEntry<T>(T prefab)
             where T : Object

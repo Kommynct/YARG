@@ -15,6 +15,7 @@ using YARG.Menu.Persistent;
 using YARG.Menu.Settings;
 using YARG.RemoteLibrary;
 using YARG.Settings;
+using YARG.Settings.Metadata;
 using YARG.Song;
 
 namespace YARG.Menu.MusicLibrary
@@ -559,7 +560,8 @@ namespace YARG.Menu.MusicLibrary
                         ("Remove failed import", () => _remote.Queue.Remove(job.Id)));
                     return;
                 }
-                PrepareRemoteImport(track, job);
+                if (job == null) ShowRemoteImportOptions(track, _remote.Settings.Generation.Copy(), _remote.Settings.VideoMaxHeight);
+                else PrepareRemoteImport(track, job);
             }
             catch (Exception ex) { ReportImportError(ex); }
         }
@@ -599,14 +601,85 @@ namespace YARG.Menu.MusicLibrary
             }, false);
         }
 
-        private void PrepareRemoteImport(RemoteTrack track, ImportJob job)
+        private void ShowRemoteImportOptions(RemoteTrack track, GenerationOptions options, int height)
+        {
+            var manager = DialogManager.Instance;
+            var dialog = manager.ShowList(SafeDialogText("Import " + track.Title));
+            dialog.ClearButtons();
+            var models = _remote.Plugins.Discover().SelectMany(plugin =>
+                SongManagerTab.ImportModels(plugin).Select(model => (Plugin: plugin, Model: model))).ToArray();
+            var selected = models.FirstOrDefault(pair => pair.Plugin.Id == options.PluginId && pair.Model.Id == options.ModelId);
+
+            void Reopen() => ShowRemoteImportOptions(track, options, height);
+            void Button(string label, Action action) => dialog.AddNavigatableListButton(SafeDialogText(label), () =>
+            {
+                manager.ClearDialog();
+                try { action(); }
+                catch (Exception ex) { ReportImportError(ex); }
+            });
+
+            if (selected.Model != null)
+                Button("Import now · " + string.Join(", ", options.Difficulties),
+                    () => PrepareRemoteImport(track, null, options, height));
+            Button("Model: " + (selected.Model?.Label ?? "Select a charting model"), () =>
+                RemoteChartingOptionsMenu.Choose("Charting model",
+                    models.Select(pair => pair.Model.Label + (_remote.Plugins.IsTrusted(pair.Plugin) ? "" : " (requires trust)")).ToArray(),
+                    index => { options.SelectModel(models[index].Plugin, models[index].Model); Reopen(); }, Reopen));
+
+            if (selected.Model != null)
+            {
+                var model = selected.Model;
+                foreach (var difficulty in model.Difficulties)
+                {
+                    bool enabled = options.Difficulties.Contains(difficulty);
+                    Button((enabled ? "✓ " : "○ ") + difficulty, () =>
+                    {
+                        if (!enabled || options.Difficulties.Length > 1)
+                            options.Difficulties = enabled ? options.Difficulties.Where(d => d != difficulty).ToArray() :
+                                options.Difficulties.Append(difficulty).ToArray();
+                        Reopen();
+                    });
+                }
+                if (model.Instruments.Length > 1)
+                    foreach (var instrument in model.Instruments)
+                    {
+                        bool enabled = options.Instruments.Contains(instrument);
+                        Button((enabled ? "✓ " : "○ ") + instrument, () =>
+                        {
+                            if (!enabled || options.Instruments.Length > 1)
+                                options.Instruments = enabled ? options.Instruments.Where(i => i != instrument).ToArray() :
+                                    options.Instruments.Append(instrument).ToArray();
+                            Reopen();
+                        });
+                    }
+                if (model.Devices.Length > 0)
+                    Button("Device: " + options.Device, () =>
+                        RemoteChartingOptionsMenu.Choose("Inference device", model.Devices,
+                            index => { options.Device = model.Devices[index]; Reopen(); }, Reopen));
+                Button("Seed: " + options.Seed, () => RemoteChartingOptionsMenu.EditSeed(options, () => { }, Reopen));
+                if (model.AutochartOptionsVersion == 1)
+                    Button("Advanced Autochart options", () => RemoteChartingOptionsMenu.EditAdvanced(options, model, () => { }, Reopen));
+            }
+            Button("Video quality: " + height + "p", () =>
+            {
+                var heights = new[] { 480, 720, 1080, 1440, 2160 };
+                RemoteChartingOptionsMenu.Choose("Maximum video height", heights.Select(h => h + "p").ToArray(),
+                    index => { height = heights[index]; Reopen(); }, Reopen);
+            });
+            Button("Reset to saved defaults", () => ShowRemoteImportOptions(track, _remote.Settings.Generation.Copy(), _remote.Settings.VideoMaxHeight));
+            Button("Cancel", () => { });
+            dialog.SelectFirstListButton();
+        }
+
+        private void PrepareRemoteImport(RemoteTrack track, ImportJob job, GenerationOptions requestedOptions = null, int? videoHeight = null)
         {
             var settings = _remote.Settings;
-            var options = job?.Options ?? settings.Generation;
+            var options = job?.Options ?? requestedOptions ?? settings.Generation;
             var plugin = _remote.Plugins.Discover().FirstOrDefault(entry => entry.Id == options.PluginId)
                 ?? throw new InvalidOperationException("The selected charting plugin is unavailable. Choose a plugin in Charting settings.");
             var model = plugin.Models.FirstOrDefault(entry => entry.Id == options.ModelId)
                 ?? throw new InvalidOperationException("The selected model is unavailable. Choose a model in Charting settings.");
+            options.ValidateFor(model);
             bool needsTrust = !_remote.Plugins.IsTrusted(plugin);
             bool needsLicense = plugin.CanInstallModelOnDemand && !_remote.Plugins.HasModelConsent(plugin, model);
             bool needsDownload = !settings.DownloadPermissionConfirmed && !settings.LocalVideos.ContainsKey(track.Identity);
@@ -617,7 +690,7 @@ namespace YARG.Menu.MusicLibrary
                 if (needsLicense) _remote.Plugins.AcceptModelLicense(plugin, model);
                 if (needsDownload) settings.DownloadPermissionConfirmed = true;
                 if (needsTrust || needsLicense || needsDownload) _remote.Save();
-                if (job == null) _remote.Queue.Enqueue(track);
+                if (job == null) _remote.Queue.Enqueue(track, options, videoHeight);
                 else _remote.Queue.Retry(job.Id);
                 RemoteChanged();
             }
