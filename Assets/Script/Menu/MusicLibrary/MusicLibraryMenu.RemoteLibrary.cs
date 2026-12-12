@@ -280,7 +280,7 @@ namespace YARG.Menu.MusicLibrary
                 ImportStage.Queued => "Queued",
                 ImportStage.Metadata => "Starting…",
                 ImportStage.Acquisition => string.IsNullOrWhiteSpace(job.Detail) ? "Finding video files…" : job.Detail,
-                ImportStage.Preparation => "Preparing media",
+                ImportStage.Preparation => string.IsNullOrWhiteSpace(job.Detail) ? "Preparing media" : job.Detail,
                 ImportStage.WaitingForChart => "Waiting to chart",
                 ImportStage.ModelSetup => "Setting up " + ModelName(job),
                 ImportStage.Generation => string.IsNullOrWhiteSpace(job.Detail) ? "Generating chart" : job.Detail,
@@ -291,9 +291,8 @@ namespace YARG.Menu.MusicLibrary
                 ImportStage.Interrupted when job.ResumeOnOpen => "Paused",
                 _ => "Retry",
             };
-            if (job?.Progress > 0 && job.Stage != ImportStage.Completed && !CanRetry(job))
-                status += $" {job.Progress:P0}";
             if (cancellable) status = job.DiscardOnCancel ? "Cancelling…" : status + " · Cancel";
+            if (job?.ShowsProgress == true) status = $"~{job.OverallPercent}% · {status}";
             if (job == null && _remotePreviewFailed && _remotePreviewSuppressed == track.Identity)
                 status = "Preview unavailable · Retry";
             var duration = track.DurationSeconds > 0 ? TimeSpan.FromSeconds(track.DurationSeconds).ToString(@"m\:ss") : "";
@@ -730,7 +729,7 @@ namespace YARG.Menu.MusicLibrary
                 var runtime = _remote;
                 await Task.Run(() => LocalChartGeneration.Generate(song, options, runtime.Queue,
                     runtime.Settings, runtime.Plugins,
-                    (stage, fraction) => ((IProgress<string>)progress).Report(stage + (fraction > 0 ? $" {fraction:P0}" : "")),
+                    (stage, fraction) => ((IProgress<string>)progress).Report($"~{(int)Math.Floor(fraction * 100)}% · {stage}"),
                     cancellation.Token), cancellation.Token);
                 if (dialog != null && dialog.gameObject.activeInHierarchy) manager.ClearDialog();
                 ToastManager.ToastSuccess("Generated difficulties saved");

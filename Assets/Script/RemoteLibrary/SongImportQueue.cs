@@ -35,6 +35,47 @@ namespace YARG.RemoteLibrary
         public bool DiscardOnCancel;
         public bool ResumeOnOpen;
         [JsonIgnore] public long LastProgressWrite;
+        [JsonIgnore] private double _acquisitionProgress, _preparationProgress, _generationProgress;
+        [JsonIgnore] private bool _chartOnlyProgress;
+
+        [JsonIgnore] public bool ShowsProgress => Stage is ImportStage.Queued or ImportStage.Metadata or
+            ImportStage.Acquisition or ImportStage.Preparation or ImportStage.WaitingForChart or
+            ImportStage.ModelSetup or ImportStage.Generation or ImportStage.Packaging or ImportStage.Registration;
+
+        // Work estimates, not elapsed-time or ETA predictions. Concurrent preparation and inference
+        // contribute independently; only successful publication and registration advance the final stages.
+        [JsonIgnore] public double OverallProgress => Stage switch
+        {
+            ImportStage.Completed => 1,
+            ImportStage.Registration => 0.98,
+            ImportStage.Packaging => 0.94,
+            _ => !ShowsProgress ? 0 : _chartOnlyProgress ? 0.94 * _generationProgress :
+                0.20 * _acquisitionProgress + 0.25 * _preparationProgress + 0.49 * _generationProgress
+        };
+        [JsonIgnore] public int OverallPercent => Stage == ImportStage.Completed ? 100 :
+            Math.Min(99, (int)Math.Floor(OverallProgress * 100 + 1e-8));
+
+        internal void ResetProgress()
+        {
+            Progress = _acquisitionProgress = _preparationProgress = _generationProgress = 0;
+            _chartOnlyProgress = UpdateOptions != null;
+        }
+
+        internal static double BoundedProgress(double value) => double.IsNaN(value) || double.IsInfinity(value)
+            ? 0 : Math.Max(0, Math.Min(1, value));
+
+        internal void RecordProgress(ImportStage source, double value)
+        {
+            value = BoundedProgress(value);
+            switch (source)
+            {
+                case ImportStage.Acquisition: _acquisitionProgress = Math.Max(_acquisitionProgress, value); break;
+                case ImportStage.Preparation: _preparationProgress = Math.Max(_preparationProgress, value); break;
+                case ImportStage.ModelSetup: _generationProgress = Math.Max(_generationProgress, 0.1 * value); break;
+                case ImportStage.Generation: _generationProgress = Math.Max(_generationProgress, value); break;
+            }
+            if (Stage == source) Progress = Math.Max(Progress, value);
+        }
 
         internal ImportJob Copy()
         {
@@ -45,6 +86,76 @@ namespace YARG.RemoteLibrary
             copy.Files = Files == null ? null : new Dictionary<string, string>(Files, Files.Comparer);
             copy.LastProgressWrite = 0;
             return copy;
+        }
+    }
+
+    // Adapter 0.5.0 reports both a batch fraction and stage text containing a per-difficulty
+    // percentage. Normalize that existing protocol here, without changing the executable,
+    // cache identity or trust digest. Other plugins retain their declared numeric fraction.
+    internal sealed class GenerationProgress
+    {
+        private static readonly Regex PercentSuffix = new Regex(@"\s+(\d+(?:\.\d+)?)%\s*$", RegexOptions.Compiled);
+        private readonly string[] _difficulties;
+        private readonly bool _autochart;
+        private readonly bool _separateSetup;
+        private double _maximum;
+
+        internal GenerationProgress(PluginManifest plugin, GenerationOptions options)
+        {
+            _autochart = plugin.Id == "org.yarg.autochart";
+            _separateSetup = plugin.CanInstallModelOnDemand && !plugin.SupportsInlineModelSetup;
+            _difficulties = options.Difficulties;
+        }
+
+        internal (string Detail, double Fraction) Update(string detail, double fraction)
+        {
+            detail ??= "";
+            fraction = ImportJob.BoundedProgress(fraction);
+            var suffix = PercentSuffix.Match(detail);
+            double part = suffix.Success && double.TryParse(suffix.Groups[1].Value,
+                System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var number)
+                ? ImportJob.BoundedProgress(number / 100) : 0;
+            if (suffix.Success) detail = detail.Substring(0, suffix.Index);
+            if (_autochart)
+            {
+                int colon = detail.IndexOf(':');
+                int index = colon > 0 ? Array.IndexOf(_difficulties, detail.Substring(0, colon)) : -1;
+                if (index >= 0)
+                {
+                    var stage = detail.Substring(colon + 1).TrimStart();
+                    var name = stage.Split(' ')[0];
+                    bool cached = stage.Contains("[cached]");
+                    if (name == "transcription" && suffix.Success)
+                        part = Math.Max(part, ImportJob.BoundedProgress(fraction * _difficulties.Length - index));
+                    if (cached) part = 1;
+                    double within = name switch
+                    {
+                        "queued" => 0,
+                        "audio" => 0.03 * part,
+                        "demucs" => 0.03 + 0.32 * part,
+                        "timing" => 0.35 + 0.10 * part,
+                        "smoothing" => 0.45 + 0.03 * part,
+                        "transcription" => 0.48 + 0.47 * part,
+                        "chart" => 0.95 + 0.03 * part,
+                        "finalization" or "done" => 0.98,
+                        "completed" => 1,
+                        _ => 0
+                    };
+                    fraction = 0.10 + 0.90 * (index + within) / _difficulties.Length;
+                    detail = char.ToUpperInvariant(detail[0]) + detail.Substring(1);
+                }
+                else
+                {
+                    fraction *= 0.10;
+                    if (detail == "verifying-model") { detail = "Verifying chart model"; fraction = 0.09; }
+                    else if (detail == "runtime-source") detail = "Installing chart engine";
+                    else if (detail == "runtime-dependencies") detail = "Installing chart engine dependencies";
+                    else if (detail == "Reusing verified inference preprocessing") fraction = 0.10;
+                }
+            }
+            else if (_separateSetup) fraction = 0.10 + 0.90 * fraction;
+            _maximum = Math.Max(_maximum, Math.Min(0.99, fraction));
+            return (detail, _maximum);
         }
     }
 
@@ -379,7 +490,7 @@ namespace YARG.RemoteLibrary
             job.ChartUpdateId = Guid.NewGuid().ToString("N");
             job.Stage = ImportStage.Queued;
             job.Error = "";
-            job.Progress = 0;
+            job.ResetProgress();
             job.Detail = "";
             Save(job);
             StartJob(job);
@@ -440,7 +551,7 @@ namespace YARG.RemoteLibrary
         {
             job.ResumeOnOpen = _importsPaused && job.UpdateOptions == null;
             job.Stage = job.ResumeOnOpen ? ImportStage.Interrupted : ImportStage.Queued;
-            job.Progress = 0;
+            job.ResetProgress();
             job.Detail = "";
             job.Error = "";
             Save(job);
@@ -633,7 +744,8 @@ namespace YARG.RemoteLibrary
             try
             {
                 Transition(job, ImportStage.Acquisition);
-                video = await _acquisition.Acquire(job.Track, workspace, (s, p) => Report(job, p, s), token, job.VideoMaxHeight);
+                video = await _acquisition.Acquire(job.Track, workspace, (s, p) => Report(job, Math.Min(0.99, p), s), token, job.VideoMaxHeight);
+                Report(job, 1, "Original media acquired");
             }
             finally { _downloads.Release(); }
             var media = await PrepareAndGenerate(job, plugin, model, video, workspace, package, token);
@@ -758,7 +870,7 @@ namespace YARG.RemoteLibrary
             if (Directory.Exists(package)) { RejectTreeLinks(package); Directory.Delete(package, true); }
             Directory.CreateDirectory(package);
             var prepared = await _preparation.Prepare(video, package, token,
-                (s, p) => Report(job, p, s, ImportStage.Preparation), job.VideoMaxHeight, audioReady);
+                (s, p) => Report(job, Math.Min(0.99, p), s, ImportStage.Preparation), job.VideoMaxHeight, audioReady);
             token.ThrowIfCancellationRequested();
             SafePath.AtomicJson(marker, new JObject
             {
@@ -767,6 +879,7 @@ namespace YARG.RemoteLibrary
                 ["files"] = JObject.FromObject(MediaFiles.ToDictionary(name => name,
                     name => SafePath.FileHash(SafePath.Child(package, name, true))))
             });
+            Report(job, 1, "Media prepared", ImportStage.Preparation);
             return prepared;
         }
 
@@ -969,6 +1082,7 @@ namespace YARG.RemoteLibrary
                 ChartValidation.Validate(chart, options);
                 _validateChart?.Invoke(chart, options);
                 if (Path.GetFileName(chart) != "notes.chart") File.Copy(chart, SafePath.Child(output, "notes.chart"), true);
+                Report(job, 1, "Chart generated");
             }
             finally
             {
@@ -1015,8 +1129,15 @@ namespace YARG.RemoteLibrary
         private async Task<JObject> GenerateWithGameplayPriority(PluginManifest plugin, ChartModel model,
             string selectedDevice, JObject request, JObject workerOptions, Action<string, double> progress, CancellationToken token)
         {
+            var tracker = new GenerationProgress(plugin, workerOptions.ToObject<GenerationOptions>());
+            void ReportGeneration(string detail, double fraction)
+            {
+                var update = tracker.Update(detail, fraction);
+                progress?.Invoke(update.Detail, update.Fraction);
+            }
+
             Task<JObject> Start(CancellationToken runToken) =>
-                _plugins.InvokeGeneration(plugin, request, progress, runToken);
+                _plugins.InvokeGeneration(plugin, request, ReportGeneration, runToken);
 
             if (!model.Devices.Contains("cpu") || selectedDevice == "cpu") return await Start(token);
             if (_prioritizeGameplay?.Invoke() == true)
@@ -1040,7 +1161,7 @@ namespace YARG.RemoteLibrary
                 gpuCancellation.Cancel();
                 try { return await gpu; }
                 catch (OperationCanceledException) when (!token.IsCancellationRequested) { }
-                progress?.Invoke("Switched charting to CPU for gameplay", 0);
+                ReportGeneration("Switched charting to CPU for gameplay", 0);
                 workerOptions[nameof(GenerationOptions.Device)] = "cpu";
                 return await Start(token);
             }
@@ -1206,8 +1327,9 @@ namespace YARG.RemoteLibrary
         {
             lock (_gate)
             {
-                if (onlyStage.HasValue && job.Stage != onlyStage.Value) return;
-                job.Progress = value; job.Detail = detail;
+                var source = onlyStage ?? job.Stage;
+                job.RecordProgress(source, value);
+                if (source == job.Stage) job.Detail = detail;
                 long now = Stopwatch.GetTimestamp();
                 if (now - job.LastProgressWrite >= Stopwatch.Frequency * 2)
                 {

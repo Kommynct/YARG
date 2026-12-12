@@ -299,9 +299,12 @@ namespace YARG.RemoteLibrary
             arguments.Add("--"); arguments.Add("https://www.youtube.com/watch?v=" + track.VideoId);
             try
             {
+                var tracker = new DownloadProgress();
                 void ReadProgress(string line)
                 {
-                    if (TryReadDownloadProgress(line, out var detail, out var fraction)) progress?.Invoke(detail, fraction);
+                    if (!TryReadDownloadProgress(line, out var detail, out var fraction)) return;
+                    // yt-dlp can report on both stdout and stderr concurrently.
+                    lock (tracker) progress?.Invoke(detail, tracker.Update(detail, fraction));
                 }
                 await WorkerProcess.Run(_settings.YtDlpPath, arguments,
                     workspace, null, line =>
@@ -343,6 +346,30 @@ namespace YARG.RemoteLibrary
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or Newtonsoft.Json.JsonException)
             { return false; }
+        }
+
+        internal sealed class DownloadProgress
+        {
+            private double _video, _audio, _maximum;
+
+            internal double Update(string detail, double fraction)
+            {
+                double estimate = 0;
+                fraction = ImportJob.BoundedProgress(fraction);
+                if (detail.StartsWith("Video", StringComparison.Ordinal))
+                {
+                    _video = Math.Max(_video, fraction);
+                    estimate = 0.80 * _video + 0.15 * _audio;
+                }
+                else if (detail.StartsWith("Audio", StringComparison.Ordinal))
+                {
+                    _audio = Math.Max(_audio, fraction);
+                    estimate = 0.80 * _video + 0.15 * _audio;
+                }
+                else if (detail.StartsWith("Media", StringComparison.Ordinal)) estimate = 0.95 * fraction;
+                else if (detail == "Combining audio and video") estimate = 0.95;
+                return _maximum = Math.Max(_maximum, estimate);
+            }
         }
 
         internal static bool TryReadDownloadProgress(string line, out string detail, out double fraction)
