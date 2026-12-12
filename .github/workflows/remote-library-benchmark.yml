@@ -1,0 +1,38 @@
+name: Remote library real inference benchmark
+on:
+  workflow_dispatch:
+  push:
+    branches: [remote-music-library]
+    paths:
+      - '.github/workflows/remote-library-benchmark.yml'
+      - 'Tests/RemoteLibrary/benchmark-autochart.py'
+permissions:
+  contents: read
+jobs:
+  benchmark:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          lfs: false
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - run: |
+          if ! command -v ffmpeg >/dev/null; then
+            sudo apt-get update
+            sudo apt-get install -y ffmpeg
+          fi
+          ffmpeg -version | head -n 1
+          node --version
+          lscpu
+      - run: python3 Tests/RemoteLibrary/benchmark-autochart.py
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: real-inference-benchmark
+          path: benchmark-results.json
+          if-no-files-found: warn
