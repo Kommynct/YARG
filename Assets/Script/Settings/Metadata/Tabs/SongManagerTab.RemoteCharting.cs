@@ -140,7 +140,7 @@ namespace YARG.Settings.Metadata
                         RemoteChartingOptionsMenu.EditAdvanced(settings.Generation, model, Save, () => { }));
                 else if (plugin.Id == "org.yarg.autochart")
                     Button("Advanced options require adapter 0.3.0", () => DialogManager.Instance.ShowMessage(
-                        "Update Autochart adapter", "Stop imports, review and replace the installed plugin.json and worker.cjs with the bundled versions. Keep the runtime and model folders. Re-enable the updated adapter in Manage charting plugins. Existing imports retain their original plugin fingerprint."));
+                        "Update Autochart adapter", "Stop imports, review and replace the installed plugin.json and worker.cjs with the bundled versions. Keep the runtime and model folders. Re-enable the updated adapter in Manage charting plugins. The exact bundled 0.2.0 revision remains compatible for retries and difficulty expansion once the new adapter is explicitly trusted."));
                 Button("Install or repair " + ModelLabel(model), () => InstallChartModel(runtime, plugin, model));
             }
 

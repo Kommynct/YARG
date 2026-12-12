@@ -215,7 +215,16 @@ namespace YARG.RemoteLibrary
         private static bool SameTrack(RemoteTrack first, RemoteTrack second) =>
             first.VideoId == second.VideoId && first.Provider == second.Provider;
         public static string Fingerprint(RemoteTrack track, GenerationOptions options, PluginManifest plugin, ChartModel model) =>
-            SafePath.Hash(track.Identity + "\n" + plugin.Id + "\n" + plugin.Version + "\n" + plugin.Digest + "\n" + model.Id + "\n" + model.Revision + "\n" + JsonConvert.SerializeObject(options));
+            Fingerprint(track, options, plugin, model, plugin.Version, plugin.Digest);
+
+        private static string Fingerprint(RemoteTrack track, GenerationOptions options, PluginManifest plugin, ChartModel model,
+            string version, string digest) =>
+            SafePath.Hash(track.Identity + "\n" + plugin.Id + "\n" + version + "\n" + digest + "\n" + model.Id + "\n" + model.Revision + "\n" + JsonConvert.SerializeObject(options));
+
+        private bool IsCompatibleRevision(ImportJob job, PluginManifest plugin, ChartModel model) =>
+            job.ModelRevision == model.Revision && _plugins.IsTrusted(plugin) &&
+            plugin.CompatibleRevisions.Any(previous => previous.Version == job.PluginVersion &&
+                Fingerprint(job.Track, job.Options, plugin, model, previous.Version, previous.Digest) == job.Fingerprint);
         public ImportJob Enqueue(RemoteTrack track, GenerationOptions requestedOptions = null, int? videoMaxHeight = null)
         {
             track.Validate();
@@ -513,7 +522,9 @@ namespace YARG.RemoteLibrary
             var model = plugin.Models.Single(m => m.Id == job.Options.ModelId);
             job.Options.ValidateFor(model);
             job.UpdateOptions?.ValidateFor(model);
-            if (Fingerprint(job.Track, job.Options, plugin, model) != job.Fingerprint)
+            var currentFingerprint = Fingerprint(job.Track, job.Options, plugin, model);
+            bool revisionChanged = currentFingerprint != job.Fingerprint;
+            if (revisionChanged && !IsCompatibleRevision(job, plugin, model))
                 throw new InvalidOperationException("Plugin/model/settings changed; enqueue a new import.");
             var target = SongTarget(job);
             if (Directory.Exists(target))
@@ -526,6 +537,12 @@ namespace YARG.RemoteLibrary
                 if (!FinishSharedPublication(target, job))
                     VerifyCompleted(target, job.Fingerprint);
                 job.SongDirectory = target; Transition(job, ImportStage.Registration); return;
+            }
+            if (revisionChanged)
+            {
+                job.Fingerprint = currentFingerprint;
+                job.PluginVersion = plugin.Version;
+                Save(job);
             }
             var workspace = SafePath.Child(JobsRoot, job.Id);
             Directory.CreateDirectory(workspace); SafePath.RejectLinks(workspace);
@@ -589,6 +606,7 @@ namespace YARG.RemoteLibrary
                 File.Copy(mergedChart, pendingChart, true);
                 var next = ReadMarker(target);
                 next.Options = job.UpdateOptions;
+                next.PluginVersion = plugin.Version;
                 next.Fingerprint = Fingerprint(job.Track, next.Options, plugin, model);
                 next.Files["notes.chart"] = SafePath.FileHash(pendingChart);
                 SafePath.AtomicJson(SafePath.Child(target, "chart-update.json"), next);
@@ -618,6 +636,7 @@ namespace YARG.RemoteLibrary
             if (File.Exists(pendingMarker)) File.Replace(pendingMarker, markerPath, null);
             VerifyCompleted(target, next.Fingerprint);
             job.Options = next.Options;
+            job.PluginVersion = next.PluginVersion;
             job.Fingerprint = next.Fingerprint;
             job.Files = next.Files;
             job.UpdateOptions = null;

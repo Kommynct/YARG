@@ -63,6 +63,12 @@ namespace YARG.RemoteLibrary
         public bool SupportsSoloMarkers;
     }
 
+    public sealed class CompatiblePluginRevision
+    {
+        public string Version = "";
+        public string Digest = "";
+    }
+
     public sealed class PluginManifest
     {
         public int ProtocolVersion;
@@ -73,6 +79,7 @@ namespace YARG.RemoteLibrary
         public bool SupportsAutomaticModelInstall;
         [JsonIgnore] public bool CanInstallModelOnDemand => SupportsRuntimeInstall || SupportsAutomaticModelInstall;
         public ChartModel[] Models = Array.Empty<ChartModel>();
+        public CompatiblePluginRevision[] CompatibleRevisions = Array.Empty<CompatiblePluginRevision>();
         [JsonIgnore] public string Directory;
         [JsonIgnore] public string Digest;
         public void Validate()
@@ -82,6 +89,10 @@ namespace YARG.RemoteLibrary
                 !Regex.IsMatch(Version, "^\\d+\\.\\d+\\.\\d+$"))
                 throw new InvalidDataException("Invalid plugin id or semantic version.");
             SafePath.Child(Directory, EntryPoint, true);
+            if (CompatibleRevisions == null || CompatibleRevisions.Length > 16 ||
+                CompatibleRevisions.Any(r => r == null || !Regex.IsMatch(r.Version ?? "", "^\\d+\\.\\d+\\.\\d+$") ||
+                    !Regex.IsMatch(r.Digest ?? "", "^[a-f0-9]{64}$")))
+                throw new InvalidDataException("Invalid compatible plugin revisions.");
             if (Models == null || Models.Length == 0 || Models.Length > 32 || Models.Any(m => m == null) ||
                 Models.Select(m => m.Id).Distinct().Count() != Models.Length)
                 throw new InvalidDataException("Plugin must declare unique chart models.");

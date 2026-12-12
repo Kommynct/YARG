@@ -77,5 +77,11 @@
       ],
       "SupportsSoloMarkers": true
     }
+  ],
+  "CompatibleRevisions": [
+    {
+      "Version": "0.2.0",
+      "Digest": "0e60cd545210e8d9667ea2316206246f59a58056696a6ea91fe902de779e1bdc"
+    }
   ]
 }

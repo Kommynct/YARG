@@ -70,6 +70,7 @@ internal static class Program
         await MakeVideo(Path.Combine(Root, "original.mkv"));
         await TestImports(settings);
         await TestPerSongOptions(settings);
+        await TestCompatiblePluginUpgrade(settings);
         await TestParallelAcquisition(settings);
         await TestPauseAndResumeImports(settings);
         await TestGpuSwitch(settings);
@@ -614,6 +615,49 @@ send({type:'error',message:'unsupported'});
             queue.MarkRegistered(job.Id);
         }
         finally { settings.StorageRoot = originalRoot; }
+    }
+
+    private static async Task TestCompatiblePluginUpgrade(RemoteLibrarySettings settings)
+    {
+        var isolated = JsonConvert.DeserializeObject<RemoteLibrarySettings>(JsonConvert.SerializeObject(settings));
+        isolated.StorageRoot = Path.Combine(Root, "plugin-upgrade-state");
+        isolated.PluginRoot = Path.Combine(Root, "upgrade-plugins");
+        isolated.Generation.Difficulties = new[] { "expert" };
+        isolated.Generation.Device = "cpu";
+        var original = new ChartPlugins(settings).Discover().Single();
+        var directory = Path.Combine(isolated.PluginRoot, "test");
+        Directory.CreateDirectory(directory);
+        File.Copy(Path.Combine(original.Directory, "worker.cjs"), Path.Combine(directory, "worker.cjs"));
+        var manifestPath = Path.Combine(directory, "plugin.json");
+        File.Copy(Path.Combine(original.Directory, "plugin.json"), manifestPath);
+        var plugins = new ChartPlugins(isolated);
+        var previous = plugins.Discover().Single();
+        plugins.SetTrust(previous, true);
+        var track = new RemoteTrack { VideoId = "upgrade0001", Title = "Compatible adapter upgrade" };
+        isolated.LocalVideos[track.Identity] = Path.Combine(Root, "original.mkv");
+        var queue = new SongImportQueue(isolated, plugins, new AuthorizedVideoAcquisition(isolated), RemoteLibraryRuntime.ValidateChart);
+        await queue.Recovery;
+        var job = queue.Enqueue(track);
+        await WaitFor(queue, ImportStage.Registration);
+        queue.MarkRegistered(job.Id);
+        var saved = queue.Snapshot().Single();
+        var oldChart = File.ReadAllText(Path.Combine(saved.SongDirectory, "notes.chart")).TrimEnd();
+        var oldAudio = saved.Files["song.ogg"];
+        previous.Version = "1.1.0";
+        previous.CompatibleRevisions = new[] { new CompatiblePluginRevision { Version = saved.PluginVersion, Digest = previous.Digest } };
+        File.WriteAllText(manifestPath, JsonConvert.SerializeObject(previous));
+        var updated = plugins.Discover().Single();
+        Check(!plugins.IsTrusted(updated), "compatible revision does not transfer execution consent");
+        plugins.SetTrust(updated, true);
+        queue.AddDifficulty(job.Id, "hard");
+        await WaitFor(queue, ImportStage.Registration);
+        var expanded = queue.Snapshot().Single();
+        Check(expanded.PluginVersion == updated.Version && expanded.Fingerprint != saved.Fingerprint &&
+            expanded.Options.Difficulties.Contains("hard") && expanded.Files["song.ogg"] == oldAudio &&
+            File.ReadAllText(Path.Combine(expanded.SongDirectory, "notes.chart")).StartsWith(oldChart, StringComparison.Ordinal),
+            "explicitly trusted compatible plugin upgrade adds a difficulty without replacing existing chart or media");
+        SongImportQueue.VerifyCompleted(expanded.SongDirectory, expanded.Fingerprint);
+        queue.MarkRegistered(job.Id);
     }
 
     private sealed class ConcurrentAcquisition : IMediaAcquisition
