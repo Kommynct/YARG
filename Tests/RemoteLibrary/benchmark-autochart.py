@@ -4,6 +4,7 @@ import argparse
 import hashlib
 import json
 import os
+import re
 from pathlib import Path
 import shutil
 import subprocess
@@ -70,6 +71,8 @@ def main():
         invoke(worker, "installRuntime", {"modelRoot": str(models)}, "runtime-install", records)
         invoke(worker, "installModel", {"modelRoot": str(models), "modelId": MODEL,
                "modelRevision": "2.0.0", "licenseAccepted": True}, "model-install", records)
+        records[-1]["installed_model_bytes"] = sum(f.stat().st_size for f in models.rglob("*") if f.is_file())
+        print("Installed model bytes:", records[-1]["installed_model_bytes"], flush=True)
         audio = plugin / "runtime/autochart/fixtures/demo/autochart-demo-30s.wav"
         assert audio.is_file(), "Pinned procedural fixture missing"
         difficulties = ["easy", "medium", "hard", "expert"]
@@ -89,7 +92,8 @@ def main():
             result = invoke(worker, "generate", params, label, records, batch=batch)
             chart = (directory / result["chartPath"]).read_bytes()
             for difficulty in requested:
-                assert ("[" + difficulty.capitalize() + "Single]").encode() in chart
+                match = re.search(rb"\[" + (difficulty.capitalize() + "Single").encode() + rb"\]\s*\{([^}]*)\}", chart)
+                assert match and re.search(rb"\d+\s*=\s*N\s+\d+\s+\d+", match.group(1)), difficulty
             records[-1]["chart_sha256"] = hashlib.sha256(chart).hexdigest()
             if cache is not None:
                 records[-1]["cache_bytes"] = sum(f.stat().st_size for f in cache.rglob("*") if f.is_file())
@@ -109,7 +113,6 @@ def main():
             hard = generate("candidate-add-hard", candidate, ["hard"], expansion)
             reference_expert = generate("baseline-single", baseline, ["expert"])
             assert expert == reference_expert, "Candidate single chart changed seeded output"
-            import re
             def part(chart, name):
                 match = re.search(rb"\[" + name.encode() + rb"\]\s*\{([^}]*)\}", chart)
                 assert match, name

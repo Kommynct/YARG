@@ -298,7 +298,7 @@ async function batchEnginePath() {
   const entry = modified.lastIndexOf('if (require.main === module) main().then(');
   if (entry < 0) throw Error('Pinned CLI entry point changed.');
   const runner = '// Autochart-derived code, AGPL-3.0-or-later; upstream pin ' + PIN + '\n' +
-    modified.slice(0, entry) + `
+    modified.slice(0, entry).replace(/^#![^\n]*\n/, '') + `
 async function yargBatch() {
   const input = require("node:readline").createInterface({ input: process.stdin, crlfDelay: Infinity });
   for await (const line of input) {
