@@ -53,6 +53,7 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--output", type=Path, default=Path("benchmark-results.json"))
     parser.add_argument("--baseline", default=BASELINE)
+    parser.add_argument("--host-integration", action="store_true")
     args = parser.parse_args()
     records = []
     with tempfile.TemporaryDirectory(prefix="yarg-real-benchmark-") as root:
@@ -120,6 +121,16 @@ def main():
             assert part(hard, "HardSingle") == part(reference, "HardSingle")
             assert part(hard, "SyncTrack") == part(reference, "SyncTrack")
             print("Real model chart equality and expansion timing passed.", flush=True)
+            if args.host_integration:
+                worker.write_bytes(candidate)
+                subprocess.run(["dotnet", "build", "Tests/RemoteLibrary/RemoteLibrary.Tests.csproj"], check=True)
+                host_environment = dict(os.environ, YARG_REAL_PLUGIN_ROOT=str(root), YARG_REAL_MODEL_ROOT=str(models),
+                                        YARG_TEST_ROOT=str(root / "host-integration"), YARG_AUTOCHART_BATCH="0")
+                start = time.monotonic()
+                subprocess.run(["dotnet", "run", "--no-build", "--project", "Tests/RemoteLibrary/RemoteLibrary.Tests.csproj",
+                                "--", "--real-only"], env=host_environment, check=True)
+                records.append({"case": "host-integration", "seconds": time.monotonic() - start})
+                print("Real host integration passed.", flush=True)
         finally:
             args.output.write_text(json.dumps({"baseline": args.baseline, "fixture": str(audio.name),
                 "audio_sha256": hashlib.sha256(audio.read_bytes()).hexdigest(),
