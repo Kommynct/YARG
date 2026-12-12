@@ -120,6 +120,84 @@ async function verifyModel(p, component) {
     if (hash.digest('hex') !== entry.sha256) throw Error('Model hash mismatch: ' + entry.path);
   }
 }
+const MAX_CACHE_BYTES = 768 * 1024 * 1024;
+const MAX_CHART_BYTES = 16 * 1024 * 1024;
+const hashText = value => crypto.createHash('sha256').update(value).digest('hex');
+async function hashFile(file) {
+  const hash = crypto.createHash('sha256');
+  for await (const data of fs.createReadStream(file)) hash.update(data);
+  return hash.digest('hex');
+}
+async function atomicJson(file, data) {
+  const temp = file + '.tmp-' + crypto.randomUUID();
+  try {
+    await fsp.writeFile(temp, JSON.stringify(data), { flag: 'wx' });
+    await fsp.rename(temp, file);
+  } finally { await fsp.rm(temp, { force: true }); }
+}
+async function cacheFiles(root) {
+  let bytes = 0, count = 0;
+  const hashes = {};
+  async function walk(directory) {
+    const entries = await fsp.readdir(directory, { withFileTypes: true });
+    entries.sort((a, b) => a.name.localeCompare(b.name));
+    for (const entry of entries) {
+      if (++count > 2048) throw Error('Inference cache has too many entries.');
+      const file = contained(root, path.relative(root, path.join(directory, entry.name)));
+      if (entry.isDirectory()) await walk(file);
+      else if (entry.isFile()) {
+        const stat = await fsp.stat(file);
+        bytes += stat.size;
+        if (bytes > MAX_CACHE_BYTES) throw Error('Inference cache exceeds retention limit.');
+        hashes[path.relative(root, file).split(path.sep).join('/')] = await hashFile(file);
+      } else throw Error('Unsafe inference cache entry.');
+    }
+  }
+  await walk(root);
+  return hashes;
+}
+async function readJsonBounded(file, max = 1024 * 1024) {
+  const stat = await fsp.lstat(file);
+  if (!stat.isFile() || stat.size > max) throw Error('Invalid cache metadata.');
+  return JSON.parse(await fsp.readFile(file, 'utf8'));
+}
+async function openPreprocessingCache(root, key) {
+  const directory = contained(root, 'preprocessing');
+  const receipt = contained(root, 'preprocessing.json');
+  let reusable = false;
+  try {
+    const saved = await readJsonBounded(receipt);
+    reusable = saved.key === key &&
+      JSON.stringify(await cacheFiles(directory)) === JSON.stringify(saved.files);
+  } catch {}
+  if (!reusable) {
+    await fsp.rm(receipt, { force: true });
+    await fsp.rm(directory, { recursive: true, force: true });
+  }
+  await fsp.mkdir(directory, { recursive: true });
+  return { directory, receipt, key, reusable };
+}
+async function sealPreprocessingCache(cache) {
+  try {
+    await atomicJson(cache.receipt, { key: cache.key, files: await cacheFiles(cache.directory) });
+  } catch {
+    await fsp.rm(cache.receipt, { force: true });
+  }
+}
+async function readCachedChart(root, key, difficulty) {
+  try {
+    const saved = await readJsonBounded(contained(root, key + '.json'), MAX_CHART_BYTES + 1024 * 1024);
+    if (saved.key !== key || typeof saved.chart !== 'string' || Buffer.byteLength(saved.chart) > MAX_CHART_BYTES ||
+        saved.sha256 !== hashText(saved.chart)) return null;
+    const parts = blocks(saved.chart);
+    const name = difficulty[0].toUpperCase() + difficulty.slice(1) + 'Single';
+    return parts.has('Song') && parts.has('SyncTrack') && parts.has(name) ? parts : null;
+  } catch { return null; }
+}
+async function saveCachedChart(root, key, chart) {
+  if (Buffer.byteLength(chart) > MAX_CHART_BYTES) return;
+  await atomicJson(contained(root, key + '.json'), { key, sha256: hashText(chart), chart });
+}
 function blocks(chart) {
   const result = new Map();
   for (const match of chart.matchAll(/\[([^\]\r\n]+)\]\s*\{([^}]*)\}/g)) result.set(match[1], match[2]);
@@ -163,18 +241,38 @@ async function generate(p) {
   if (!fs.existsSync(p.audioPath)) throw Error('Input audio missing.');
   for (const difficulty of options.Difficulties) resolveGeneration(options, generator, difficulty);
   progress('verifying-model');
-  await verifyModel(p, componentFor(p.modelId, catalog));
+  const component = componentFor(p.modelId, catalog);
+  await verifyModel(p, component);
   const all = new Map();
   const workspace = contained(p.outputDirectory, 'engine-work');
   await fsp.mkdir(workspace, { recursive: true });
   const audioSha256 = crypto.createHash('sha256');
   for await (const data of fs.createReadStream(p.audioPath)) audioSha256.update(data);
   const digest = audioSha256.digest('hex');
-  const cacheDir = contained(workspace, 'cache');
+  const persistent = typeof p.cacheDirectory === 'string' && path.isAbsolute(p.cacheDirectory);
+  const cacheRoot = persistent ? path.resolve(p.cacheDirectory) : workspace;
+  await fsp.mkdir(cacheRoot, { recursive: true });
+  if (!(await fsp.lstat(cacheRoot)).isDirectory()) throw Error('Unsafe inference cache directory.');
+  const runtime = JSON.parse(await fsp.readFile(path.join(ROOT, 'node_modules', 'onnxruntime-node', 'package.json'), 'utf8')).version;
+  // Scope by source bytes, exact model catalog, pinned engine, runtime and adapter implementation.
+  // Timing and mel-table cache entries use upstream's own setting-specific keys within this scope.
+  const scope = hashText(JSON.stringify(['inference-cache-v1', PIN, engine.engineVersion, component, digest,
+    process.platform, process.arch, process.versions.node, runtime, p.ffmpegPath || 'ffmpeg',
+    await hashFile(__filename)]));
+  const cache = await openPreprocessingCache(cacheRoot, scope);
+  const cacheDir = cache.directory;
+  const charts = contained(cacheRoot, 'charts');
+  await fsp.mkdir(charts, { recursive: true });
+  if (cache.reusable) progress('Reusing verified inference preprocessing');
   const demucsSafety = require(path.join(UPSTREAM, 'electron/demucsWorkspace.cjs'));
   const demucsWorkspace = await demucsSafety.resolveDemucsWorkspace(cacheDir, digest, 'demucs_default');
   for (const [index, difficulty] of options.Difficulties.entries()) {
+    const resolved = resolveGeneration(options, generator, difficulty);
+    const chartKey = hashText(JSON.stringify([scope, options.Device, resolved, p.track.Title, p.track.Artist]));
+    let parts = await readCachedChart(charts, chartKey, difficulty);
+    if (!parts) {
     const out = contained(workspace, difficulty);
+    await fsp.rm(out, { recursive: true, force: true });
     await fsp.mkdir(out, { recursive: true });
     const job = { schemaVersion: 1, jobId: request.id + '-' + difficulty, generatorId: generator.id,
       generator, engineVersion: engine.engineVersion, audioPath: p.audioPath, audioSha256: digest,
@@ -182,7 +280,7 @@ async function generate(p) {
       demucsWorkspace, title: p.track.Title,
       metadata: { title: p.track.Title, artist: p.track.Artist, charter: 'Autochart' }, difficulty,
       hardwareMode: options.Device, sourceTransform: { kind: 'original', leadInSilenceSeconds: 0 },
-      generation: { resolved: resolveGeneration(options, generator, difficulty) },
+      generation: { resolved },
       engine: { modelsFolder: p.modelRoot }, createdAt: Date.now() };
     const jobPath = contained(out, 'job.json');
     await fsp.writeFile(jobPath, JSON.stringify(job));
@@ -201,9 +299,16 @@ async function generate(p) {
     if (result.status !== 'completed') throw Error(result.error?.message || 'Autochart did not complete.');
     const chartPath = result.chartPath;
     if (typeof chartPath !== 'string' || !path.resolve(chartPath).startsWith(path.resolve(out) + path.sep)) throw Error('Engine chart path escaped job.');
-    const parts = blocks(await fsp.readFile(chartPath, 'utf8'));
+    const safeChart = contained(out, path.relative(out, path.resolve(chartPath)));
+    const chartText = await fsp.readFile(safeChart, 'utf8');
+    parts = blocks(chartText);
+    const expectedTrack = difficulty[0].toUpperCase() + difficulty.slice(1) + 'Single';
+    if (!parts.has('Song') || !parts.has('SyncTrack') || !parts.has(expectedTrack))
+      throw Error('Engine omitted required chart sections.');
+    await sealPreprocessingCache(cache);
+    await saveCachedChart(charts, chartKey, chartText);
+    } else progress(difficulty + ': reused verified chart', index / options.Difficulties.length);
     if (!all.size) for (const name of ['Song', 'SyncTrack', 'Events']) if (parts.has(name)) all.set(name, parts.get(name));
-    else if (name === 'SyncTrack') throw Error('Missing chart timing.');
     if (all.get('SyncTrack') !== parts.get('SyncTrack')) throw Error('Difficulties have inconsistent timing; refusing to merge.');
     const name = difficulty[0].toUpperCase() + difficulty.slice(1) + 'Single';
     if (!parts.has(name)) throw Error('Engine omitted requested difficulty.');
@@ -214,7 +319,7 @@ async function generate(p) {
   all.set('Song', all.get('Song').replace(/^\s*(MusicStream|GuitarStream|BassStream|RhythmStream|DrumStream)\s*=.*$/gm, '') + '\n  MusicStream = "song.ogg"\n');
   const output = contained(p.outputDirectory, 'notes.chart');
   await fsp.writeFile(output, [...all].map(([name, body]) => `[${name}]\n{${body}}\n`).join('\n'));
-  // Keep generated packages small. Persist reports/provenance in metadata.json, not inference scratch tensors.
+  // The optional host-managed cache is separate from the publishable song.
   await fsp.rm(workspace, { recursive: true, force: true });
   return { chartPath: 'notes.chart', format: 'chart', modelRevision: p.modelRevision };
 }
@@ -240,4 +345,4 @@ async function main() {
   catch (error) { emit({ type: 'error', message: String(error.message || error), code: 'autochart_failure' }); }
 }
 if (require.main === module) main().catch(error => { process.stderr.write(error.message + '\n'); process.exitCode = 1; });
-module.exports = { contained, blocks, resolveGeneration };
+module.exports = { contained, blocks, resolveGeneration, openPreprocessingCache, sealPreprocessingCache, readCachedChart, saveCachedChart };
