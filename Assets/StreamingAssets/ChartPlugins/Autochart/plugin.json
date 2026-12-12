@@ -89,5 +89,6 @@
     }
   ],
   "SupportsEarlyAudioGeneration": true,
-  "SupportsPersistentCache": true
+  "SupportsPersistentCache": true,
+  "SupportsInlineModelSetup": true
 }

@@ -97,6 +97,15 @@ namespace YARG.RemoteLibrary
             finally { _modelOperations.Release(); }
         }
 
+        public async Task<JObject> InvokeGeneration(PluginManifest plugin, JObject parameters,
+            Action<string, double> progress, CancellationToken token)
+        {
+            // A repair or update must not replace files while inference is using them.
+            await _modelOperations.WaitAsync(token);
+            try { return await Invoke(plugin, "generate", parameters, progress, token); }
+            finally { _modelOperations.Release(); }
+        }
+
         public async Task<JObject> Invoke(PluginManifest plugin, string method, JObject parameters,
             Action<string, double> progress, CancellationToken token)
         {
