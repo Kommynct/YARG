@@ -254,18 +254,34 @@ namespace YARG.RemoteLibrary
         {
             track.Validate();
             var source = SafePath.Child(workspace, "source.mkv");
-            if (_settings.LocalVideos.TryGetValue(track.Identity, out var original))
+            var receipt = SafePath.Child(workspace, "source.receipt.json");
+            bool local = _settings.LocalVideos.TryGetValue(track.Identity, out var original);
+            if (!local && !_settings.DownloadPermissionConfirmed)
+                throw new InvalidOperationException("Download permission is required. Enable it only for videos you are authorized to download.");
+            var height = NormalizeVideoHeight(maxHeight == 0 ? _settings.VideoMaxHeight : maxHeight).ToString(CultureInfo.InvariantCulture);
+            var key = SafePath.Hash("source-v1\n" + track.Identity + "\n" + height + "\n" + (local ? Path.GetFullPath(original) : "remote"));
+            token.ThrowIfCancellationRequested();
+            if (TryReuseSource(source, receipt, key, local ? original : null))
             {
-                // User-selected files may be outside managed storage; copy bytes, never mutate the original.
-                using var input = File.OpenRead(original);
-                using var output = File.Create(source);
-                await input.CopyToAsync(output, 81920, token);
+                progress?.Invoke("Reusing verified original media", 1);
                 return source;
             }
-            if (!_settings.DownloadPermissionConfirmed)
-                throw new InvalidOperationException("Download permission is required. Enable it only for videos you are authorized to download.");
+            // An unreceipted final file must not be mistaken for an exact-video download.
+            // Leave yt-dlp's partial files available for its own resume logic.
+            File.Delete(receipt);
+            File.Delete(source);
+            if (local)
+            {
+                var temporary = SafePath.Child(workspace, "source.copy");
+                using (var input = File.OpenRead(original))
+                using (var output = File.Create(temporary))
+                    await input.CopyToAsync(output, 81920, token);
+                token.ThrowIfCancellationRequested();
+                File.Move(temporary, source);
+                SaveSourceReceipt(source, receipt, key);
+                return source;
+            }
             string resolvedId = null;
-            var height = NormalizeVideoHeight(maxHeight == 0 ? _settings.VideoMaxHeight : maxHeight).ToString(CultureInfo.InvariantCulture);
             var arguments = new List<string>
             {
                 "--ignore-config", "--no-playlist", "--progress", "--newline", "--no-warnings", "--no-simulate",
@@ -304,7 +320,29 @@ namespace YARG.RemoteLibrary
             if (resolvedId != track.VideoId) throw new InvalidDataException("Acquired media identity was not confirmed by yt-dlp.");
             if (!File.Exists(source) || new FileInfo(source).Length == 0)
                 throw new InvalidDataException("The original video was not acquired. No audio-only fallback is allowed.");
+            token.ThrowIfCancellationRequested();
+            SaveSourceReceipt(source, receipt, key);
             return source;
+        }
+
+        private static void SaveSourceReceipt(string source, string receipt, string key)
+        {
+            SafePath.AtomicJson(receipt, new JObject { ["key"] = key, ["sha256"] = SafePath.FileHash(source) });
+        }
+
+        private static bool TryReuseSource(string source, string receipt, string key, string original)
+        {
+            if (!File.Exists(source) || !File.Exists(receipt)) return false;
+            try
+            {
+                var saved = JObject.Parse(File.ReadAllText(receipt));
+                if ((string)saved["key"] != key) return false;
+                var hash = SafePath.FileHash(source);
+                return new FileInfo(source).Length > 0 && (string)saved["sha256"] == hash &&
+                    (original == null || SafePath.FileHash(original) == hash);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or Newtonsoft.Json.JsonException)
+            { return false; }
         }
 
         internal static bool TryReadDownloadProgress(string line, out string detail, out double fraction)

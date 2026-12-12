@@ -547,8 +547,7 @@ namespace YARG.RemoteLibrary
             var workspace = SafePath.Child(JobsRoot, job.Id);
             Directory.CreateDirectory(workspace); SafePath.RejectLinks(workspace);
             var package = SafePath.Child(workspace, "package");
-            if (Directory.Exists(package)) { RejectTreeLinks(package); Directory.Delete(package, true); }
-            Directory.CreateDirectory(package);
+            if (Directory.Exists(package)) RejectTreeLinks(package);
             await _downloads.WaitAsync(token);
             string video;
             try
@@ -560,9 +559,9 @@ namespace YARG.RemoteLibrary
             Transition(job, ImportStage.Preparation);
             await _mediaPreparation.WaitAsync(token);
             PreparedMedia media;
-            try { media = await _preparation.Prepare(video, package, token, (s, p) => Report(job, p, s), job.VideoMaxHeight); }
+            try { media = await PrepareCheckpoint(job, video, workspace, package, token); }
             finally { _mediaPreparation.Release(); }
-            await Generate(job, job.Options, plugin, model, package, Path.Combine(package, "song.ogg"), token);
+            await GenerateCheckpoint(job, plugin, model, workspace, package, token);
             Transition(job, ImportStage.Packaging);
             token.ThrowIfCancellationRequested();
             File.WriteAllText(SafePath.Child(package, "song.ini"),
@@ -582,6 +581,97 @@ namespace YARG.RemoteLibrary
             try { RejectTreeLinks(workspace); Directory.Delete(workspace, true); }
             catch (IOException) { /* Retain removable scratch if a tool still holds a handle. */ }
             Transition(job, ImportStage.Registration);
+        }
+
+        private static readonly string[] MediaFiles = { "song.ogg", "video.webm", "album.jpg" };
+
+        private static JObject ReadCheckpoint(string file)
+        {
+            if (!File.Exists(file)) return null;
+            try { return JObject.Parse(File.ReadAllText(file)); }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException) { return null; }
+        }
+
+        private static bool VerifyHashes(string directory, JObject hashes, IEnumerable<string> names)
+        {
+            if (hashes == null) return false;
+            try
+            {
+                return names.All(name => (string)hashes[name] == SafePath.FileHash(SafePath.Child(directory, name, true)));
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return false; }
+        }
+
+        private async Task<PreparedMedia> PrepareCheckpoint(ImportJob job, string video, string workspace, string package,
+            CancellationToken token)
+        {
+            token.ThrowIfCancellationRequested();
+            var marker = SafePath.Child(workspace, "prepared.json");
+            var sourceHash = SafePath.FileHash(video);
+            var ffmpeg = WorkerProcess.ResolveExecutable(_settings.FfmpegPath);
+            var ffprobe = WorkerProcess.ResolveExecutable(_settings.FfprobePath);
+            var encoder = new FileInfo(ffmpeg);
+            var probe = new FileInfo(ffprobe);
+            var key = SafePath.Hash("media-v1\n" + sourceHash + "\n" + AuthorizedVideoAcquisition.NormalizeVideoHeight(job.VideoMaxHeight) +
+                "\n" + ffmpeg + "\n" + encoder.Length + "\n" + encoder.LastWriteTimeUtc.Ticks +
+                "\n" + ffprobe + "\n" + probe.Length + "\n" + probe.LastWriteTimeUtc.Ticks);
+            var saved = ReadCheckpoint(marker);
+            if ((string)saved?["key"] == key && VerifyHashes(package, saved["files"] as JObject, MediaFiles))
+            {
+                var media = saved["media"]?.ToObject<PreparedMedia>();
+                if (media != null && media.DurationSeconds > 0 && media.DurationSeconds <= 7200 &&
+                    media.VideoStartMilliseconds <= 0 && media.VideoEndMilliseconds > 0 &&
+                    media.VideoEndMilliseconds <= 7201000)
+                {
+                    Report(job, 1, "Reusing verified prepared media");
+                    return media;
+                }
+            }
+            File.Delete(marker);
+            File.Delete(SafePath.Child(workspace, "generated.json"));
+            if (Directory.Exists(package)) { RejectTreeLinks(package); Directory.Delete(package, true); }
+            Directory.CreateDirectory(package);
+            var prepared = await _preparation.Prepare(video, package, token, (s, p) => Report(job, p, s), job.VideoMaxHeight);
+            token.ThrowIfCancellationRequested();
+            SafePath.AtomicJson(marker, new JObject
+            {
+                ["key"] = key,
+                ["media"] = JObject.FromObject(prepared),
+                ["files"] = JObject.FromObject(MediaFiles.ToDictionary(name => name,
+                    name => SafePath.FileHash(SafePath.Child(package, name, true))))
+            });
+            return prepared;
+        }
+
+        private async Task GenerateCheckpoint(ImportJob job, PluginManifest plugin, ChartModel model, string workspace,
+            string package, CancellationToken token)
+        {
+            var marker = SafePath.Child(workspace, "generated.json");
+            var audio = SafePath.Child(package, "song.ogg", true);
+            var chart = SafePath.Child(package, "notes.chart");
+            var key = SafePath.Hash("chart-v1\n" + job.Fingerprint + "\n" + SafePath.FileHash(audio));
+            if (!_plugins.IsTrusted(plugin)) throw new InvalidOperationException("Selected chart plugin has not been trusted.");
+            var saved = ReadCheckpoint(marker);
+            if ((string)saved?["key"] == key && VerifyHashes(package, saved["files"] as JObject, new[] { "notes.chart" }))
+            {
+                try
+                {
+                    ChartValidation.Validate(chart, job.Options);
+                    _validateChart?.Invoke(chart, job.Options);
+                    Transition(job, ImportStage.Generation);
+                    Report(job, 1, "Reusing verified generated chart");
+                    return;
+                }
+                catch (Exception ex) when (ex is IOException or InvalidDataException or UnauthorizedAccessException) { }
+            }
+            File.Delete(marker);
+            await Generate(job, job.Options, plugin, model, package, audio, token);
+            token.ThrowIfCancellationRequested();
+            SafePath.AtomicJson(marker, new JObject
+            {
+                ["key"] = key,
+                ["files"] = new JObject { ["notes.chart"] = SafePath.FileHash(chart) }
+            });
         }
 
         private async Task UpdateChart(ImportJob job, string target, PluginManifest plugin, ChartModel model, CancellationToken token)
