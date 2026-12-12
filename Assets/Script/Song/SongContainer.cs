@@ -193,11 +193,17 @@ namespace YARG.Song
                 SongCache refreshedSongCache = null;
                 var task = UniTask.RunOnThreadPool(() =>
                 {
-                    refreshedSongCache = CacheHandler.RunScan(quick,
-                        PathHelper.SongCachePath,
-                        PathHelper.BadSongsPath,
-                        SettingsManager.Settings.UseFullDirectoryForPlaylists.Value,
-                        directories);
+                    var scanGate = YARG.RemoteLibrary.LocalChartGeneration.ScanGate;
+                    scanGate.Wait();
+                    try
+                    {
+                        refreshedSongCache = CacheHandler.RunScan(quick,
+                            PathHelper.SongCachePath,
+                            PathHelper.BadSongsPath,
+                            SettingsManager.Settings.UseFullDirectoryForPlaylists.Value,
+                            directories);
+                    }
+                    finally { scanGate.Release(); }
                 });
 
                 while (task.Status == UniTaskStatus.Pending)
