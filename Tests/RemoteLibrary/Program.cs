@@ -58,6 +58,7 @@ internal static class Program
             return;
         }
         await TestPathsAndProcesses();
+        TestBundledAdapterUpdate();
         TestSearch();
         await TestSearchResponseBounds();
         await TestLinkedVideo();
@@ -91,6 +92,89 @@ internal static class Program
         }
         Console.WriteLine("All " + _passed + " assertions passed.");
     }
+    private static void TestBundledAdapterUpdate()
+    {
+        var root = Path.Combine(Root, "bundled-adapter-test");
+        var settings = new RemoteLibrarySettings
+        {
+            PluginRoot = Path.Combine(root, "plugins"),
+            ModelRoot = Path.Combine(root, "models")
+        };
+        var plugins = new ChartPlugins(settings);
+        var bundled = Path.Combine(root, "bundled");
+        Directory.CreateDirectory(bundled);
+        var manifest = new PluginManifest
+        {
+            Id = "org.yarg.autochart", Version = "0.2.0", ProtocolVersion = 1, EntryPoint = "worker.cjs",
+            Models = new[] { new ChartModel
+            {
+                Id = "test", Revision = "1", Label = "Test", License = "MIT",
+                Instruments = new[] { "five-fret-guitar" }, Difficulties = new[] { "expert" },
+                InputFormats = new[] { "audio/ogg" }, Devices = new[] { "cpu" }
+            } }
+        };
+        var manifestPath = Path.Combine(bundled, "plugin.json");
+        var workerPath = Path.Combine(bundled, "worker.cjs");
+        File.WriteAllText(manifestPath, JsonConvert.SerializeObject(manifest));
+        File.WriteAllText(workerPath, "// old fixture");
+        File.WriteAllText(Path.Combine(bundled, "LICENSE"), "fixture license");
+        plugins.SyncBundledAutochart(bundled);
+        var old = plugins.Discover().Single();
+        Check(old.Version == "0.2.0", "fresh bundled adapter installed before discovery");
+        plugins.SetTrust(old, true);
+        var runtime = Path.Combine(old.Directory, "runtime");
+        Directory.CreateDirectory(runtime);
+        Directory.CreateDirectory(settings.ModelRoot);
+        File.WriteAllText(Path.Combine(runtime, "keep"), "runtime");
+        File.WriteAllText(Path.Combine(settings.ModelRoot, "weights"), "weights");
+        manifest.Version = "0.4.1";
+        manifest.CompatibleRevisions = new[] { new CompatiblePluginRevision { Version = old.Version, Digest = old.Digest } };
+        File.WriteAllText(manifestPath, JsonConvert.SerializeObject(manifest));
+        File.WriteAllText(workerPath, "// new fixture");
+        var status = plugins.SyncBundledAutochart(bundled);
+        var next = plugins.Discover().Single();
+        Check(next.Version == "0.4.1" && status.Contains("0.2.0") &&
+            File.ReadAllText(Path.Combine(next.Directory, "worker.cjs")) == "// new fixture",
+            "known bundled adapter upgrades automatically");
+        Check(!plugins.IsTrusted(next) && File.ReadAllText(Path.Combine(runtime, "keep")) == "runtime" &&
+            File.ReadAllText(Path.Combine(settings.ModelRoot, "weights")) == "weights",
+            "upgrade preserves runtime and weights without transferring execution trust");
+        plugins.SetTrust(next, true);
+        Check(plugins.SyncBundledAutochart(bundled) == null && plugins.IsTrusted(plugins.Discover().Single()),
+            "same bundled adapter is not rewritten or disabled");
+        var names = new[] { "LICENSE", "worker.cjs", "plugin.json" };
+        var previousFiles = names.ToDictionary(name => name, name => SafePath.FileHash(Path.Combine(next.Directory, name)));
+        manifest.Version = "0.4.2";
+        manifest.CompatibleRevisions = new[] { new CompatiblePluginRevision { Version = next.Version, Digest = next.Digest } };
+        File.WriteAllText(manifestPath, JsonConvert.SerializeObject(manifest));
+        File.WriteAllText(workerPath, "// next fixture");
+        var targetDigest = SafePath.Hash(File.ReadAllText(manifestPath) + SafePath.FileHash(workerPath));
+        var receipt = Path.Combine(next.Directory, ".bundled-update.json");
+        SafePath.AtomicJson(receipt, new
+        {
+            PreviousVersion = next.Version, PreviousDigest = next.Digest,
+            PreviousFiles = previousFiles, TargetDigest = targetDigest
+        });
+        File.Copy(workerPath, Path.Combine(next.Directory, "worker.cjs"), true);
+        plugins.SyncBundledAutochart(bundled);
+        var recovered = plugins.Discover().Single();
+        Check(recovered.Digest == targetDigest && !File.Exists(receipt) && !plugins.IsTrusted(recovered),
+            "interrupted adapter replacement resumes before discovery");
+        File.AppendAllText(Path.Combine(recovered.Directory, "worker.cjs"), "\n// user modification");
+        var custom = plugins.Discover().Single();
+        manifest.Version = "0.4.3";
+        manifest.CompatibleRevisions = new[] { new CompatiblePluginRevision { Version = recovered.Version, Digest = recovered.Digest } };
+        File.WriteAllText(manifestPath, JsonConvert.SerializeObject(manifest));
+        File.WriteAllText(workerPath, "// newer fixture");
+        Check(plugins.SyncBundledAutochart(bundled).Contains("Custom adapter preserved") &&
+            plugins.Discover().Single().Digest == custom.Digest,
+            "customized adapter is not silently overwritten");
+        manifest.Version = "0.2.0";
+        File.WriteAllText(manifestPath, JsonConvert.SerializeObject(manifest));
+        Check(plugins.SyncBundledAutochart(bundled) == null && plugins.Discover().Single().Digest == custom.Digest,
+            "older app builds do not downgrade a newer installed adapter");
+    }
+
     private static async Task TestPathsAndProcesses()
     {
         Reject(() => SafePath.Child(Root, "../escape"), "path traversal rejected");

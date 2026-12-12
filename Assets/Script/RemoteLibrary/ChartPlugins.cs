@@ -23,14 +23,7 @@ namespace YARG.RemoteLibrary
             {
                 try
                 {
-                    var file = SafePath.Child(directory, "plugin.json", true);
-                    if (new FileInfo(file).Length > 1024 * 1024) throw new InvalidDataException("Manifest is too large.");
-                    var contents = File.ReadAllText(file);
-                    var manifest = JsonConvert.DeserializeObject<PluginManifest>(contents)
-                        ?? throw new InvalidDataException("Empty plugin manifest.");
-                    manifest.Directory = directory;
-                    manifest.Validate();
-                    manifest.Digest = SafePath.Hash(contents + SafePath.FileHash(SafePath.Child(directory, manifest.EntryPoint, true)));
+                    var manifest = ReadManifest(directory);
                     if (results.Any(p => p.Id == manifest.Id)) throw new InvalidDataException("Duplicate plugin id: " + manifest.Id);
                     results.Add(manifest);
                 }
@@ -38,6 +31,125 @@ namespace YARG.RemoteLibrary
             }
             return results;
         }
+        private static PluginManifest ReadManifest(string directory)
+        {
+            var file = SafePath.Child(directory, "plugin.json", true);
+            if (new FileInfo(file).Length > 1024 * 1024) throw new InvalidDataException("Manifest is too large.");
+            var contents = File.ReadAllText(file);
+            var manifest = JsonConvert.DeserializeObject<PluginManifest>(contents)
+                ?? throw new InvalidDataException("Empty plugin manifest.");
+            manifest.Directory = directory;
+            manifest.Validate();
+            manifest.Digest = SafePath.Hash(contents + SafePath.FileHash(SafePath.Child(directory, manifest.EntryPoint, true)));
+            return manifest;
+        }
+
+        private static readonly string[] AdapterFiles = { "LICENSE", "worker.cjs", "plugin.json" };
+
+        private sealed class BundledUpdate
+        {
+            public string PreviousVersion;
+            public string PreviousDigest;
+            public string TargetDigest;
+            public Dictionary<string, string> PreviousFiles;
+        }
+
+        private static bool KnownBundledPredecessor(PluginManifest bundled, string version, string digest) =>
+            version != null && digest != null &&
+            System.Version.TryParse(version, out var previous) && previous < System.Version.Parse(bundled.Version) &&
+            (bundled.CompatibleRevisions.Any(entry => entry.Version == version && entry.Digest == digest) ||
+                // The original official adapter can be upgraded, but its jobs are not declared compatible.
+                (version == "0.1.0" && digest == "0ab0d8922671a601e7c52e23beac8fddfe2908b2455aecaf617403ea69f60504"));
+
+        private static string AdapterFileHash(string directory, string name)
+        {
+            var file = SafePath.Child(directory, name);
+            if (Directory.Exists(file)) throw new InvalidDataException("Adapter file is a directory: " + name);
+            return File.Exists(file) ? SafePath.FileHash(file) : null;
+        }
+
+        // Only called before creating the import queue. Never overwrite an unknown/custom adapter.
+        // A receipt written before the first replacement permits recovery after a partial update.
+        internal string SyncBundledAutochart(string bundledDirectory)
+        {
+            if (!Directory.Exists(bundledDirectory)) return null;
+            var bundled = ReadManifest(bundledDirectory);
+            if (bundled.Id != "org.yarg.autochart" || bundled.EntryPoint != "worker.cjs")
+                throw new InvalidDataException("Unexpected bundled Autochart identity.");
+            var hashes = AdapterFiles.ToDictionary(name => name,
+                name => SafePath.FileHash(SafePath.Child(bundledDirectory, name, true)));
+            Directory.CreateDirectory(_settings.PluginRoot);
+            var destination = SafePath.Child(_settings.PluginRoot, "Autochart");
+            if (Path.GetFullPath(bundledDirectory) == destination) return null;
+            Directory.CreateDirectory(destination);
+            var receipt = SafePath.Child(destination, ".bundled-update.json");
+            var existing = AdapterFiles.ToDictionary(name => name, name => AdapterFileHash(destination, name));
+            BundledUpdate update;
+            if (File.Exists(receipt))
+            {
+                if (new FileInfo(receipt).Length > 1024 * 1024)
+                    throw new InvalidDataException("Autochart update receipt is too large.");
+                update = JsonConvert.DeserializeObject<BundledUpdate>(File.ReadAllText(receipt));
+                if (update == null || update.TargetDigest != bundled.Digest || update.PreviousFiles == null ||
+                    update.PreviousFiles.Count != AdapterFiles.Length ||
+                    AdapterFiles.Any(name => !update.PreviousFiles.ContainsKey(name)) ||
+                    (update.PreviousDigest == null
+                        ? update.PreviousVersion != null || update.PreviousFiles.Values.Any(hash => hash != null)
+                        : !KnownBundledPredecessor(bundled, update.PreviousVersion, update.PreviousDigest)) ||
+                    AdapterFiles.Any(name => existing[name] != update.PreviousFiles[name] && existing[name] != hashes[name]))
+                    throw new InvalidDataException("Interrupted Autochart update does not match the installed and bundled files. No files were replaced.");
+            }
+            else
+            {
+                PluginManifest installed = null;
+                if (existing["plugin.json"] != null || existing["worker.cjs"] != null)
+                {
+                    installed = ReadManifest(destination);
+                    if (installed.Digest == bundled.Digest) return null;
+                    if (installed.Id != bundled.Id || installed.EntryPoint != bundled.EntryPoint)
+                        return "Custom Autochart directory preserved; the bundled adapter was not installed.";
+                    if (System.Version.Parse(installed.Version) > System.Version.Parse(bundled.Version))
+                        return null;
+                    if (!KnownBundledPredecessor(bundled, installed.Version, installed.Digest))
+                        return "Installed Autochart " + installed.Version + " differs from known bundled releases. Custom adapter preserved.";
+                }
+                else if (existing["LICENSE"] != null)
+                    return "Incomplete custom Autochart directory preserved.";
+                update = new BundledUpdate
+                {
+                    PreviousVersion = installed?.Version,
+                    PreviousDigest = installed?.Digest,
+                    PreviousFiles = existing,
+                    TargetDigest = bundled.Digest
+                };
+                SafePath.AtomicJson(receipt, update);
+            }
+
+            foreach (var name in AdapterFiles)
+            {
+                if (existing[name] == hashes[name]) continue;
+                var target = SafePath.Child(destination, name);
+                var temp = SafePath.Child(destination, ".bundled-" + Guid.NewGuid().ToString("N") + ".tmp");
+                try
+                {
+                    File.Copy(SafePath.Child(bundledDirectory, name, true), temp);
+                    if (SafePath.FileHash(temp) != hashes[name])
+                        throw new InvalidDataException("Bundled adapter changed during update.");
+                    if (File.Exists(target)) File.Replace(temp, target, null);
+                    else File.Move(temp, target);
+                }
+                finally { File.Delete(temp); }
+            }
+            if (ReadManifest(destination).Digest != bundled.Digest ||
+                AdapterFiles.Any(name => AdapterFileHash(destination, name) != hashes[name]))
+                throw new InvalidDataException("Could not verify the updated Autochart adapter.");
+            File.Delete(receipt);
+            // Trust remains digest-specific; do not transfer consent to new executable code.
+            return update.PreviousVersion == null ? null :
+                "Autochart updated from " + update.PreviousVersion + " to " + bundled.Version +
+                ". Runtime and models retained. Enable the updated adapter in Manage charting plugins.";
+        }
+
         public bool IsTrusted(PluginManifest plugin)
         {
             lock (_settings.TrustedPlugins)
