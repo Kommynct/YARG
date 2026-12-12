@@ -128,7 +128,7 @@ namespace YARG.Settings.Metadata
                         });
                     }
                 }
-                Dropdown("Inference device", model.Devices, Array.IndexOf(model.Devices, settings.Generation.Device), index =>
+                Dropdown("Inference device", model.Devices.Select(device => RemoteChartingOptionsMenu.DeviceLabel(plugin, device)).ToArray(), Array.IndexOf(model.Devices, settings.Generation.Device), index =>
                 {
                     settings.Generation.Device = model.Devices[index];
                     Save();
@@ -138,6 +138,9 @@ namespace YARG.Settings.Metadata
                 if (model.AutochartOptionsVersion == 1)
                     Button("Advanced Autochart options", () =>
                         RemoteChartingOptionsMenu.EditAdvanced(settings.Generation, model, Save, () => { }));
+                else if (plugin.Id == "org.yarg.autochart")
+                    Button("Advanced options require adapter 0.3.0", () => DialogManager.Instance.ShowMessage(
+                        "Update Autochart adapter", "Stop imports, review and replace the installed plugin.json and worker.cjs with the bundled versions. Keep the runtime and model folders. Re-enable the updated adapter in Manage charting plugins. Existing imports retain their original plugin fingerprint."));
                 Button("Install or repair " + ModelLabel(model), () => InstallChartModel(runtime, plugin, model));
             }
 
@@ -328,6 +331,19 @@ namespace YARG.Settings.Metadata
         private static string Plain(string value) => (value ?? "").Replace("<", "‹").Replace(">", "›");
         private static string Format(double value) => value.ToString("0.##", System.Globalization.CultureInfo.InvariantCulture);
 
+        internal static string DeviceLabel(PluginManifest plugin, string device)
+        {
+            if (plugin.Id != "org.yarg.autochart") return device;
+            return device switch
+            {
+                "auto" => "Auto (probe WebGPU, CPU fallback)",
+                "cpu" => "CPU",
+                "webgpu" => "WebGPU (requires compatible runtime)",
+                "cuda" => "CUDA (requires compatible runtime)",
+                _ => device
+            };
+        }
+
         internal static string KnobLabel(string name) => name switch
         {
             "speed" => "Note density (sparse to dense)",
@@ -364,7 +380,11 @@ namespace YARG.Settings.Metadata
             var dialog = manager.ShowRenameDialog(title, _ => { });
             dialog.RenameAction = value =>
             {
-                if (!accept(value)) return;
+                if (!accept(value))
+                {
+                    dialog.Title.text = title + " — invalid value";
+                    return;
+                }
                 manager.ClearDialog();
                 back();
             };

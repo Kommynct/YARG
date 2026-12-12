@@ -187,8 +187,15 @@ async function generate(p) {
     const jobPath = contained(out, 'job.json');
     await fsp.writeFile(jobPath, JSON.stringify(job));
     await run(process.execPath, [path.join(UPSTREAM, 'engine/bin/autochart-engine.cjs'), 'generate', '--job', jobPath], UPSTREAM,
-      line => { try { const event = JSON.parse(line); progress(difficulty + ': ' + (event.stage || event.type) +
-        (Number.isFinite(event.progress) ? ' ' + Math.round(event.progress * 100) + '%' : ''), index / options.Difficulties.length); } catch {} },
+      line => { try {
+        const event = JSON.parse(line);
+        if (event.type === 'runtime_fallback') {
+          progress(difficulty + ': ' + String(event.from || 'GPU') + ' → CPU (runtime fallback)', index / options.Difficulties.length);
+          return;
+        }
+        if (event.type === 'stage') progress(difficulty + ': ' + (event.stage || event.type) +
+          (Number.isFinite(event.progress) ? ' ' + Math.round(event.progress * 100) + '%' : ''), index / options.Difficulties.length);
+      } catch {} },
       { AUTOCHART_FFMPEG_PATH: p.ffmpegPath || 'ffmpeg' });
     const result = JSON.parse(await fsp.readFile(contained(out, 'result.json'), 'utf8'));
     if (result.status !== 'completed') throw Error(result.error?.message || 'Autochart did not complete.');

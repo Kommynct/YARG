@@ -93,6 +93,11 @@ namespace YARG.RemoteLibrary
                     model.InputFormats == null || model.InputFormats.Length == 0 || model.Devices == null ||
                     model.Difficulties.Any(d => !new[] { "easy", "medium", "hard", "expert" }.Contains(d)))
                     throw new InvalidDataException("Incomplete model capabilities.");
+                if (model.AutochartOptionsVersion == 1 &&
+                    (model.StyleKnobs == null || model.StyleKnobs.Length > 16 ||
+                    model.StyleKnobs.Any(k => string.IsNullOrWhiteSpace(k) || k.Length > 40) ||
+                    model.StyleKnobs.Distinct().Count() != model.StyleKnobs.Length))
+                    throw new InvalidDataException("Invalid Autochart style capabilities.");
             }
         }
     }
