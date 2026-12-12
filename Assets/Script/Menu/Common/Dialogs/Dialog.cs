@@ -1,5 +1,6 @@
 // pattern: Imperative Shell
 
+using System;
 using Cysharp.Threading.Tasks;
 using TMPro;
 using UnityEngine;
@@ -26,6 +27,8 @@ namespace YARG.Menu.Dialogs
         [field: SerializeField]
         public TextMeshProUGUI Title { get; private set; }
 
+        public Action BackAction { get; set; }
+
         protected NavigationGroup NavigationGroup => _navigationGroup;
         protected Transform DialogButtonContainer => _dialogButtonContainer;
 
@@ -47,7 +50,7 @@ namespace YARG.Menu.Dialogs
                     ctx => NavigationGroup.SelectNext(ctx.IsRepeat)),
                 new NavigationScheme.Entry(MenuAction.Green, "Menu.Common.Confirm",
                     () => NavigationGroup.ConfirmSelection()),
-                new NavigationScheme.Entry(MenuAction.Red, "Menu.Common.Back", Cancel),
+                new NavigationScheme.Entry(MenuAction.Red, "Menu.Common.Back", () => (BackAction ?? Cancel)()),
             }, null);
         }
 
@@ -89,6 +92,7 @@ namespace YARG.Menu.Dialogs
 
         public virtual void ClearDialog()
         {
+            BackAction = null;
             Title.text = null;
             Title.color = MenuData.Colors.BrightText;
 

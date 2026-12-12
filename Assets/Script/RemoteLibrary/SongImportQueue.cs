@@ -238,6 +238,7 @@ namespace YARG.RemoteLibrary
             if (!_plugins.IsTrusted(plugin)) throw new InvalidOperationException("Selected chart plugin has not been trusted.");
             var model = plugin.Models.SingleOrDefault(m => m.Id == options.ModelId)
                 ?? throw new InvalidOperationException("Selected model is unavailable.");
+            options.ApplyModelDefaults(model);
             options.ValidateFor(model);
             var fingerprint = Fingerprint(track, options, plugin, model);
             lock (_gate)
@@ -324,6 +325,7 @@ namespace YARG.RemoteLibrary
             if (plugin == null || !_plugins.IsTrusted(plugin))
                 throw new InvalidOperationException("Enable the selected charting plugin first.");
             var model = plugin.Models.Single(item => item.Id == options.ModelId);
+            options.ApplyModelDefaults(model);
             options.ValidateFor(model);
             lock (_gate)
             {

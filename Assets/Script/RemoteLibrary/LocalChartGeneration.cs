@@ -268,6 +268,7 @@ namespace YARG.RemoteLibrary
                 ?? throw new InvalidOperationException("Update to an Autochart adapter supporting imported chart sync.");
             if (!plugins.IsTrusted(plugin)) throw new InvalidOperationException("Enable the selected adapter first.");
             var model = plugin.Models.Single(entry => entry.Id == options.ModelId);
+            options.ApplyModelDefaults(model);
             options.ValidateFor(model);
 
             await EditGate.WaitAsync(token);

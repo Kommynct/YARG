@@ -644,10 +644,11 @@ namespace YARG.Menu.MusicLibrary
             }
             options.Instruments = new[] { "five-fret-guitar" };
             options.Difficulties = options.Difficulties.Intersect(available).ToArray();
+            dialog.BackAction = () => manager.TryClearDialog(dialog);
             void Reopen() => ShowLocalChartOptions(song, options);
             void Button(string label, Action action) => dialog.AddNavigatableListButton(SafeDialogText(label), () =>
             {
-                manager.ClearDialog();
+                if (!manager.TryClearDialog(dialog)) return;
                 try { action(); }
                 catch (Exception ex) { ReportImportError(ex); }
             });
@@ -785,10 +786,12 @@ namespace YARG.Menu.MusicLibrary
                 SongManagerTab.ImportModels(plugin).Select(model => (Plugin: plugin, Model: model))).ToArray();
             var selected = models.FirstOrDefault(pair => pair.Plugin.Id == options.PluginId && pair.Model.Id == options.ModelId);
 
+            void Back() { if (regenerate != null) ManageRemoteSong(regenerate); }
+            dialog.BackAction = () => { if (manager.TryClearDialog(dialog)) Back(); };
             void Reopen() => ShowRemoteImportOptions(track, options, height, regenerate);
             void Button(string label, Action action) => dialog.AddNavigatableListButton(SafeDialogText(label), () =>
             {
-                manager.ClearDialog();
+                if (!manager.TryClearDialog(dialog)) return;
                 try { action(); }
                 catch (Exception ex) { ReportImportError(ex); }
             });
@@ -850,7 +853,7 @@ namespace YARG.Menu.MusicLibrary
             });
             Button("Reset to saved defaults", () => ShowRemoteImportOptions(track, _remote.Settings.Generation.Copy(),
                 regenerate?.VideoMaxHeight ?? _remote.Settings.VideoMaxHeight, regenerate));
-            Button("Cancel", () => { });
+            Button("Cancel", Back);
             dialog.SelectFirstListButton();
         }
 

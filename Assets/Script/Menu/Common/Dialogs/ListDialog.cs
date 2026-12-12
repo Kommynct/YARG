@@ -30,18 +30,19 @@ namespace YARG.Menu.Dialogs
                 {
                     button.OnClick.AddListener(() =>
                     {
+                        if (!IsOpen) return;
                         handler();
-                        DialogManager.Instance.ClearDialog();
+                        DialogManager.Instance.TryClearDialog(this);
                     });
                 }
                 else
                 {
-                    button.OnClick.AddListener(() => DialogManager.Instance.ClearDialog());
+                    button.OnClick.AddListener(() => DialogManager.Instance.TryClearDialog(this));
                 }
             }
             else if (handler != null)
             {
-                button.OnClick.AddListener(handler);
+                button.OnClick.AddListener(() => { if (IsOpen) handler(); });
             }
 
             return button;
