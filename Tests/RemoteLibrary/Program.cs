@@ -156,6 +156,7 @@ internal static class Program
             PreviousFiles = previousFiles, TargetDigest = targetDigest
         });
         File.Copy(workerPath, Path.Combine(next.Directory, "worker.cjs"), true);
+        Check(plugins.Discover().Count == 0, "partially updated adapter is not discoverable or executable");
         plugins.SyncBundledAutochart(bundled);
         var recovered = plugins.Discover().Single();
         Check(recovered.Digest == targetDigest && !File.Exists(receipt) && !plugins.IsTrusted(recovered),

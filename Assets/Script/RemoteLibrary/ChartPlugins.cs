@@ -23,6 +23,8 @@ namespace YARG.RemoteLibrary
             {
                 try
                 {
+                    if (File.Exists(SafePath.Child(directory, ".bundled-update.json")))
+                        throw new InvalidDataException("Bundled adapter update is incomplete. Restart YARG with the matching build to recover it.");
                     var manifest = ReadManifest(directory);
                     if (results.Any(p => p.Id == manifest.Id)) throw new InvalidDataException("Duplicate plugin id: " + manifest.Id);
                     results.Add(manifest);
@@ -59,7 +61,15 @@ namespace YARG.RemoteLibrary
             System.Version.TryParse(version, out var previous) && previous < System.Version.Parse(bundled.Version) &&
             (bundled.CompatibleRevisions.Any(entry => entry.Version == version && entry.Digest == digest) ||
                 // The original official adapter can be upgraded, but its jobs are not declared compatible.
-                (version == "0.1.0" && digest == "0ab0d8922671a601e7c52e23beac8fddfe2908b2455aecaf617403ea69f60504"));
+                (version == "0.1.0" && digest == "0ab0d8922671a601e7c52e23beac8fddfe2908b2455aecaf617403ea69f60504") ||
+                // Recognize intermediate official performance builds for installation migration only.
+                (version == "0.4.0" && new[]
+                {
+                    "36613d8d99d01ad1d8a8b860de561f39fde4293e1c709b7490316ffb5659e0c0",
+                    "46d5b4902568051d5047b87ac38c6260ae7e1c749dabe0bf5180b3dc06a6c7fe",
+                    "08a921042e2b80f20f5ee9e3ed891097c4f548b641ffb6dba2b3a014eb97fe08",
+                    "04dad3f1682ca2343af0049f2ecddd6c707a757994d6001a180efacff55bcef0"
+                }.Contains(digest)));
 
         private static string AdapterFileHash(string directory, string name)
         {
