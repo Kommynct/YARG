@@ -81,6 +81,12 @@ namespace YARG.Settings.Metadata
             var plugins = runtime.Plugins.Discover(diagnostics.Add);
             if (diagnostics.Count != 0) ShowChartStatus(string.Join("\n", diagnostics));
             Button("Manage charting plugins", () => ManageChartPlugins(runtime));
+            var autochart = plugins.FirstOrDefault(plugin => plugin.Id == "org.yarg.autochart");
+            if (autochart != null && !runtime.Plugins.IsTrusted(autochart))
+                Button("Enable Autochart " + autochart.Version, () => ManageChartPlugins(runtime));
+            if (!string.IsNullOrEmpty(runtime.BundledAdapterStatus))
+                Button("Bundled Autochart update status", () => DialogManager.Instance.ShowMessage(
+                    "Autochart adapter", runtime.BundledAdapterStatus));
             if (_chartOperation != null)
                 Button("Cancel model setup", () => _chartOperation?.Cancel());
 
@@ -139,8 +145,9 @@ namespace YARG.Settings.Metadata
                     Button("Advanced Autochart options", () =>
                         RemoteChartingOptionsMenu.EditAdvanced(settings.Generation, model, Save, () => { }));
                 else if (plugin.Id == "org.yarg.autochart")
-                    Button("Advanced options require adapter 0.3.0", () => DialogManager.Instance.ShowMessage(
-                        "Update Autochart adapter", "Stop imports, review and replace the installed plugin.json and worker.cjs with the bundled versions. Keep the runtime and model folders. Re-enable the updated adapter in Manage charting plugins. The exact bundled 0.2.0 revision remains compatible for retries and difficulty expansion once the new adapter is explicitly trusted."));
+                    Button("Advanced options unavailable in adapter " + plugin.Version, () => DialogManager.Instance.ShowMessage(
+                        "Autochart adapter", runtime.BundledAdapterStatus ??
+                        "Install and launch an updated YARG build. Known bundled adapters update automatically on startup; custom adapters are preserved."));
                 Button("Install or repair " + ModelLabel(model), () => InstallChartModel(runtime, plugin, model));
             }
 
@@ -203,6 +210,7 @@ namespace YARG.Settings.Metadata
             {
                 bool enabled = runtime.Plugins.IsTrusted(plugin);
                 var label = string.Join(", ", ImportModels(plugin).Select(ModelLabel));
+                if (plugin.Id == "org.yarg.autochart") label += " (adapter " + plugin.Version + ")";
                 dialog.AddListButton((enabled ? "Disable " : "Enable ") + PlainText(label == "" ? plugin.Id : label), () =>
                 {
                     manager.ClearDialog();

@@ -23,6 +23,7 @@ namespace YARG.RemoteLibrary
         private static readonly HttpClient Http = new HttpClient { Timeout = TimeSpan.FromSeconds(45) };
         public RemoteLibrarySettings Settings { get; }
         public ChartPlugins Plugins { get; }
+        public string BundledAdapterStatus { get; }
         public SongImportQueue Queue { get; }
         public IRemoteSearchProvider Search { get; }
         public AuthorizedVideoAcquisition Media { get; }
@@ -77,16 +78,14 @@ namespace YARG.RemoteLibrary
             Settings.SharedSongFolder = ResolveSharedSongFolder(_sharedSongFolderPreference);
             if (string.IsNullOrWhiteSpace(Settings.ModelRoot)) Settings.ModelRoot = Path.Combine(PathHelper.PersistentDataPath, "ChartModels");
             Directory.CreateDirectory(Settings.PluginRoot); Directory.CreateDirectory(Settings.ModelRoot);
-            // Copy only the bundled adapter. Model installation starts when an authorized import needs it.
-            var bundled = Path.Combine(PathHelper.StreamingAssetsPath, "ChartPlugins", "Autochart");
-            var destination = Path.Combine(Settings.PluginRoot, "Autochart");
-            if (!Directory.Exists(destination) && Directory.Exists(bundled))
-            {
-                Directory.CreateDirectory(destination);
-                foreach (var name in new[] { "plugin.json", "worker.cjs", "LICENSE" })
-                    File.Copy(Path.Combine(bundled, name), SafePath.Child(destination, name));
-            }
             Plugins = new ChartPlugins(Settings);
+            var bundled = Path.Combine(PathHelper.StreamingAssetsPath, "ChartPlugins", "Autochart");
+            try { BundledAdapterStatus = Plugins.SyncBundledAutochart(bundled); }
+            catch (Exception ex)
+            {
+                BundledAdapterStatus = "Bundled Autochart update failed: " + ex.Message;
+                YargLogger.LogException(ex);
+            }
             if (Settings.Generation.PluginId == "org.yarg.autochart" && Settings.Generation.ModelId == "autochart.fretformer.v1-onnx")
             {
                 var adapter = Plugins.Discover().FirstOrDefault(plugin => plugin.Id == Settings.Generation.PluginId);
