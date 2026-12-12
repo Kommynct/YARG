@@ -103,10 +103,12 @@ namespace YARG.Menu.MusicLibrary
         [SerializeField]
         private Sprite _starWhiteSprite;
         private Button _remoteStatusButton;
+        private RectTransform _importProgressBar, _importProgressFill;
 
         public override void Show(bool selected, ViewType viewType)
         {
             base.Show(selected, viewType);
+            ShowImportProgress(viewType as RemoteLibraryViewType);
 
             var scoreInfoMode = SettingsManager.Settings.HighScoreInfo.Value;
 
@@ -255,6 +257,44 @@ namespace YARG.Menu.MusicLibrary
                 _categoryText.gameObject.SetActive(true);
                 _starHeaderGroup.SetActive(false);
             }
+        }
+
+        private void ShowImportProgress(RemoteLibraryViewType remote)
+        {
+            var job = remote?.Job;
+            if (job?.ShowsProgress != true)
+            {
+                if (_importProgressBar != null) _importProgressBar.gameObject.SetActive(false);
+                return;
+            }
+
+            if (_importProgressBar == null)
+            {
+                var background = new GameObject("Import progress", typeof(RectTransform), typeof(Image), typeof(LayoutElement));
+                _importProgressBar = background.GetComponent<RectTransform>();
+                _importProgressBar.SetParent(transform, false);
+                _importProgressBar.anchorMin = Vector2.zero;
+                _importProgressBar.anchorMax = new Vector2(1, 0);
+                _importProgressBar.offsetMin = new Vector2(6, 2);
+                _importProgressBar.offsetMax = new Vector2(-6, 7);
+                background.GetComponent<LayoutElement>().ignoreLayout = true;
+                var image = background.GetComponent<Image>();
+                image.color = new Color(1, 1, 1, 0.18f);
+                image.raycastTarget = false;
+
+                var fill = new GameObject("Completed work", typeof(RectTransform), typeof(Image));
+                _importProgressFill = fill.GetComponent<RectTransform>();
+                _importProgressFill.SetParent(_importProgressBar, false);
+                _importProgressFill.anchorMin = Vector2.zero;
+                _importProgressFill.anchorMax = Vector2.one;
+                _importProgressFill.offsetMin = _importProgressFill.offsetMax = Vector2.zero;
+                var fillImage = fill.GetComponent<Image>();
+                fillImage.color = MenuData.Colors.ConfirmButton;
+                fillImage.raycastTarget = false;
+            }
+
+            _importProgressBar.gameObject.SetActive(true);
+            _importProgressFill.anchorMax = new Vector2((float)job.OverallProgress, 1);
         }
 
         private static string StarLabel(StarAmount amount) => ">" + amount.GetDisplayName() + "<";

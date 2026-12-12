@@ -60,6 +60,7 @@ internal static class Program
         await TestPathsAndProcesses();
         TestBundledAdapterUpdate();
         TestLocalChartMerge();
+        TestImportProgress();
         TestSearch();
         await TestSearchResponseBounds();
         await TestLinkedVideo();
@@ -255,6 +256,65 @@ send({type:'error',message:'unsupported'});
         song = ScanLocal();
         Check(LocalChartGeneration.HasUnverifiedProvenance(song) && LocalChartGeneration.Available(song).Length == 0,
             "external chart modification invalidates provenance and prevents destructive replacement");
+    }
+
+    private static void TestImportProgress()
+    {
+        var job = new ImportJob { Stage = ImportStage.Acquisition };
+        job.ResetProgress();
+        job.RecordProgress(ImportStage.Acquisition, 1);
+        job.Stage = ImportStage.Preparation;
+        job.RecordProgress(ImportStage.Preparation, 0.4);
+        Check(job.OverallPercent == 30, "overall progress includes acquisition and partial media preparation");
+        job.Stage = ImportStage.Generation;
+        job.RecordProgress(ImportStage.Generation, 0.5);
+        double before = job.OverallProgress;
+        job.RecordProgress(ImportStage.Preparation, 0.8);
+        Check(job.OverallProgress > before, "overlapping video preparation contributes during inference");
+        before = job.OverallProgress;
+        job.RecordProgress(ImportStage.Generation, 0.1);
+        job.RecordProgress(ImportStage.Preparation, double.NaN);
+        Check(job.OverallProgress == before, "fallback and invalid progress cannot move overall progress backwards");
+        job.RecordProgress(ImportStage.Generation, 1);
+        before = job.OverallProgress;
+        job.Stage = ImportStage.Preparation;
+        Check(job.OverallProgress == before, "finishing inference before video does not reset total progress");
+        job.RecordProgress(ImportStage.Preparation, 1);
+        job.Stage = ImportStage.Packaging;
+        Check(job.OverallPercent == 94, "packaging is below completion");
+        job.Stage = ImportStage.Registration;
+        Check(job.OverallPercent == 98, "registration is below completion");
+        job.Stage = ImportStage.Completed;
+        Check(job.OverallPercent == 100 && !job.ShowsProgress, "only registered imports reach 100 percent");
+        job.UpdateOptions = new GenerationOptions();
+        job.Stage = ImportStage.Queued;
+        job.ResetProgress();
+        Check(job.OverallPercent == 0, "new chart-only update resets progress without counting skipped media");
+        job.Stage = ImportStage.Generation;
+        job.RecordProgress(ImportStage.Generation, 0.5);
+        Check(job.OverallPercent == 47, "chart-only update allocates its progress to charting");
+        job.Stage = ImportStage.Failed;
+        Check(!job.ShowsProgress, "failed imports do not display an active progress bar");
+
+        var download = new AuthorizedVideoAcquisition.DownloadProgress();
+        double video = download.Update("Video", 1);
+        double audio = download.Update("Audio", 0.5);
+        Check(video < audio && audio < 0.95 && download.Update("Combining audio and video", 0) == 0.95,
+            "separate video and audio downloads advance a shared acquisition estimate");
+
+        var tracker = new GenerationProgress(new PluginManifest { Id = "org.yarg.autochart" },
+            new GenerationOptions { Difficulties = new[] { "easy", "hard" } });
+        double separation = tracker.Update("easy: demucs (cpu)", 0).Fraction;
+        double timing = tracker.Update("easy: timing", 0).Fraction;
+        var transcription = tracker.Update("easy: transcription 60%", 0.3);
+        Check(separation < timing && timing < transcription.Fraction && transcription.Detail == "Easy: transcription" &&
+            transcription.Fraction < 0.55, "Autochart stages advance batch progress with no duplicate percentage");
+        Check(tracker.Update("easy: transcription (cpu)", 0).Fraction == transcription.Fraction,
+            "stage labels without fractions do not reset transcription progress");
+        double first = tracker.Update("easy: completed", 0.5).Fraction;
+        double second = tracker.Update("hard: timing [cached]", 0.5).Fraction;
+        Check(first < second && tracker.Update("hard: completed", 1).Fraction < 1,
+            "cached preprocessing and additional difficulties advance before host validation");
     }
 
     private static void TestLocalChartMerge()

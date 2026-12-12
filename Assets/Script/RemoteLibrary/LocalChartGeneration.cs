@@ -293,8 +293,10 @@ namespace YARG.RemoteLibrary
                 File.WriteAllText(timingPath, timing, Utf8);
                 var audio = await PrepareAudio(folder, workspace, settings, progress, token);
                 var audioHash = SafePath.FileHash(audio);
+                progress?.Invoke("Waiting to chart", 0.05);
                 await queue.GenerateFromLocalAudio(options, plugin, model, workspace, audio, timingPath,
-                    song.Name.Original, song.Artist.Original, progress, token);
+                    song.Name.Original, song.Artist.Original, (stage, fraction) => progress?.Invoke(stage, 0.05 + 0.90 * fraction), token);
+                progress?.Invoke("Validating and saving generated difficulties", 0.95);
                 token.ThrowIfCancellationRequested();
                 if (SafePath.FileHash(audio) != audioHash)
                     throw new InvalidDataException("Audio changed during chart generation.");
