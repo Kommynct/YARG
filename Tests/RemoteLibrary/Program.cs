@@ -72,6 +72,7 @@ internal static class Program
         await MakeVideo(Path.Combine(Root, "original.mkv"));
         await TestImports(settings);
         await TestPerSongOptions(settings);
+        await TestLocalFretformerIntegration(settings);
         await TestCompatiblePluginUpgrade(settings);
         await TestImportCheckpoints(settings);
         await TestParallelAcquisition(settings);
@@ -175,6 +176,79 @@ internal static class Program
         File.WriteAllText(manifestPath, JsonConvert.SerializeObject(manifest));
         Check(plugins.SyncBundledAutochart(bundled) == null && plugins.Discover().Single().Digest == custom.Digest,
             "older app builds do not downgrade a newer installed adapter");
+    }
+
+    private static async Task TestLocalFretformerIntegration(RemoteLibrarySettings settings)
+    {
+        var isolated = JsonConvert.DeserializeObject<RemoteLibrarySettings>(JsonConvert.SerializeObject(settings));
+        isolated.StorageRoot = Path.Combine(Root, "local-generation-state");
+        isolated.PluginRoot = Path.Combine(Root, "local-generation-plugins");
+        var directory = Path.Combine(isolated.PluginRoot, "autochart");
+        Directory.CreateDirectory(directory);
+        var original = new ChartPlugins(settings).Discover().Single();
+        original.Id = "org.yarg.autochart";
+        original.SupportsImportedChartSync = true;
+        original.Models[0].Difficulties = new[] { "easy", "medium", "hard", "expert" };
+        File.WriteAllText(Path.Combine(directory, "plugin.json"), JsonConvert.SerializeObject(original));
+        File.WriteAllText(Path.Combine(directory, "worker.cjs"), @"
+const fs=require('fs'),path=require('path');let s='';process.stdin.on('data',x=>s+=x);process.stdin.on('end',()=>{
+const r=JSON.parse(s),p=r.params,send=x=>console.log(JSON.stringify({protocolVersion:1,id:r.id,...x}));
+if(r.method==='generate'){
+const timing=fs.readFileSync(p.sourceChartPath,'utf8');
+if(p.options.Seed===998){send({type:'error',message:'fixture failure'});return;}
+const notes=p.options.Difficulties.map(d=>'['+d[0].toUpperCase()+d.slice(1)+'Single]\n{\n 480 = N '+(p.options.Seed%3)+' 0\n}\n');
+fs.writeFileSync(path.join(p.outputDirectory,'notes.chart'),timing+notes.join(''));
+send({type:'result',result:{chartPath:'notes.chart'}});return;}
+send({type:'error',message:'unsupported'});
+});");
+        var plugins = new ChartPlugins(isolated);
+        var plugin = plugins.Discover().Single();
+        plugins.SetTrust(plugin, true);
+        var queue = new SongImportQueue(isolated, plugins, new AuthorizedVideoAcquisition(isolated), RemoteLibraryRuntime.ValidateChart);
+        var songs = Path.Combine(Root, "local-generation-songs");
+        var folder = Path.Combine(songs, "manual");
+        Directory.CreateDirectory(folder);
+        var chart = Path.Combine(folder, "notes.chart");
+        const string manual = "[Song]\n{\n Resolution = 480\n}\n[SyncTrack]\n{\n 0 = B 120000\n}\n[Events]\n{\n}\n[ExpertSingle]\n{\n 480 = N 4 0\n 960 = N 2 0\n}\n";
+        File.WriteAllText(chart, manual);
+        File.WriteAllText(Path.Combine(folder, "song.ini"), "[song]\nname = Manual fixture\nartist = Test\ncharter = Human\n");
+        await WorkerProcess.Run("ffmpeg", new[] { "-nostdin", "-v", "error", "-y", "-i", Path.Combine(Root, "original.mkv"),
+            "-vn", "-c:a", "libvorbis", Path.Combine(folder, "song.ogg") }, folder, null, null, Token, 60);
+        YARG.Core.Song.SongEntry ScanLocal() =>
+            CacheHandler.RunScan(false, Path.Combine(Root, Guid.NewGuid().ToString("N") + ".bin"),
+                Path.Combine(Root, "local-badsongs.txt"), false, new List<string> { songs }).Entries.Values.SelectMany(entries => entries).Single();
+        var song = ScanLocal();
+        Check(LocalChartGeneration.Available(song).SequenceEqual(new[] { "easy", "medium", "hard" }), "manual Expert song exposes all missing lower difficulties");
+        var options = new GenerationOptions { PluginId = plugin.Id, ModelId = plugin.Models[0].Id,
+            Device = "cpu", Seed = 12345, Difficulties = new[] { "easy", "hard" } };
+        var audioHash = SafePath.FileHash(Path.Combine(folder, "song.ogg"));
+        await LocalChartGeneration.Generate(song, options, queue, isolated, plugins, null, Token);
+        song = ScanLocal();
+        Check(LocalChartGeneration.Badge(song) == "[AI+] " &&
+            LocalChartGeneration.IsGenerated(song, Instrument.FiveFretGuitar, Difficulty.Easy) &&
+            !LocalChartGeneration.IsGenerated(song, Instrument.FiveFretGuitar, Difficulty.Expert),
+            "rescanned mixed chart identifies only generated difficulties");
+        Check(File.ReadAllText(chart).StartsWith(manual, StringComparison.Ordinal) &&
+            File.ReadAllText(Path.Combine(folder, ".yarg-original.chart.bak")) == manual &&
+            SafePath.FileHash(Path.Combine(folder, "song.ogg")) == audioHash,
+            "local inference preserves manual chart, original backup and audio");
+        var saved = LocalChartGeneration.SavedOptions(song, "easy");
+        saved.Seed = 12346;
+        await LocalChartGeneration.Generate(song, saved, queue, isolated, plugins, null, Token);
+        song = ScanLocal();
+        Check(LocalChartGeneration.SavedOptions(song, "easy").Seed == 12346 &&
+            LocalChartGeneration.SavedOptions(song, "hard").Seed == 12345 &&
+            File.ReadAllText(chart).StartsWith(manual, StringComparison.Ordinal),
+            "local regeneration changes only chosen generated difficulty settings");
+        var hash = SafePath.FileHash(chart);
+        saved.Seed = 998;
+        await RejectAsync(() => LocalChartGeneration.Generate(song, saved, queue, isolated, plugins, null, Token),
+            "failed local generation rejected");
+        Check(SafePath.FileHash(chart) == hash, "failed local regeneration retains existing playable chart");
+        File.AppendAllText(chart, "\n");
+        song = ScanLocal();
+        Check(LocalChartGeneration.HasUnverifiedProvenance(song) && LocalChartGeneration.Available(song).Length == 0,
+            "external chart modification invalidates provenance and prevents destructive replacement");
     }
 
     private static void TestLocalChartMerge()
