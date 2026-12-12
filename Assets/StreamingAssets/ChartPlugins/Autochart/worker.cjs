@@ -295,11 +295,58 @@ function importedTiming(resolved, sourceChart) {
 // Local derivative of the exact pinned AGPL-3.0-or-later Autochart CLI.
 // The upstream checkout remains unchanged; one derived runner lives beside it
 // so relative imports and upstream session caching retain their semantics.
+async function writeDerived(relative, contents) {
+  const file = contained(UPSTREAM, relative);
+  try { if (await fsp.readFile(file, 'utf8') === contents) return file; } catch {}
+  const temp = file + '.' + crypto.randomUUID();
+  try {
+    await fsp.writeFile(temp, contents, { flag: 'wx' });
+    await fsp.rename(temp, file);
+  } finally { await fsp.rm(temp, { force: true }); }
+  return file;
+}
+async function derivedEncoderPipeline() {
+  let pipeline = pinnedSource('engine/lib/onnx/pipeline.mjs', '85e842310f9bc6b842955fc1a634826a8ba85470');
+  const swap = (before, after) => {
+    if (pipeline.split(before).length !== 2) throw Error('Pinned encoder pipeline changed: ' + before);
+    pipeline = pipeline.replace(before, after);
+  };
+  swap('loadEncoderSessions, loadDecoderSession, generate, makeRng', 'loadEncoderSessions, loadDecoderSession, generate, makeRng, runEncoder');
+  const helper = [
+    'import { createHash } from "node:crypto";',
+    'let yargEncoderCache = null;',
+    'async function yargEncoderContext(session, mel, mask, beats, log) {',
+    '  const key = createHash("sha256").update(String(beats) + ":" + mel.length + ":" + mask.length + ":")',
+    '    .update(Buffer.from(mel.buffer, mel.byteOffset, mel.byteLength))',
+    '    .update(Buffer.from(mask.buffer, mask.byteOffset, mask.byteLength)).digest("hex");',
+    '  if (yargEncoderCache?.session === session && yargEncoderCache.key === key) {',
+    '    if (log) log("YARG encoder context reused");',
+    '    return yargEncoderCache.context;',
+    '  }',
+    '  yargEncoderCache = null;',
+    '  const context = await runEncoder(session, mel, mask, beats);',
+    '  // CPU tensors are caller-owned and immutable for independent decoder histories.',
+    '  yargEncoderCache = { session, key, context };',
+    '  return context;',
+    '}',
+    '',
+  ].join('\n');
+  swap('const VOCAB_KEYS =', helper + 'const VOCAB_KEYS =');
+  swap('    encoderSession,\n    decoderSession,', '    encoderSession,\n' +
+    '    encoderCtx: device === "cpu" && executionProvider === "cpu" && !forceSolo && process.env.YARG_AUTOCHART_ENCODER_CACHE !== "0"\n' +
+    '      ? await yargEncoderContext(encoderSession, beatMel, beatMask, nBeats, log) : null,\n    decoderSession,');
+  await writeDerived('engine/lib/onnx/.yarg-pipeline-v2.mjs',
+    '// Autochart-derived code, AGPL-3.0-or-later; upstream pin ' + PIN + '\n' + pipeline);
+  await writeDerived('engine/lib/onnx/.yarg-onnx-v2.cjs',
+    'module.exports = { ...require("./index.cjs"), ...require("./.yarg-pipeline-v2.mjs") };\n');
+}
 async function batchEnginePath() {
   const original = pinnedSource('engine/bin/autochart-engine.cjs', '804c65b1d5b26bf4c618608e6c353f0bdb8b2d3b');
   const anchor = 'async function main() {\n  const [command, ...args] = process.argv.slice(2);';
   if (original.split(anchor).length !== 2) throw Error('Pinned batch entry point changed.');
-  const modified = original.replace(anchor, 'async function main(argv) {\n  const [command, ...args] = argv;');
+  await derivedEncoderPipeline();
+  const modified = original.replace(anchor, 'async function main(argv) {\n  const [command, ...args] = argv;')
+    .replaceAll('require("../lib/onnx")', 'require("../lib/onnx/.yarg-onnx-v2.cjs")');
   const entry = modified.lastIndexOf('if (require.main === module) main().then(');
   if (entry < 0) throw Error('Pinned CLI entry point changed.');
   const runner = '// Autochart-derived code, AGPL-3.0-or-later; upstream pin ' + PIN + '\n' +
@@ -319,13 +366,7 @@ yargBatch().then(finishProcess, error => {
   return finishProcess(1);
 });
 `;
-  const file = contained(UPSTREAM, 'engine/bin/.yarg-batch-v1.cjs');
-  const temp = file + '.' + crypto.randomUUID();
-  try {
-    await fsp.writeFile(temp, runner, { flag: 'wx' });
-    await fsp.rename(temp, file);
-  } finally { await fsp.rm(temp, { force: true }); }
-  return file;
+  return writeDerived('engine/bin/.yarg-batch-v2.cjs', runner);
 }
 function startBatchEngine(script, ffmpeg) {
   const child = spawn(process.execPath, [script], { cwd: UPSTREAM, detached: false,
@@ -396,6 +437,7 @@ async function generate(p) {
   if (!fs.existsSync(p.audioPath)) throw Error('Input audio missing.');
   for (const difficulty of options.Difficulties) resolveGeneration(options, generator, difficulty);
   const all = new Map();
+  const coverage = Object.create(null);
   const workspace = contained(p.outputDirectory, 'engine-work');
   await fsp.mkdir(workspace, { recursive: true });
   const digest = await hashFile(p.audioPath);
@@ -447,6 +489,10 @@ async function generate(p) {
     let lastPartial = 0;
     const onLine = line => { try {
       const event = JSON.parse(line);
+      if (event.type === 'log' && event.message === 'YARG encoder context reused') {
+        progress(difficulty + ': reusing encoder context', index / options.Difficulties.length);
+        return;
+      }
       if (event.type === 'runtime_fallback') {
         progress(difficulty + ': ' + String(event.from || 'GPU') + ' → CPU (runtime fallback)', index / options.Difficulties.length);
         return;
@@ -475,6 +521,18 @@ async function generate(p) {
       onLine, { AUTOCHART_FFMPEG_PATH: p.ffmpegPath || 'ffmpeg' });
     const result = JSON.parse(await fsp.readFile(contained(out, 'result.json'), 'utf8'));
     if (result.status !== 'completed') throw Error(result.error?.message || 'Autochart did not complete.');
+    const metrics = result.metrics || {};
+    coverage[difficulty] = {
+      audioSeconds: metrics.timing?.audioDuration ?? null,
+      modelBeats: metrics.tokenStats?.n_beats ?? null,
+      timingBeats: metrics.timing?.nBeats ?? null,
+      tokens: metrics.tokenStats?.n_tokens ?? null,
+      provider: result.provenance?.runtime?.executionProvider ?? null,
+      chartedUntilSeconds: metrics.chartValidation?.charted_until_seconds ?? null,
+      warnings: metrics.chartValidation?.warnings || []
+    };
+    for (const warning of coverage[difficulty].warnings)
+      progress(difficulty + ': model coverage warning: ' + warning, (index + 0.98) / options.Difficulties.length);
     const chartPath = result.chartPath;
     if (typeof chartPath !== 'string' || !path.resolve(chartPath).startsWith(path.resolve(out) + path.sep)) throw Error('Engine chart path escaped job.');
     const safeChart = contained(out, path.relative(out, path.resolve(chartPath)));
@@ -485,7 +543,10 @@ async function generate(p) {
       throw Error('Engine omitted required chart sections.');
     await sealPreprocessingCache(cache);
     await saveCachedChart(charts, chartKey, chartText);
-    } else progress(difficulty + ': reused verified chart', index / options.Difficulties.length);
+    } else {
+      coverage[difficulty] = { cached: true };
+      progress(difficulty + ': reused verified chart', index / options.Difficulties.length);
+    }
     if (!all.size) for (const name of ['Song', 'SyncTrack', 'Events']) if (parts.has(name)) all.set(name, parts.get(name));
     if (all.get('SyncTrack') !== parts.get('SyncTrack')) throw Error('Difficulties have inconsistent timing; refusing to merge.');
     const name = difficulty[0].toUpperCase() + difficulty.slice(1) + 'Single';
@@ -502,7 +563,7 @@ async function generate(p) {
   await fsp.writeFile(output, [...all].map(([name, body]) => `[${name}]\n{${body}}\n`).join('\n'));
   // The optional host-managed cache is separate from the publishable song.
   await fsp.rm(workspace, { recursive: true, force: true });
-  return { chartPath: 'notes.chart', format: 'chart', modelRevision: p.modelRevision };
+  return { chartPath: 'notes.chart', format: 'chart', modelRevision: p.modelRevision, coverage };
 }
 async function dispatch(req) {
   request = req;

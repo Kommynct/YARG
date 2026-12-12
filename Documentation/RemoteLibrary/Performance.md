@@ -61,3 +61,11 @@ Charting settings now include Compatible VP8 (default), Native VP9/AV1, and Nati
 Hardware mode attempts H.264 VA-API on Linux render devices (AMD first) when conversion is necessary and gameplay is inactive. It emits an actual MP4, checks stream format/timing, and falls back to the existing CPU VP8 path if the device or codec fails. No AMD AV1 or VP9 encoding capability is assumed. New jobs snapshot the selected mode; old media checkpoints and VP8 manifests remain valid. File manifests explicitly allow only video.webm or video.mp4.
 
 Host fixture checks establish original-frame parity for native remux, not player playback or actual AMD performance. Retain Compatible VP8 for unverified devices.
+
+## Encoder context and local regeneration
+
+Adapter 0.6.0 derives a separate batch pipeline from the verified pinned Autochart sources. CPU batches retain one encoder context keyed by exact beat-mel/mask bytes and encoder session identity. Decoder histories remain independent, with native difficulty tokens and unchanged sampling. Forced-solo and non-CPU paths do not use this optimization. `YARG_AUTOCHART_ENCODER_CACHE=0` disables it. The benchmark requires three observed reuses in a four-difficulty batch and byte-identical charts against both the prior adapter and a reuse-disabled control.
+
+Local difficulty edits now pass a content-addressed, managed inference cache instead of discarding all preprocessing. The cache is limited to 1 GiB and eight audio identities; adapter keys still include engine, model, runtime, audio and timing inputs. Updated executable trust remains digest-specific and the known 0.5.0 adapter upgrades automatically without redownloading installed models. Its old caches may need one cold regeneration because the worker digest changed.
+
+The real benchmark accepts `--long-songs` (120, 240 and 480 second repeated procedural fixtures) and `--gpu-probe` (explicit WebGPU, actual provider in coverage). Records include model token/beat counts, source duration and any upstream length warnings. These are timing fixtures, not evidence of chart quality on real music. The current model's 1,280-beat/8,192-token bounds remain; do not report an incomplete model output as full-song coverage.
