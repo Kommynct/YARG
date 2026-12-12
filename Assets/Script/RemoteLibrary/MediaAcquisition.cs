@@ -369,20 +369,58 @@ namespace YARG.RemoteLibrary
             var height = AuthorizedVideoAcquisition.NormalizeVideoHeight(maxHeight == 0 ? _settings.VideoMaxHeight : maxHeight);
             // Pad delayed audio to the source timeline origin. Normalize video timestamps separately,
             // then preserve its original delay through YARG's native video_start_time metadata.
-            await WorkerProcess.Run(_settings.FfmpegPath, new[]
+            var audioPath = SafePath.Child(output, "song.ogg");
+            var videoPath = SafePath.Child(output, "video.webm");
+            var common = new[]
             {
-                "-nostdin", "-hide_banner", "-loglevel", "error", "-nostats", "-progress", "pipe:1", "-filter_threads", "1", "-threads", "2", "-y", "-i", original,
-                "-map", "0:a:0", "-vn", "-af", "aresample=async=1:first_pts=0", "-c:a", "libvorbis", "-q:a", "5", SafePath.Child(output, "song.ogg"),
-                "-map", "0:V:0", "-an", "-c:v", "libvpx", "-crf", "10", "-b:v", height > 1080 ? "8M" : "4M", "-deadline", "good", "-cpu-used", "4",
-                // Keep the original moving visuals, frame rate and display aspect ratio.
-                // Bound texture/encoding cost on Linux; never enlarge smaller sources.
-                "-vf", $"setpts=PTS-STARTPTS,scale=w='trunc(iw*sar*min(1,{height}/ih)/2)*2':h='trunc(ih*min(1,{height}/ih)/2)*2',setsar=1", "-threads", "2",
-                SafePath.Child(output, "video.webm")
-            }, output, null, line =>
+                "-nostdin", "-hide_banner", "-loglevel", "error", "-nostats", "-progress", "pipe:1",
+                "-filter_threads", "1", "-threads", "2", "-y", "-i", original,
+                "-map", "0:a:0", "-vn", "-af", "aresample=async=1:first_pts=0", "-c:a", "libvorbis", "-q:a", "5", audioPath,
+                "-map", "0:V:0", "-an"
+            };
+            var encode = new[]
             {
-                if (line.StartsWith("out_time_us=", StringComparison.Ordinal) && long.TryParse(line.Substring(12), out var time))
-                    progress?.Invoke("Preparing audio and video", Math.Max(0, Math.Min(1, time / (duration * 1000000))));
-            }, token, 7200, background: true, limitCpu: true, mediaWorker: true);
+                "-c:v", "libvpx", "-crf", "10", "-b:v", height > 1080 ? "8M" : "4M", "-deadline", "good", "-cpu-used", "4",
+                "-vf", $"setpts=PTS-STARTPTS,scale=w='trunc(iw*sar*min(1,{height}/ih)/2)*2':h='trunc(ih*min(1,{height}/ih)/2)*2',setsar=1",
+                "-threads", "2"
+            };
+            Task Convert(bool copy) => WorkerProcess.Run(_settings.FfmpegPath,
+                common.Concat(copy ? new[] { "-c:v", "copy", "-avoid_negative_ts", "make_zero" } : encode).Append(videoPath),
+                output, null, line =>
+                {
+                    if (line.StartsWith("out_time_us=", StringComparison.Ordinal) && long.TryParse(line.Substring(12), out var time))
+                        progress?.Invoke(copy ? "Copying video and preparing audio" : "Preparing audio and video",
+                            Math.Max(0, Math.Min(1, time / (duration * 1000000))));
+                }, token, 7200, background: true, limitCpu: true, mediaWorker: true);
+
+            // Retain the known native VP8 format and only bypass encoding when no spatial or timestamp conversion is needed.
+            var copyVideo = (string)videoStream["codec_name"] == "vp8" &&
+                (string)videoStream["pix_fmt"] == "yuv420p" && (string)videoStream["sample_aspect_ratio"] == "1:1" &&
+                (string)videoStream["time_base"] == "1/1000" &&
+                (int?)videoStream["width"] is int w && w > 0 && w % 2 == 0 &&
+                (int?)videoStream["height"] is int h && h > 0 && h <= height && h % 2 == 0 &&
+                videoStream["tags"]?["rotate"] == null && videoStream["side_data_list"] == null;
+            if (copyVideo)
+            {
+                try
+                {
+                    await Convert(true);
+                    // Stream copying does not decode the source. Verify the resulting video before publication.
+                    progress?.Invoke("Validating copied video", 0);
+                    await WorkerProcess.Run(_settings.FfmpegPath, new[]
+                    {
+                        "-nostdin", "-hide_banner", "-loglevel", "error", "-xerror", "-threads", "2", "-i", videoPath,
+                        "-map", "0:V:0", "-an", "-f", "null", "-"
+                    }, output, null, null, token, 7200, background: true, limitCpu: true, mediaWorker: true);
+                }
+                catch (IOException)
+                {
+                    token.ThrowIfCancellationRequested();
+                    progress?.Invoke("Video copy failed; encoding compatible video", 0);
+                    await Convert(false);
+                }
+            }
+            else await Convert(false);
             await WorkerProcess.Run(_settings.FfmpegPath, new[]
             {
                 "-nostdin", "-hide_banner", "-loglevel", "error", "-y", "-i", original,
