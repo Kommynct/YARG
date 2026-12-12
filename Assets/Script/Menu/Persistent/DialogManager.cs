@@ -266,6 +266,21 @@ namespace YARG.Menu.Persistent
             return dialog;
         }
 
+        public bool TryClearDialog(Dialog dialog)
+        {
+            if (dialog == null || _currentDialog != dialog) return false;
+            ClearDialog();
+            return true;
+        }
+
+        public void BackCurrentDialog()
+        {
+            if (_currentDialog == null) return;
+            var back = _currentDialog.BackAction;
+            if (back != null) back();
+            else ClearDialog();
+        }
+
         /// <summary>
         /// Destroys the currently-displayed dialog.
         /// </summary>
@@ -288,8 +303,10 @@ namespace YARG.Menu.Persistent
         /// </summary>
         public void SubmitAndClearDialog()
         {
-            _currentDialog.Submit();
-            ClearDialog();
+            var dialog = _currentDialog;
+            if (dialog == null) return;
+            dialog.Submit();
+            TryClearDialog(dialog);
         }
 
         /// <summary>

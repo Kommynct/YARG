@@ -143,7 +143,8 @@ namespace YARG.Settings.Metadata
                     RemoteChartingOptionsMenu.EditSeed(settings.Generation, Save, () => { }));
                 if (model.AutochartOptionsVersion == 1)
                     Button("Advanced Autochart options", () =>
-                        RemoteChartingOptionsMenu.EditAdvanced(settings.Generation, model, Save, () => { }));
+                        RemoteChartingOptionsMenu.EditAdvanced(settings.Generation, model, runtime.Save,
+                            () => SettingsMenu.Instance.RefreshSettingsKeepPosition()));
                 else if (plugin.Id == "org.yarg.autochart")
                     Button("Advanced options unavailable in adapter " + plugin.Version, () => DialogManager.Instance.ShowMessage(
                         "Autochart adapter", runtime.BundledAdapterStatus ??
@@ -374,11 +375,11 @@ namespace YARG.Settings.Metadata
                 int index = i;
                 dialog.AddNavigatableListButton(Plain(labels[i]), () =>
                 {
-                    manager.ClearDialog();
-                    select(index);
+                    if (manager.TryClearDialog(dialog)) select(index);
                 });
             }
-            dialog.AddNavigatableListButton("Back", () => { manager.ClearDialog(); back(); });
+            dialog.BackAction = () => { if (manager.TryClearDialog(dialog)) back(); };
+            dialog.AddNavigatableListButton("Back", () => dialog.BackAction());
             dialog.SelectFirstListButton();
         }
 
@@ -393,11 +394,11 @@ namespace YARG.Settings.Metadata
                     dialog.Title.text = title + " — invalid value";
                     return;
                 }
-                manager.ClearDialog();
-                back();
+                if (manager.TryClearDialog(dialog)) back();
             };
             dialog.ClearButtons();
-            dialog.AddDialogButton("Menu.Common.Cancel", MenuData.Colors.CancelButton, () => { manager.ClearDialog(); back(); });
+            dialog.BackAction = () => { if (manager.TryClearDialog(dialog)) back(); };
+            dialog.AddDialogButton("Menu.Common.Cancel", MenuData.Colors.CancelButton, () => dialog.BackAction());
             dialog.AddDialogButton("Menu.Common.Confirm", MenuData.Colors.ConfirmButton, dialog.Submit);
         }
 
@@ -428,6 +429,7 @@ namespace YARG.Settings.Metadata
             var current = options.Autochart ?? new AutochartGenerationOptions();
             var dialog = manager.ShowList("Autochart generation options");
             dialog.ClearButtons();
+            dialog.BackAction = () => { if (manager.TryClearDialog(dialog)) back(); };
 
             void Reopen() => EditAdvanced(options, model, changed, back);
             void Apply(Action<AutochartGenerationOptions> edit)
@@ -441,7 +443,7 @@ namespace YARG.Settings.Metadata
             }
             void Button(string label, Action action)
             {
-                dialog.AddNavigatableListButton(Plain(label), () => { manager.ClearDialog(); action(); });
+                dialog.AddNavigatableListButton(Plain(label), () => { if (manager.TryClearDialog(dialog)) action(); });
             }
             void Number(string caption, double value, double[] choices, Action<AutochartGenerationOptions, double> set)
             {
@@ -471,7 +473,7 @@ namespace YARG.Settings.Metadata
                     }, Reopen));
             }
             Button("Sampling preset (Tight / Standard / Wild)", () =>
-                Choose("Sampling preset", new[] { "Tight (0.90 / 0.95)", "Standard (0.95 / 0.98)", "Wild (1.00 / 1.00)" },
+                Choose("Sampling preset", new[] { "Tight (0.90 / 0.95)", "Standard (default: 0.95 / 0.98)", "Wild (1.00 / 1.00)" },
                     index => Apply(next =>
                     {
                         next.Temperature = new[] { 0.9, 0.95, 1.0 }[index];

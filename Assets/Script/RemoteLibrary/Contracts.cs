@@ -137,6 +137,11 @@ namespace YARG.RemoteLibrary
             return copy;
         }
 
+        internal void ApplyModelDefaults(ChartModel model)
+        {
+            if (model.AutochartOptionsVersion == 1) Autochart ??= new AutochartGenerationOptions();
+        }
+
         public void ValidateFor(ChartModel model)
         {
             if (Instruments == null || Instruments.Length == 0 || Difficulties == null || Difficulties.Length == 0 ||
@@ -161,8 +166,8 @@ namespace YARG.RemoteLibrary
 
     public sealed class AutochartGenerationOptions
     {
-        public double Temperature = 0.9;
-        public double TopP = 0.95;
+        public double Temperature = 0.95;
+        public double TopP = 0.98;
         public double GuidanceScale = 2.5;
         public bool TimingSmoothing = true;
         public bool Solos = true;

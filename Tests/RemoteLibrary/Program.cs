@@ -209,14 +209,20 @@ send({type:'error',message:'unsupported'});
         var folder = Path.Combine(songs, "manual");
         Directory.CreateDirectory(folder);
         var chart = Path.Combine(folder, "notes.chart");
-        const string manual = "[Song]\n{\n Resolution = 480\n}\n[SyncTrack]\n{\n 0 = B 120000\n}\n[Events]\n{\n}\n[ExpertSingle]\n{\n 480 = N 4 0\n 960 = N 2 0\n}\n";
+        const string manual = "[Song]\n{\n Resolution = 480\n}\n[SyncTrack]\n{\n 0 = B 120000\n}\n[Events]\n{\n}\n[ExpertSingle]\n{\n 480 = N 4 0\n 960 = N 2 0\n 1440 = N 1 0\n 1920 = N 3 0\n 2400 = N 0 0\n}\n";
         File.WriteAllText(chart, manual);
-        File.WriteAllText(Path.Combine(folder, "song.ini"), "[song]\nname = Manual fixture\nartist = Test\ncharter = Human\n");
+        File.WriteAllText(Path.Combine(folder, "song.ini"), "[song]\nname = Manual fixture\nartist = Test\ncharter = Human\nsong_length = 8000\n");
         await WorkerProcess.Run("ffmpeg", new[] { "-nostdin", "-v", "error", "-y", "-i", Path.Combine(Root, "original.mkv"),
             "-vn", "-c:a", "libvorbis", Path.Combine(folder, "song.ogg") }, folder, null, null, Token, 60);
-        YARG.Core.Song.SongEntry ScanLocal() =>
-            CacheHandler.RunScan(false, Path.Combine(Root, Guid.NewGuid().ToString("N") + ".bin"),
-                Path.Combine(Root, "local-badsongs.txt"), false, new List<string> { songs }).Entries.Values.SelectMany(entries => entries).Single();
+        YARG.Core.Song.SongEntry ScanLocal()
+        {
+            var badSongs = Path.Combine(Root, "local-badsongs.txt");
+            var entries = CacheHandler.RunScan(false, Path.Combine(Root, Guid.NewGuid().ToString("N") + ".bin"),
+                badSongs, false, new List<string> { songs }).Entries.Values.SelectMany(group => group).ToArray();
+            if (entries.Length != 1) throw new InvalidDataException("Local scan returned " + entries.Length + " songs. " +
+                (File.Exists(badSongs) ? File.ReadAllText(badSongs) : "No bad-song report."));
+            return entries[0];
+        }
         var song = ScanLocal();
         Check(LocalChartGeneration.Available(song).SequenceEqual(new[] { "easy", "medium", "hard" }), "manual Expert song exposes all missing lower difficulties");
         var options = new GenerationOptions { PluginId = plugin.Id, ModelId = plugin.Models[0].Id,
@@ -811,6 +817,7 @@ send({type:'error',message:'unsupported'});
                 "per-song options are detached, persisted and never modify defaults");
             Check(JObject.FromObject(new GenerationOptions())["Autochart"] == null, "legacy default generation serialization remains unchanged");
             options.Autochart = new AutochartGenerationOptions();
+            Check(options.Autochart.Temperature == 0.95 && options.Autochart.TopP == 0.98, "default sampling matches pinned upstream Standard preset");
             Reject(() => options.ValidateFor(model), "advanced options require declared plugin support");
             model.AutochartOptionsVersion = 1;
             model.StyleKnobs = new[] { "speed" };
