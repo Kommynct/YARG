@@ -77,6 +77,7 @@ namespace YARG.RemoteLibrary
         public string EntryPoint = "";
         public bool SupportsRuntimeInstall;
         public bool SupportsAutomaticModelInstall;
+        public bool SupportsEarlyAudioGeneration;
         [JsonIgnore] public bool CanInstallModelOnDemand => SupportsRuntimeInstall || SupportsAutomaticModelInstall;
         public ChartModel[] Models = Array.Empty<ChartModel>();
         public CompatiblePluginRevision[] CompatibleRevisions = Array.Empty<CompatiblePluginRevision>();

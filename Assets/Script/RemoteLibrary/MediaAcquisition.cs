@@ -388,7 +388,7 @@ namespace YARG.RemoteLibrary
         private readonly RemoteLibrarySettings _settings;
         public MediaPreparation(RemoteLibrarySettings settings) { _settings = settings; }
         public async Task<PreparedMedia> Prepare(string original, string output, CancellationToken token,
-            Action<string, double> progress = null, int maxHeight = 0)
+            Action<string, double> progress = null, int maxHeight = 0, Action audioReady = null)
         {
             var json = await WorkerProcess.Run(_settings.FfprobePath, new[]
             {
@@ -412,10 +412,22 @@ namespace YARG.RemoteLibrary
             var common = new[]
             {
                 "-nostdin", "-hide_banner", "-loglevel", "error", "-nostats", "-progress", "pipe:1",
-                "-filter_threads", "1", "-threads", "2", "-y", "-i", original,
-                "-map", "0:a:0", "-vn", "-af", "aresample=async=1:first_pts=0", "-c:a", "libvorbis", "-q:a", "5", audioPath,
-                "-map", "0:V:0", "-an"
+                "-filter_threads", "1", "-threads", "2", "-y", "-i", original
             };
+            var audioArguments = new[] { "-map", "0:a:0", "-vn", "-af", "aresample=async=1:first_pts=0",
+                "-c:a", "libvorbis", "-q:a", "5", audioPath };
+            var videoArguments = new[] { "-map", "0:V:0", "-an" };
+            // A plugin which explicitly supports early audio may begin charting while video is encoded.
+            if (audioReady != null)
+            {
+                progress?.Invoke("Preparing audio", 0);
+                await WorkerProcess.Run(_settings.FfmpegPath, common.Concat(audioArguments), output, null, null, token,
+                    7200, background: true, limitCpu: true, mediaWorker: true);
+                token.ThrowIfCancellationRequested();
+                audioReady();
+            }
+            var videoInput = audioReady == null ? common.Concat(audioArguments).Concat(videoArguments) :
+                common.Concat(videoArguments);
             var encode = new[]
             {
                 "-c:v", "libvpx", "-crf", "10", "-b:v", height > 1080 ? "8M" : "4M", "-deadline", "good", "-cpu-used", "4",
@@ -423,7 +435,7 @@ namespace YARG.RemoteLibrary
                 "-threads", "2"
             };
             Task Convert(bool copy) => WorkerProcess.Run(_settings.FfmpegPath,
-                common.Concat(copy ? new[] { "-c:v", "copy", "-avoid_negative_ts", "make_zero" } : encode).Append(videoPath),
+                videoInput.Concat(copy ? new[] { "-c:v", "copy", "-avoid_negative_ts", "make_zero" } : encode).Append(videoPath),
                 output, null, line =>
                 {
                     if (line.StartsWith("out_time_us=", StringComparison.Ordinal) && long.TryParse(line.Substring(12), out var time))
