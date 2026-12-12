@@ -659,7 +659,7 @@ namespace YARG.RemoteLibrary
                 _plugins.Invoke(plugin, "generate", request, (stage, fraction) => Report(job, fraction, stage), runToken);
 
             if (!model.Devices.Contains("cpu") || selectedDevice == "cpu") return await Start(token);
-            if (selectedDevice == "auto" || _prioritizeGameplay?.Invoke() == true)
+            if (_prioritizeGameplay?.Invoke() == true)
             {
                 workerOptions[nameof(GenerationOptions.Device)] = "cpu";
                 return await Start(token);
