@@ -133,6 +133,11 @@ namespace YARG.Settings.Metadata
                     settings.Generation.Device = model.Devices[index];
                     Save();
                 });
+                Button("Chart seed: " + settings.Generation.Seed, () =>
+                    RemoteChartingOptionsMenu.EditSeed(settings.Generation, Save, () => { }));
+                if (model.AutochartOptionsVersion == 1)
+                    Button("Advanced Autochart options", () =>
+                        RemoteChartingOptionsMenu.EditAdvanced(settings.Generation, model, Save, () => { }));
                 Button("Install or repair " + ModelLabel(model), () => InstallChartModel(runtime, plugin, model));
             }
 
@@ -181,7 +186,7 @@ namespace YARG.Settings.Metadata
 
         private static string ModelLabel(ChartModel model) => string.IsNullOrWhiteSpace(model.Label) ? model.Id : model.Label;
 
-        private static IEnumerable<ChartModel> ImportModels(PluginManifest plugin) =>
+        internal static IEnumerable<ChartModel> ImportModels(PluginManifest plugin) =>
             plugin.Models.Where(model => model.InputFormats.Contains("audio/ogg") &&
                 (plugin.Id != "org.yarg.autochart" || model.Id != "autochart.fretformer.v1-onnx"));
 
@@ -317,4 +322,164 @@ namespace YARG.Settings.Metadata
 
         private static string PlainText(string value) => (value ?? "").Replace("<", "‹").Replace(">", "›");
     }
+
+    internal static class RemoteChartingOptionsMenu
+    {
+        private static string Plain(string value) => (value ?? "").Replace("<", "‹").Replace(">", "›");
+        private static string Format(double value) => value.ToString("0.##", System.Globalization.CultureInfo.InvariantCulture);
+
+        internal static string KnobLabel(string name) => name switch
+        {
+            "speed" => "Note density (sparse to dense)",
+            "chords" => "Chord share (singles to chords)",
+            "movement" => "Fret movement (narrow to wide)",
+            "hopos" => "HOPOs (strums to HOPOs)",
+            "taps" => "Taps (none to many)",
+            "technique" => "Technique (plain to taps)",
+            "repetition" => "Riff repetition (varied to repeated)",
+            _ => name
+        };
+
+        internal static void Choose(string title, string[] labels, Action<int> select, Action back)
+        {
+            var manager = DialogManager.Instance;
+            var dialog = manager.ShowList(Plain(title));
+            dialog.ClearButtons();
+            for (int i = 0; i < labels.Length; i++)
+            {
+                int index = i;
+                dialog.AddNavigatableListButton(Plain(labels[i]), () =>
+                {
+                    manager.ClearDialog();
+                    select(index);
+                });
+            }
+            dialog.AddNavigatableListButton("Back", () => { manager.ClearDialog(); back(); });
+            dialog.SelectFirstListButton();
+        }
+
+        private static void EnterValue(string title, Func<string, bool> accept, Action back)
+        {
+            var manager = DialogManager.Instance;
+            var dialog = manager.ShowRenameDialog(title, _ => { });
+            dialog.RenameAction = value =>
+            {
+                if (!accept(value)) return;
+                manager.ClearDialog();
+                back();
+            };
+            dialog.ClearButtons();
+            dialog.AddDialogButton("Menu.Common.Cancel", MenuData.Colors.CancelButton, () => { manager.ClearDialog(); back(); });
+            dialog.AddDialogButton("Menu.Common.Confirm", MenuData.Colors.ConfirmButton, dialog.Submit);
+        }
+
+        internal static void EditSeed(GenerationOptions options, Action changed, Action back)
+        {
+            Choose("Chart seed: " + options.Seed, new[] { "Enter fixed seed", "Generate new fixed seed", "Reset to 12345" }, index =>
+            {
+                if (index == 0)
+                {
+                    EnterValue("Seed (0–2147483646)", value =>
+                    {
+                        if (!int.TryParse(value, out int seed) || seed < 0 || seed >= int.MaxValue) return false;
+                        options.Seed = seed;
+                        return true;
+                    }, () => { changed(); back(); });
+                    return;
+                }
+                options.Seed = index == 1 ? new System.Random().Next(1, int.MaxValue) : 12345;
+                changed();
+                back();
+            }, back);
+        }
+
+        internal static void EditAdvanced(GenerationOptions options, ChartModel model, Action changed, Action back)
+        {
+            if (model.AutochartOptionsVersion != 1) { back(); return; }
+            var manager = DialogManager.Instance;
+            var current = options.Autochart ?? new AutochartGenerationOptions();
+            var dialog = manager.ShowList("Autochart generation options");
+            dialog.ClearButtons();
+
+            void Reopen() => EditAdvanced(options, model, changed, back);
+            void Apply(Action<AutochartGenerationOptions> edit)
+            {
+                var next = current.Copy();
+                edit(next);
+                next.ValidateFor(model);
+                options.Autochart = next;
+                changed();
+                Reopen();
+            }
+            void Button(string label, Action action)
+            {
+                dialog.AddNavigatableListButton(Plain(label), () => { manager.ClearDialog(); action(); });
+            }
+            void Number(string caption, double value, double[] choices, Action<AutochartGenerationOptions, double> set)
+            {
+                Button(caption + ": " + Format(value), () =>
+                    Choose(caption, choices.Select(Format).Append("Enter custom value").ToArray(), index =>
+                    {
+                        if (index < choices.Length) { Apply(next => set(next, choices[index])); return; }
+                        AutochartGenerationOptions edited = null;
+                        EnterValue(caption + " (" + Format(choices.First()) + "–" + Format(choices.Last()) + ")", input =>
+                        {
+                            if (!double.TryParse(input, System.Globalization.NumberStyles.Float,
+                                System.Globalization.CultureInfo.InvariantCulture, out double number) ||
+                                !(number >= choices.First() && number <= choices.Last())) return false;
+                            edited = current.Copy();
+                            set(edited, number);
+                            return true;
+                        }, () =>
+                        {
+                            if (edited != null)
+                            {
+                                edited.ValidateFor(model);
+                                options.Autochart = edited;
+                                changed();
+                            }
+                            Reopen();
+                        });
+                    }, Reopen));
+            }
+            Button("Sampling preset (Tight / Standard / Wild)", () =>
+                Choose("Sampling preset", new[] { "Tight (0.90 / 0.95)", "Standard (0.95 / 0.98)", "Wild (1.00 / 1.00)" },
+                    index => Apply(next =>
+                    {
+                        next.Temperature = new[] { 0.9, 0.95, 1.0 }[index];
+                        next.TopP = new[] { 0.95, 0.98, 1.0 }[index];
+                    }), Reopen));
+            Number("Temperature", current.Temperature, new[] { 0.05, 0.25, 0.5, 0.75, 0.9, 0.95, 1.0, 1.25, 1.5, 2.0 }, (next, value) => next.Temperature = value);
+            Number("Top-p", current.TopP, new[] { 0.01, 0.1, 0.25, 0.5, 0.75, 0.9, 0.95, 0.98, 1.0 }, (next, value) => next.TopP = value);
+            foreach (var knob in model.StyleKnobs)
+            {
+                var value = current.Knobs.TryGetValue(knob, out var bin) ? bin.ToString() : "Auto";
+                Button(KnobLabel(knob) + ": " + value, () =>
+                    Choose(KnobLabel(knob), new[] { "Auto", "0 (lowest)", "1", "2", "3", "4", "5", "6 (highest)" },
+                        index => Apply(next =>
+                        {
+                            if (index == 0) next.Knobs.Remove(knob);
+                            else next.Knobs[knob] = index - 1;
+                        }), Reopen));
+            }
+            Number("Style guidance strength", current.GuidanceScale, new[] { 1.0, 1.5, 2.0, 2.5, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0 }, (next, value) => next.GuidanceScale = value);
+            Button("Timing smoothing: " + (current.TimingSmoothing ? "On" : "Off"), () =>
+                Apply(next => next.TimingSmoothing = !next.TimingSmoothing));
+            if (model.SupportsSoloMarkers)
+            {
+                Button("Solo markers: " + (current.Solos ? "On" : "Off"), () => Apply(next =>
+                {
+                    next.Solos = !next.Solos;
+                    if (!next.Solos) next.ForceSolo = false;
+                }));
+                if (current.Solos)
+                    Button("Force a solo (may increase generation time): " + (current.ForceSolo ? "On" : "Off"), () =>
+                        Apply(next => next.ForceSolo = !next.ForceSolo));
+            }
+            Button("Reset Autochart options", () => { options.Autochart = null; changed(); Reopen(); });
+            Button("Back", back);
+            dialog.SelectFirstListButton();
+        }
+    }
+
 }
