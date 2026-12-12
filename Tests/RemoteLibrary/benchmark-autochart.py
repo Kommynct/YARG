@@ -77,7 +77,7 @@ def main():
         audio = plugin / "runtime/autochart/fixtures/demo/autochart-demo-30s.wav"
         assert audio.is_file(), "Pinned procedural fixture missing"
         difficulties = ["easy", "medium", "hard", "expert"]
-        def generate(label, implementation, requested, cache=None, batch=False):
+        def generate(label, implementation, requested, cache=None, batch=False, source=None):
             worker.write_bytes(implementation)
             directory = root / label
             directory.mkdir()
@@ -88,6 +88,10 @@ def main():
                                   "Device": "cpu", "Seed": 12345},
                       "track": {"Provider": "youtube-music", "VideoId": "Benchmark01",
                                 "Title": "Pinned demo", "Artist": "Procedural fixture"}}
+            if source is not None:
+                timing = directory / "source-timing.chart"
+                timing.write_bytes(source)
+                params["sourceChartPath"] = str(timing)
             if cache is not None:
                 params["cacheDirectory"] = str(cache)
             result = invoke(worker, "generate", params, label, records, batch=batch)
@@ -121,6 +125,15 @@ def main():
             assert part(hard, "HardSingle") == part(reference, "HardSingle")
             assert part(hard, "SyncTrack") == part(reference, "SyncTrack")
             print("Real model chart equality and expansion timing passed.", flush=True)
+            source = b"[Song]\n{\n  Resolution = 480\n  Offset = 0.125\n}\n[SyncTrack]\n{\n  0 = TS 4\n  0 = B 120000\n  3840 = B 150000\n}\n"
+            synced = generate("native-imported-sync", candidate, ["easy", "hard"], expansion, batch=True, source=source)
+            assert part(synced, "SyncTrack").split() == part(source, "SyncTrack").split(), "Imported sync map changed"
+            assert re.search(rb"Resolution\s*=\s*480\b", part(synced, "Song"))
+            assert re.search(rb"Offset\s*=\s*0\.125\b", part(synced, "Song"))
+            changed = source.replace(b"150000", b"100000")
+            synced_changed = generate("native-changed-sync", candidate, ["easy"], expansion, source=changed)
+            assert part(synced_changed, "SyncTrack").split() == part(changed, "SyncTrack").split(), "Stale chart cache reused across timing maps"
+            print("Real imported sync and timing-cache separation passed.", flush=True)
             if args.host_integration:
                 worker.write_bytes(candidate)
                 subprocess.run(["dotnet", "build", "Tests/RemoteLibrary/RemoteLibrary.Tests.csproj"], check=True)
