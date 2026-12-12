@@ -442,6 +442,7 @@ namespace YARG.RemoteLibrary
                 var workspace = SafePath.Child(JobsRoot, job.Id);
                 if (Directory.Exists(workspace)) { RejectTreeLinks(workspace); Directory.Delete(workspace, true); }
                 RemoveIncoming(SafePath.Child(Path.GetDirectoryName(target), ".incoming-" + job.Id), job);
+                RemoveInferenceCache(job.Id);
                 File.Delete(SafePath.Child(JobsRoot, job.Id + ".json"));
                 _jobs.Remove(job);
             }
@@ -780,12 +781,73 @@ namespace YARG.RemoteLibrary
             return true;
         }
 
+        private const long InferenceCacheBudget = 2L * 1024 * 1024 * 1024;
+        private string InferenceCacheRoot => SafePath.Child(_settings.StorageRoot, "InferenceCache");
+
+        private string GetInferenceCache(ImportJob job)
+        {
+            var root = InferenceCacheRoot;
+            Directory.CreateDirectory(root);
+            var directory = SafePath.Child(root, job.Id);
+            Directory.CreateDirectory(directory);
+            return directory;
+        }
+
+        private void RemoveInferenceCache(string id)
+        {
+            var directory = SafePath.Child(InferenceCacheRoot, id);
+            if (!Directory.Exists(directory)) return;
+            RejectTreeLinks(directory);
+            Directory.Delete(directory, true);
+        }
+
+        // All workers using this cache are serialized by the generation semaphore.
+        private void TrimInferenceCache(string touched)
+        {
+            var root = InferenceCacheRoot;
+            if (!Directory.Exists(root)) return;
+            try
+            {
+                if (touched != null && Directory.Exists(touched)) Directory.SetLastWriteTimeUtc(touched, DateTime.UtcNow);
+                var entries = new List<(string Path, long Bytes, DateTime LastUsed)>();
+                foreach (var path in Directory.EnumerateDirectories(root))
+                {
+                    var id = Path.GetFileName(path);
+                    if (!Regex.IsMatch(id, "^[a-f0-9]{32}$") ||
+                        !File.Exists(SafePath.Child(JobsRoot, id + ".json"))) continue;
+                    RejectTreeLinks(path);
+                    long size = Directory.EnumerateFiles(path, "*", SearchOption.AllDirectories).Sum(file => new FileInfo(file).Length);
+                    entries.Add((path, size, Directory.GetLastWriteTimeUtc(path)));
+                }
+                long total = entries.Sum(entry => entry.Bytes);
+                int count = entries.Count;
+                foreach (var entry in entries.OrderBy(entry => entry.LastUsed))
+                {
+                    if (total <= InferenceCacheBudget && count <= 16) break;
+                    RejectTreeLinks(entry.Path);
+                    Directory.Delete(entry.Path, true);
+                    total -= entry.Bytes;
+                    count--;
+                }
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException)
+            {
+                // Cache maintenance must not invalidate an already generated chart.
+            }
+        }
+
         private async Task Generate(ImportJob job, GenerationOptions options, PluginManifest plugin, ChartModel model, string output, string audio, CancellationToken token)
         {
             Transition(job, ImportStage.WaitingForChart);
             await _generation.WaitAsync(token);
+            string inferenceCache = null;
             try
             {
+                if (plugin.SupportsPersistentCache)
+                {
+                    TrimInferenceCache(null);
+                    inferenceCache = GetInferenceCache(job);
+                }
                 if (plugin.CanInstallModelOnDemand)
                 {
                     job.ModelLabel = model.Label;
@@ -801,13 +863,18 @@ namespace YARG.RemoteLibrary
                     ["modelRevision"] = model.Revision, ["ffmpegPath"] = _settings.FfmpegPath,
                     ["options"] = workerOptions, ["track"] = JObject.FromObject(job.Track)
                 };
+                if (inferenceCache != null) request["cacheDirectory"] = inferenceCache;
                 var result = await GenerateWithGameplayPriority(job, plugin, model, options.Device, request, workerOptions, token);
                 var chart = SafePath.Child(output, (string)result["chartPath"] ?? "", true);
                 ChartValidation.Validate(chart, options);
                 _validateChart?.Invoke(chart, options);
                 if (Path.GetFileName(chart) != "notes.chart") File.Copy(chart, SafePath.Child(output, "notes.chart"), true);
             }
-            finally { _generation.Release(); }
+            finally
+            {
+                try { if (inferenceCache != null) TrimInferenceCache(inferenceCache); }
+                finally { _generation.Release(); }
+            }
         }
 
         private async Task<JObject> GenerateWithGameplayPriority(ImportJob job, PluginManifest plugin, ChartModel model,
@@ -956,6 +1023,7 @@ namespace YARG.RemoteLibrary
                         var workspace = SafePath.Child(JobsRoot, job.Id);
                         if (Directory.Exists(workspace)) { RejectTreeLinks(workspace); Directory.Delete(workspace, true); }
                         RemoveIncoming(SafePath.Child(Path.GetDirectoryName(target), ".incoming-" + job.Id), job);
+                        RemoveInferenceCache(job.Id);
                         File.Delete(file);
                         continue;
                     }
