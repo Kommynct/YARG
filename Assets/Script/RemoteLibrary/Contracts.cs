@@ -193,6 +193,8 @@ namespace YARG.RemoteLibrary
         }
     }
 
+    public enum VideoPreparationMode { Compatible, Native, Hardware }
+
     public sealed class RemoteLibrarySettings
     {
         public string PluginRoot = "";
@@ -205,6 +207,7 @@ namespace YARG.RemoteLibrary
         public string FfmpegPath = "ffmpeg";
         public string FfprobePath = "ffprobe";
         public int VideoMaxHeight = 1080;
+        public VideoPreparationMode VideoMode = VideoPreparationMode.Compatible;
         public bool PreviewPermissionConfirmed;
         [JsonProperty("PreviewOnHover")] public bool PreviewOnSelection = true;
         public bool DownloadPermissionConfirmed;

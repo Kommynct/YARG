@@ -88,6 +88,7 @@ internal static class Program
         await TestOffsetPreparation(settings);
         await TestEarlyAudioPreparation(settings);
         await TestLargeVideoPreparation(settings);
+        await TestNativeVideoPreparation(settings);
         if (args.Contains("--real-import")) await RealImport();
         if (args.Contains("--live-search"))
         {
@@ -1278,6 +1279,39 @@ send({type:'error',message:'unsupported'});
         Check(await Hash(sequential, "song.ogg") == await Hash(output, "song.ogg") &&
             await Hash(sequential, "video.webm") == await Hash(output, "video.webm"),
             "split preparation preserves decoded audio and video exactly");
+    }
+
+    private static async Task TestNativeVideoPreparation(RemoteLibrarySettings settings)
+    {
+        foreach (var (codec, encoder) in new[] { ("vp9", "libvpx-vp9"), ("av1", "libaom-av1") })
+        {
+            var source = Path.Combine(Root, "native-" + codec + ".mkv");
+            var output = Path.Combine(Root, "native-" + codec + "-package");
+            Directory.CreateDirectory(output);
+            await WorkerProcess.Run("ffmpeg", new[] { "-nostdin", "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=size=160x120:rate=12",
+                "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=44100", "-t", "2",
+                "-c:v", encoder, "-cpu-used", "6", "-threads", "2", "-c:a", "libvorbis", source }, Root, null, null, Token, 60);
+            var prepared = await new MediaPreparation(settings).Prepare(source, output, Token, videoMode: VideoPreparationMode.Native);
+            var video = Path.Combine(output, prepared.VideoFile);
+            var probe = JObject.Parse(await WorkerProcess.Run("ffprobe", new[] { "-v", "error", "-show_streams", "-of", "json", video },
+                Root, null, null, Token, 30));
+            async Task<string> Hash(string file) => await WorkerProcess.Run("ffmpeg", new[] {
+                "-v", "error", "-i", file, "-map", "0:v:0", "-f", "hash", "-" }, Root, null, null, Token, 30);
+            Check(prepared.VideoFile == "video.webm" && (string)probe["streams"][0]["codec_name"] == codec &&
+                await Hash(source) == await Hash(video), "native " + codec + " remux retains decoded original frames");
+        }
+
+        var fallback = Path.Combine(Root, "hardware-fallback");
+        Directory.CreateDirectory(fallback);
+        WorkerProcess.FrameBudget.SetGameplay(true);
+        try
+        {
+            var prepared = await new MediaPreparation(settings).Prepare(Path.Combine(Root, "four-k.mkv"), fallback,
+                Token, maxHeight: 480, videoMode: VideoPreparationMode.Hardware);
+            Check(prepared.VideoFile == "video.webm" && File.Exists(Path.Combine(fallback, "video.webm")) &&
+                !File.Exists(Path.Combine(fallback, "video.mp4")), "gameplay suppresses hardware encoding and preserves a compatible fallback");
+        }
+        finally { WorkerProcess.FrameBudget.SetGameplay(false); }
     }
 
     private static async Task TestLargeVideoPreparation(RemoteLibrarySettings settings)

@@ -53,3 +53,11 @@ The remote queue now belongs to the application rather than the music library sc
 On Linux, CPU-limited worker groups start on physical-core partitions derived from the process's permitted CPU list and kernel SMT topology. Menu mode assigns available non-media cores to charting; gameplay starts at a single physical core shared with media, relaxes after four healthy half-second frame-time windows, and tightens after a missed window. Existing worker threads are re-affinitized within their dedicated process groups without restarting inference. Nice and idle I/O priority remain. GPU inference still yields to CPU on gameplay entry. Platforms without supported process-group affinity retain their existing scheduling safeguards.
 
 This is a conservative 60 FPS feedback target, not a hardware-independent FPS guarantee. Actual player frame times, including no-import baseline and video playback, must be measured on the target AMD system. Host tests verify the controller policy and Linux scheduling; they cannot validate real GPU contention or Unity frame presentation.
+
+## Experimental native media paths
+
+Charting settings now include Compatible VP8 (default), Native VP9/AV1, and Native + hardware H.264. The latter two preserve a compatible original WebM video stream rather than encoding it again. They require successful VLC playback; Unity's Linux fallback is not guaranteed to support VP9/AV1 or H.264. A stream-copy is allowed only with compatible dimensions, pixel format, rotation and timestamps, and is decode-validated. Native mode falls back to VP8 when the original needs a conversion.
+
+Hardware mode attempts H.264 VA-API on Linux render devices (AMD first) when conversion is necessary and gameplay is inactive. It emits an actual MP4, checks stream format/timing, and falls back to the existing CPU VP8 path if the device or codec fails. No AMD AV1 or VP9 encoding capability is assumed. New jobs snapshot the selected mode; old media checkpoints and VP8 manifests remain valid. File manifests explicitly allow only video.webm or video.mp4.
+
+Host fixture checks establish original-frame parity for native remux, not player playback or actual AMD performance. Retain Compatible VP8 for unverified devices.
