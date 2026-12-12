@@ -638,6 +638,23 @@ send({type:'error',message:'unsupported'});
         Check(completed.Options.Difficulties.Contains("hard") && previousVideoHash == SafePath.FileHash(Path.Combine(completed.SongDirectory, "video.webm")),
             "adding any supported difficulty reuses existing media without the source download");
         queue.MarkRegistered(job.Id);
+        var replacement = completed.Options.Copy();
+        replacement.Seed += 17;
+        replacement.Difficulties = new[] { "hard" };
+        queue.Regenerate(job.Id, replacement);
+        await WaitFor(queue, ImportStage.Registration);
+        completed = queue.Snapshot().Single();
+        Check(completed.Options.Seed == replacement.Seed && completed.Options.Difficulties.SequenceEqual(new[] { "hard" }) &&
+            !File.ReadAllText(existingChart).Contains("[ExpertSingle]") &&
+            previousVideoHash == SafePath.FileHash(Path.Combine(completed.SongDirectory, "video.webm")),
+            "regeneration replaces generated notes and options without reacquiring media");
+        queue.MarkRegistered(job.Id);
+        queue.Regenerate(job.Id, replacement);
+        await WaitFor(queue, ImportStage.Registration);
+        completed = queue.Snapshot().Single();
+        Check(completed.UpdateOptions == null && completed.Options.Seed == replacement.Seed,
+            "regeneration also completes when options and fingerprint are unchanged");
+        queue.MarkRegistered(job.Id);
         var recovered = new SongImportQueue(settings, new ChartPlugins(settings), acquire);
         await recovered.Recovery;
         Check(recovered.Snapshot().Single().Stage == ImportStage.Registration, "completed import recovered for scanner registration after restart");
@@ -646,7 +663,7 @@ send({type:'error',message:'unsupported'});
         var chart = Path.Combine(completed.SongDirectory, "notes.chart");
         var text = File.ReadAllText(chart);
         var drumOptions = new GenerationOptions { Instruments = new[] { "drums" }, Difficulties = new[] { "expert" } };
-        File.WriteAllText(chart, text.Replace("ExpertSingle", "ExpertDrums"));
+        File.WriteAllText(chart, text.Replace("HardSingle", "ExpertDrums"));
         ChartValidation.Validate(chart, drumOptions);
         RemoteLibraryRuntime.ValidateChart(chart, drumOptions);
         Check(true, "generic standard output accepts independently generated drum charts through real Core");

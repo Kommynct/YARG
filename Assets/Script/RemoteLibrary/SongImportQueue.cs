@@ -29,6 +29,8 @@ namespace YARG.RemoteLibrary
         public string SongDirectory;
         public Dictionary<string, string> Files;
         public GenerationOptions UpdateOptions;
+        public bool RegenerateChart;
+        public string ChartUpdateId;
         public int VideoMaxHeight;
         public bool DiscardOnCancel;
         public bool ResumeOnOpen;
@@ -307,12 +309,76 @@ namespace YARG.RemoteLibrary
             return count;
         }
 
+        public ImportJob FindBySongDirectory(string directory)
+        {
+            var path = Path.GetFullPath(directory).TrimEnd(Path.DirectorySeparatorChar);
+            lock (_gate)
+                return _jobs.FirstOrDefault(job => job.SongDirectory != null &&
+                    Path.GetFullPath(job.SongDirectory).TrimEnd(Path.DirectorySeparatorChar) == path)?.Copy();
+        }
+
+        public void Regenerate(string id, GenerationOptions requestedOptions)
+        {
+            var options = requestedOptions.Copy();
+            var plugin = _plugins.Discover().SingleOrDefault(item => item.Id == options.PluginId);
+            if (plugin == null || !_plugins.IsTrusted(plugin))
+                throw new InvalidOperationException("Enable the selected charting plugin first.");
+            var model = plugin.Models.Single(item => item.Id == options.ModelId);
+            options.ValidateFor(model);
+            lock (_gate)
+            {
+                var job = _jobs.Single(item => item.Id == id);
+                if (job.Stage != ImportStage.Completed || _cancellations.ContainsKey(id))
+                    throw new InvalidOperationException("Wait for the current import or chart update to finish.");
+                if (_jobs.Count(IsPending) >= Capacity) throw new InvalidOperationException("Import queue is full.");
+                QueueChartUpdate(job, options, true);
+            }
+            Changed?.Invoke();
+        }
+
+        public void KeepSavedChart(string id)
+        {
+            lock (_gate)
+            {
+                var job = _jobs.Single(item => item.Id == id);
+                if (job.UpdateOptions == null || _cancellations.ContainsKey(id) ||
+                    job.Stage is not (ImportStage.Failed or ImportStage.Interrupted or ImportStage.Cancelled))
+                    throw new InvalidOperationException("No failed chart update to discard.");
+                var target = SongTarget(job);
+                if (TryFinishChartUpdate(job, target))
+                {
+                    Transition(job, ImportStage.Registration);
+                    return;
+                }
+                VerifyCompleted(target, job.Fingerprint);
+                File.Delete(SafePath.Child(target, "notes.update"));
+                job.UpdateOptions = null;
+                job.RegenerateChart = false;
+                job.Stage = ImportStage.Completed;
+                job.Error = "";
+                job.Detail = "";
+                job.Progress = 0;
+                Save(job);
+            }
+            Changed?.Invoke();
+        }
+
         private void QueueChartUpdate(ImportJob job, IEnumerable<string> difficulties)
         {
-            job.UpdateOptions = job.Options.Copy();
-            job.UpdateOptions.Difficulties = job.Options.Difficulties.Union(difficulties).ToArray();
+            var options = job.Options.Copy();
+            options.Difficulties = job.Options.Difficulties.Union(difficulties).ToArray();
+            QueueChartUpdate(job, options, false);
+        }
+
+        private void QueueChartUpdate(ImportJob job, GenerationOptions options, bool regenerate)
+        {
+            job.UpdateOptions = options;
+            job.RegenerateChart = regenerate;
+            job.ChartUpdateId = Guid.NewGuid().ToString("N");
             job.Stage = ImportStage.Queued;
             job.Error = "";
+            job.Progress = 0;
+            job.Detail = "";
             Save(job);
             StartJob(job);
         }
@@ -497,6 +563,7 @@ namespace YARG.RemoteLibrary
             if (stage == ImportStage.Cancelled && job.UpdateOptions != null)
             {
                 job.UpdateOptions = null;
+                job.RegenerateChart = false;
                 job.Stage = ImportStage.Completed;
             }
             else job.Stage = stage;
@@ -519,6 +586,17 @@ namespace YARG.RemoteLibrary
         {
             token.ThrowIfCancellationRequested();
             job.Track.Validate();
+            var target = SongTarget(job);
+            if (job.RegenerateChart && job.UpdateOptions != null)
+            {
+                if (!Directory.Exists(target)) throw new InvalidDataException("Saved song is missing.");
+                var replacement = _plugins.Discover().Single(p => p.Id == job.UpdateOptions.PluginId);
+                var replacementModel = replacement.Models.Single(m => m.Id == job.UpdateOptions.ModelId);
+                job.UpdateOptions.ValidateFor(replacementModel);
+                if (!_plugins.IsTrusted(replacement)) throw new InvalidOperationException("Selected chart plugin has not been trusted.");
+                await UpdateChart(job, target, replacement, replacementModel, token);
+                return;
+            }
             var plugin = _plugins.Discover().Single(p => p.Id == job.Options.PluginId);
             var model = plugin.Models.Single(m => m.Id == job.Options.ModelId);
             job.Options.ValidateFor(model);
@@ -526,8 +604,7 @@ namespace YARG.RemoteLibrary
             var currentFingerprint = Fingerprint(job.Track, job.Options, plugin, model);
             bool revisionChanged = currentFingerprint != job.Fingerprint;
             if (revisionChanged && !IsCompatibleRevision(job, plugin, model))
-                throw new InvalidOperationException("Plugin/model/settings changed; enqueue a new import.");
-            var target = SongTarget(job);
+                throw new InvalidOperationException("Plugin/model/settings changed; regenerate the saved chart or restore the compatible adapter.");
             if (Directory.Exists(target))
             {
                 if (job.UpdateOptions != null)
@@ -729,21 +806,28 @@ namespace YARG.RemoteLibrary
                 VerifyCompleted(target, job.Fingerprint);
                 var workspace = SafePath.Child(JobsRoot, job.Id);
                 Directory.CreateDirectory(workspace);
-                var missing = job.UpdateOptions.Copy();
-                missing.Difficulties = missing.Difficulties.Except(job.Options.Difficulties).ToArray();
-                await Generate(job, missing, plugin, model, workspace, SafePath.Child(target, "song.ogg", true), token);
+                var requested = job.UpdateOptions.Copy();
+                if (!job.RegenerateChart)
+                    requested.Difficulties = requested.Difficulties.Except(job.Options.Difficulties).ToArray();
+                await Generate(job, requested, plugin, model, workspace, SafePath.Child(target, "song.ogg", true), token);
                 Transition(job, ImportStage.Packaging);
                 token.ThrowIfCancellationRequested();
                 var pendingChart = SafePath.Child(target, "notes.update");
                 var original = File.ReadAllText(SafePath.Child(target, "notes.chart", true));
                 var generated = File.ReadAllText(SafePath.Child(workspace, "notes.chart", true));
                 var mergedChart = SafePath.Child(workspace, "merged.chart");
-                File.WriteAllText(mergedChart, ChartValidation.AddDifficulties(original, generated, job.Options, job.UpdateOptions));
+                File.WriteAllText(mergedChart, job.RegenerateChart ? generated :
+                    ChartValidation.AddDifficulties(original, generated, job.Options, job.UpdateOptions));
                 ChartValidation.Validate(mergedChart, job.UpdateOptions);
                 _validateChart?.Invoke(mergedChart, job.UpdateOptions);
                 File.Copy(mergedChart, pendingChart, true);
                 var next = ReadMarker(target);
                 next.Options = job.UpdateOptions;
+                next.UpdateOptions = null;
+                next.RegenerateChart = false;
+                next.ChartUpdateId = job.ChartUpdateId;
+                next.ModelRevision = model.Revision;
+                next.ModelLabel = model.Label;
                 next.PluginVersion = plugin.Version;
                 next.Fingerprint = Fingerprint(job.Track, next.Options, plugin, model);
                 next.Files["notes.chart"] = SafePath.FileHash(pendingChart);
@@ -766,18 +850,28 @@ namespace YARG.RemoteLibrary
                 ? JsonConvert.DeserializeObject<ImportJob>(File.ReadAllText(pendingMarker)) : current;
             if (next?.Id != job.Id || next.Track?.Identity != job.Track.Identity)
                 throw new InvalidDataException("Chart update belongs to a different import.");
-            if (next.Fingerprint == job.Fingerprint) return false;
+            if (job.ChartUpdateId != null ? next.ChartUpdateId != job.ChartUpdateId :
+                next.Fingerprint == job.Fingerprint)
+            {
+                if (File.Exists(pendingMarker))
+                    throw new InvalidDataException("Chart update transaction does not match the requested operation.");
+                return false;
+            }
             if (JsonConvert.SerializeObject(next.Options) != JsonConvert.SerializeObject(job.UpdateOptions) ||
                 SafePath.FileHash(File.Exists(pendingChart) ? pendingChart : chart) != next.Files["notes.chart"])
                 throw new InvalidDataException("Could not verify the chart update.");
+            VerifyCompleted(target, next.Fingerprint, File.Exists(pendingChart) ? "notes.update" : "notes.chart", next);
             if (File.Exists(pendingChart)) File.Replace(pendingChart, chart, null);
             if (File.Exists(pendingMarker)) File.Replace(pendingMarker, markerPath, null);
             VerifyCompleted(target, next.Fingerprint);
             job.Options = next.Options;
             job.PluginVersion = next.PluginVersion;
+            job.ModelRevision = next.ModelRevision;
+            job.ModelLabel = next.ModelLabel;
             job.Fingerprint = next.Fingerprint;
             job.Files = next.Files;
             job.UpdateOptions = null;
+            job.RegenerateChart = false;
             return true;
         }
 
