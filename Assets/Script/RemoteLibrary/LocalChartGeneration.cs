@@ -294,7 +294,7 @@ namespace YARG.RemoteLibrary
                 var audio = await PrepareAudio(folder, workspace, settings, progress, token);
                 var audioHash = SafePath.FileHash(audio);
                 progress?.Invoke("Waiting to chart", 0.05);
-                await queue.GenerateFromLocalAudio(options, plugin, model, workspace, audio, timingPath,
+                await queue.GenerateFromLocalAudio(options, plugin, model, workspace, audio, audioHash, timingPath,
                     song.Name.Original, song.Artist.Original, (stage, fraction) => progress?.Invoke(stage, 0.05 + 0.90 * fraction), token);
                 progress?.Invoke("Validating and saving generated difficulties", 0.95);
                 token.ThrowIfCancellationRequested();

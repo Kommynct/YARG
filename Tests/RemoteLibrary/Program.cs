@@ -193,6 +193,7 @@ internal static class Program
         var original = new ChartPlugins(settings).Discover().Single();
         original.Id = "org.yarg.autochart";
         original.SupportsImportedChartSync = true;
+        original.SupportsPersistentCache = true;
         original.Models[0].Difficulties = new[] { "easy", "medium", "hard", "expert" };
         File.WriteAllText(Path.Combine(directory, "plugin.json"), JsonConvert.SerializeObject(original));
         File.WriteAllText(Path.Combine(directory, "worker.cjs"), @"
@@ -200,6 +201,9 @@ const fs=require('fs'),path=require('path');let s='';process.stdin.on('data',x=>
 const r=JSON.parse(s),p=r.params,send=x=>console.log(JSON.stringify({protocolVersion:1,id:r.id,...x}));
 if(r.method==='generate'){
 const timing=fs.readFileSync(p.sourceChartPath,'utf8');
+if(!p.cacheDirectory){send({type:'error',message:'persistent cache missing'});return;}
+const cache=path.join(p.cacheDirectory,'fixture-runs');
+fs.appendFileSync(cache,'1');
 if(p.options.Seed===998){send({type:'error',message:'fixture failure'});return;}
 const notes=p.options.Difficulties.map(d=>'['+d[0].toUpperCase()+d.slice(1)+'Single]\n{\n 480 = N '+(p.options.Seed%3)+' 0\n}\n');
 fs.writeFileSync(path.join(p.outputDirectory,'notes.chart'),timing+notes.join(''));
@@ -251,6 +255,8 @@ send({type:'error',message:'unsupported'});
             LocalChartGeneration.SavedOptions(song, "hard").Seed == 12345 &&
             File.ReadAllText(chart).StartsWith(manual, StringComparison.Ordinal),
             "local regeneration changes only chosen generated difficulty settings");
+        Check(File.ReadAllText(Path.Combine(isolated.StorageRoot, "LocalInferenceCache", audioHash, "fixture-runs")) == "11",
+            "local regeneration reuses the content-addressed inference workspace");
         var hash = SafePath.FileHash(chart);
         saved.Seed = 998;
         await RejectAsync(() => LocalChartGeneration.Generate(song, saved, queue, isolated, plugins, null, Token),

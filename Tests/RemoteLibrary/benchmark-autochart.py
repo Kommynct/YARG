@@ -16,7 +16,7 @@ BASELINE = "eb285c8176b157eca0bab7c2fd5444c2363d2010"
 MODEL = "autochart.fretformer.v2-onnx"
 ADAPTER = Path("Assets/StreamingAssets/ChartPlugins/Autochart")
 
-def invoke(worker, method, parameters, label, records, batch=False):
+def invoke(worker, method, parameters, label, records, batch=False, encoder_cache=True):
     request_id = uuid.uuid4().hex
     request = {"protocolVersion": 1, "id": request_id, "method": method, "params": parameters}
     start = time.monotonic()
@@ -24,7 +24,8 @@ def invoke(worker, method, parameters, label, records, batch=False):
     stages = []
     stats_path = worker.parent / "usage.txt"
     command = ["/usr/bin/time", "-f", "%U %S %M", "-o", str(stats_path), "node", str(worker)]
-    environment = dict(os.environ, YARG_AUTOCHART_BATCH="1" if batch else "0")
+    environment = dict(os.environ, YARG_AUTOCHART_BATCH="1" if batch else "0",
+                       YARG_AUTOCHART_ENCODER_CACHE="1" if encoder_cache else "0")
     with subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, env=environment) as process:
         process.stdin.write(json.dumps(request) + "\n")
         process.stdin.close()
@@ -44,7 +45,8 @@ def invoke(worker, method, parameters, label, records, batch=False):
         raise RuntimeError(f"{label}: {terminal}, exit {status}")
     user, system, rss = map(float, stats_path.read_text().split())
     result = {"case": label, "seconds": time.monotonic() - start, "user_seconds": user,
-              "system_seconds": system, "max_child_rss_kib": int(rss), "stages": stages}
+              "system_seconds": system, "max_child_rss_kib": int(rss), "stages": stages,
+              "coverage": terminal["result"].get("coverage")}
     records.append(result)
     print(json.dumps({k: v for k, v in result.items() if k != "stages"}), flush=True)
     return terminal["result"]
@@ -54,6 +56,8 @@ def main():
     parser.add_argument("--output", type=Path, default=Path("benchmark-results.json"))
     parser.add_argument("--baseline", default=BASELINE)
     parser.add_argument("--host-integration", action="store_true")
+    parser.add_argument("--long-songs", action="store_true", help="Run additional multi-minute procedural fixtures")
+    parser.add_argument("--gpu-probe", action="store_true", help="Compare explicit WebGPU with CPU and record actual provider")
     args = parser.parse_args()
     records = []
     with tempfile.TemporaryDirectory(prefix="yarg-real-benchmark-") as root:
@@ -77,15 +81,16 @@ def main():
         audio = plugin / "runtime/autochart/fixtures/demo/autochart-demo-30s.wav"
         assert audio.is_file(), "Pinned procedural fixture missing"
         difficulties = ["easy", "medium", "hard", "expert"]
-        def generate(label, implementation, requested, cache=None, batch=False, source=None):
+        def generate(label, implementation, requested, cache=None, batch=False, source=None,
+                     input_audio=audio, device="cpu", encoder_cache=True):
             worker.write_bytes(implementation)
             directory = root / label
             directory.mkdir()
-            params = {"audioPath": str(audio), "outputDirectory": str(directory), "modelRoot": str(models),
+            params = {"audioPath": str(input_audio), "outputDirectory": str(directory), "modelRoot": str(models),
                       "modelId": MODEL, "modelRevision": "2.0.0", "ffmpegPath": "ffmpeg",
                       "options": {"PluginId": "org.yarg.autochart", "ModelId": MODEL,
                                   "Instruments": ["five-fret-guitar"], "Difficulties": requested,
-                                  "Device": "cpu", "Seed": 12345},
+                                  "Device": device, "Seed": 12345},
                       "track": {"Provider": "youtube-music", "VideoId": "Benchmark01",
                                 "Title": "Pinned demo", "Artist": "Procedural fixture"}}
             if source is not None:
@@ -94,7 +99,7 @@ def main():
                 params["sourceChartPath"] = str(timing)
             if cache is not None:
                 params["cacheDirectory"] = str(cache)
-            result = invoke(worker, "generate", params, label, records, batch=batch)
+            result = invoke(worker, "generate", params, label, records, batch=batch, encoder_cache=encoder_cache)
             chart = (directory / result["chartPath"]).read_bytes()
             for difficulty in requested:
                 match = re.search(rb"\[" + (difficulty.capitalize() + "Single").encode() + rb"\]\s*\{([^}]*)\}", chart)
@@ -111,6 +116,11 @@ def main():
             batch = generate("batch-four", candidate, difficulties, root / "batch-cache", batch=True)
             assert batch == reference, "Session reuse changed the seeded chart output"
             assert not any("Batch engine unavailable" in event["stage"] for event in records[-1]["stages"]), "Batch engine fell back instead of running"
+            hits = sum("reusing encoder context" in event["stage"] for event in records[-1]["stages"])
+            assert hits == 3, f"Expected one encoder execution and three reuses; observed {hits} reuses"
+            without_encoder_cache = generate("batch-four-no-encoder-cache", candidate, difficulties,
+                                             root / "batch-control-cache", batch=True, encoder_cache=False)
+            assert without_encoder_cache == batch, "Encoder context reuse changed seeded chart output"
             warm = generate("candidate-retry-four", candidate, difficulties, cache)
             assert warm == reference, "Warm retry changed the seeded chart output"
             expansion = root / "expansion-cache"
@@ -140,6 +150,18 @@ def main():
             assert part(synced_changed, "SyncTrack").split() == part(changed, "SyncTrack").split(), "Stale chart cache reused across timing maps"
             assert re.search(rb"Resolution\s*=\s*480\b", part(synced_changed, "Song"))
             print("Real imported sync and timing-cache separation passed.", flush=True)
+            if args.long_songs:
+                for duration in (120, 240, 480):
+                    long_audio = root / f"procedural-{duration}s.wav"
+                    subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-y", "-stream_loop", "-1",
+                                    "-i", str(audio), "-t", str(duration), "-c:a", "pcm_s16le", str(long_audio)], check=True)
+                    generate(f"long-{duration}s", candidate, ["expert"], root / f"cache-{duration}",
+                             input_audio=long_audio)
+                    records[-1]["audio_seconds"] = duration
+                    records[-1]["real_time_factor"] = records[-1]["seconds"] / duration
+            if args.gpu_probe:
+                generate("webgpu-single", candidate, ["expert"], device="webgpu")
+                print("Actual WebGPU probe coverage:", json.dumps(records[-1]["coverage"]), flush=True)
             if args.host_integration:
                 worker.write_bytes(candidate)
                 subprocess.run(["dotnet", "build", "Tests/RemoteLibrary/RemoteLibrary.Tests.csproj"], check=True)
