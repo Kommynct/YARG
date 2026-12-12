@@ -287,6 +287,11 @@ function resolveGeneration(options, generator, difficulty) {
     guidanceScale: controls.GuidanceScale, timingSmoothing: { enabled: controls.TimingSmoothing },
     knobs: controls.Knobs, ...(soloMarkers ? { solos: controls.Solos, forceSolo: controls.ForceSolo } : {}) };
 }
+function importedTiming(resolved, sourceChart) {
+  if (!sourceChart) return resolved;
+  return { ...resolved, timingDetector: 'source_chart_sync', detector: 'source_chart',
+    timingSmoothing: { enabled: false } };
+}
 // Local derivative of the exact pinned AGPL-3.0-or-later Autochart CLI.
 // The upstream checkout remains unchanged; one derived runner lives beside it
 // so relative imports and upstream session caching retain their semantics.
@@ -368,6 +373,17 @@ function startBatchEngine(script, ffmpeg) {
   };
 }
 async function generate(p) {
+  let sourceChart = null;
+  if (p.sourceChartPath != null) {
+    const file = contained(p.outputDirectory, 'source-timing.chart');
+    if (path.resolve(p.sourceChartPath) !== file) throw Error('Imported timing must be a host-owned chart snapshot.');
+    const stat = await fsp.lstat(file);
+    if (!stat.isFile() || stat.size > MAX_CHART_BYTES) throw Error('Invalid imported timing snapshot.');
+    const data = await fsp.readFile(file);
+    const parts = blocks(data.toString('utf8'));
+    if (!parts.has('Song') || !parts.has('SyncTrack')) throw Error('Imported timing has no tempo map.');
+    sourceChart = { data, sha256: crypto.createHash('sha256').update(data).digest('hex') };
+  }
   const { engine, component } = await prepareGenerationModel(p);
   const generator = engine.generators.find(g => g.id === p.modelId && !g.capabilities?.inpaint);
   if (!generator) throw Error('Selected model does not support generation from audio.');
@@ -404,8 +420,8 @@ async function generate(p) {
   const tryBatch = options.Device === 'cpu' && options.Difficulties.length > 1 && process.env.YARG_AUTOCHART_BATCH !== '0';
   try {
   for (const [index, difficulty] of options.Difficulties.entries()) {
-    const resolved = resolveGeneration(options, generator, difficulty);
-    const chartKey = hashText(JSON.stringify([scope, p.requestedDevice || options.Device, resolved, p.track.Title, p.track.Artist]));
+    const resolved = importedTiming(resolveGeneration(options, generator, difficulty), sourceChart);
+    const chartKey = hashText(JSON.stringify([scope, p.requestedDevice || options.Device, resolved, p.track.Title, p.track.Artist, sourceChart?.sha256 || null]));
     let parts = await readCachedChart(charts, chartKey, difficulty);
     if (!parts) {
     const out = contained(workspace, difficulty);
@@ -419,6 +435,13 @@ async function generate(p) {
       hardwareMode: options.Device, sourceTransform: { kind: 'original', leadInSilenceSeconds: 0 },
       generation: { resolved },
       engine: { modelsFolder: p.modelRoot }, createdAt: Date.now() };
+    if (sourceChart) {
+      const directory = contained(out, 'source_chart');
+      await fsp.mkdir(directory);
+      const chartPath = contained(directory, 'notes.chart');
+      await fsp.writeFile(chartPath, sourceChart.data);
+      job.sourceChart = { path: chartPath, sha256: sourceChart.sha256 };
+    }
     const jobPath = contained(out, 'job.json');
     await fsp.writeFile(jobPath, JSON.stringify(job));
     let lastPartial = 0;
@@ -503,4 +526,4 @@ async function main() {
   catch (error) { emit({ type: 'error', message: String(error.message || error), code: 'autochart_failure' }); }
 }
 if (require.main === module) main().catch(error => { process.stderr.write(error.message + '\n'); process.exitCode = 1; });
-module.exports = { contained, blocks, resolveGeneration, openPreprocessingCache, sealPreprocessingCache, readCachedChart, saveCachedChart, selectedComponentCatalog };
+module.exports = { contained, blocks, resolveGeneration, importedTiming, openPreprocessingCache, sealPreprocessingCache, readCachedChart, saveCachedChart, selectedComponentCatalog };

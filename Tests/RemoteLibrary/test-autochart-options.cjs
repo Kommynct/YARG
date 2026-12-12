@@ -2,7 +2,7 @@
 'use strict';
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { resolveGeneration } = require('../../Assets/StreamingAssets/ChartPlugins/Autochart/worker.cjs');
+const { resolveGeneration, importedTiming } = require('../../Assets/StreamingAssets/ChartPlugins/Autochart/worker.cjs');
 
 const v1 = { capabilities: { descriptorKnobs: true } };
 const v2 = { capabilities: { descriptorKnobs: ['speed', 'chords', 'hopos', 'taps', 'movement'], structureMarkers: ['solos', 'sections'] } };
@@ -49,4 +49,11 @@ test('unsupported controls and out-of-range values fail before inference', () =>
   assert.throws(() => resolveGeneration({ Seed: 2147483647 }, v2, 'expert'));
   assert.throws(() => resolveGeneration({ Seed: 7, Autochart: advanced() }, v1, 'expert'));
   assert.doesNotThrow(() => resolveGeneration({ Seed: 7, Autochart: { ...advanced(), Knobs: { technique: 3 } } }, v1, 'expert'));
+});
+
+test('imported chart sync uses pinned native timing mode without altering sampling', () => {
+  const settings = resolveGeneration({ Seed: 17, Autochart: advanced() }, v2, 'hard');
+  assert.equal(importedTiming(settings, null), settings);
+  const synced = importedTiming(settings, { sha256: 'fixture' });
+  assert.deepEqual(synced, { ...settings, timingDetector: 'source_chart_sync', detector: 'source_chart', timingSmoothing: { enabled: false } });
 });

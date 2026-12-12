@@ -80,6 +80,7 @@ namespace YARG.RemoteLibrary
         public bool SupportsEarlyAudioGeneration;
         public bool SupportsPersistentCache;
         public bool SupportsInlineModelSetup;
+        public bool SupportsImportedChartSync;
         [JsonIgnore] public bool CanInstallModelOnDemand => SupportsRuntimeInstall || SupportsAutomaticModelInstall;
         public ChartModel[] Models = Array.Empty<ChartModel>();
         public CompatiblePluginRevision[] CompatibleRevisions = Array.Empty<CompatiblePluginRevision>();
