@@ -79,6 +79,7 @@ internal static class Program
         await TestSharedImports(settings);
         TestDestinationSettings();
         await TestOffsetPreparation(settings);
+        await TestEarlyAudioPreparation(settings);
         await TestLargeVideoPreparation(settings);
         if (args.Contains("--real-import")) await RealImport();
         if (args.Contains("--live-search"))
@@ -949,6 +950,29 @@ send({type:'error',message:'unsupported'});
         Check(Math.Abs((double?)probe["streams"][0]["start_time"] ?? double.MaxValue) < 0.001,
             "copied video starts at the normalized timeline origin");
     }
+    private static async Task TestEarlyAudioPreparation(RemoteLibrarySettings settings)
+    {
+        var original = Path.Combine(Root, "delayed-video.mkv");
+        var sequential = Path.Combine(Root, "delayed-package");
+        var output = Path.Combine(Root, "early-audio-package");
+        Directory.CreateDirectory(output);
+        bool ready = false;
+        var prepared = await new MediaPreparation(settings).Prepare(original, output, Token, audioReady: () =>
+        {
+            Check(File.Exists(Path.Combine(output, "song.ogg")) && !File.Exists(Path.Combine(output, "video.webm")),
+                "audio is complete before overlapping video preparation begins");
+            ready = true;
+        });
+        Check(ready && Math.Abs(prepared.VideoStartMilliseconds + 500) <= 20,
+            "separate audio/video preparation preserves source delay");
+        async Task<string> Hash(string directory, string name) => await WorkerProcess.Run("ffmpeg", new[]
+        { "-nostdin", "-v", "error", "-i", Path.Combine(directory, name), "-f", "hash", "-" },
+            Root, null, null, Token, 30);
+        Check(await Hash(sequential, "song.ogg") == await Hash(output, "song.ogg") &&
+            await Hash(sequential, "video.webm") == await Hash(output, "video.webm"),
+            "split preparation preserves decoded audio and video exactly");
+    }
+
     private static async Task TestLargeVideoPreparation(RemoteLibrarySettings settings)
     {
         var original = Path.Combine(Root, "four-k.mkv");

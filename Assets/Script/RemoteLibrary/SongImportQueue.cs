@@ -556,12 +556,7 @@ namespace YARG.RemoteLibrary
                 video = await _acquisition.Acquire(job.Track, workspace, (s, p) => Report(job, p, s), token, job.VideoMaxHeight);
             }
             finally { _downloads.Release(); }
-            Transition(job, ImportStage.Preparation);
-            await _mediaPreparation.WaitAsync(token);
-            PreparedMedia media;
-            try { media = await PrepareCheckpoint(job, video, workspace, package, token); }
-            finally { _mediaPreparation.Release(); }
-            await GenerateCheckpoint(job, plugin, model, workspace, package, token);
+            var media = await PrepareAndGenerate(job, plugin, model, video, workspace, package, token);
             Transition(job, ImportStage.Packaging);
             token.ThrowIfCancellationRequested();
             File.WriteAllText(SafePath.Child(package, "song.ini"),
@@ -581,6 +576,56 @@ namespace YARG.RemoteLibrary
             try { RejectTreeLinks(workspace); Directory.Delete(workspace, true); }
             catch (IOException) { /* Retain removable scratch if a tool still holds a handle. */ }
             Transition(job, ImportStage.Registration);
+        }
+
+        private async Task<PreparedMedia> PrepareAndGenerate(ImportJob job, PluginManifest plugin, ChartModel model,
+            string video, string workspace, string package, CancellationToken token)
+        {
+            Transition(job, ImportStage.Preparation);
+            bool overlap = plugin.SupportsEarlyAudioGeneration && Environment.ProcessorCount >= 4 &&
+                _prioritizeGameplay?.Invoke() != true;
+            if (!overlap)
+            {
+                await _mediaPreparation.WaitAsync(token);
+                PreparedMedia media;
+                try { media = await PrepareCheckpoint(job, video, workspace, package, token); }
+                finally { _mediaPreparation.Release(); }
+                await GenerateCheckpoint(job, plugin, model, workspace, package, token);
+                return media;
+            }
+
+            using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(token);
+            var audioReady = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            async Task<PreparedMedia> PrepareMedia()
+            {
+                try
+                {
+                    await _mediaPreparation.WaitAsync(cancellation.Token);
+                    try
+                    {
+                        return await PrepareCheckpoint(job, video, workspace, package, cancellation.Token,
+                            () => audioReady.TrySetResult(true));
+                    }
+                    finally { _mediaPreparation.Release(); }
+                }
+                catch { cancellation.Cancel(); throw; }
+                finally { audioReady.TrySetResult(false); }
+            }
+            var preparation = PrepareMedia();
+            async Task GenerateAudio()
+            {
+                if (!await audioReady.Task) return;
+                cancellation.Token.ThrowIfCancellationRequested();
+                try
+                {
+                    await GenerateCheckpoint(job, plugin, model, workspace, package, cancellation.Token);
+                    if (!preparation.IsCompleted) Transition(job, ImportStage.Preparation);
+                }
+                catch { cancellation.Cancel(); throw; }
+            }
+            var generation = GenerateAudio();
+            await Task.WhenAll(preparation, generation);
+            return await preparation;
         }
 
         private static readonly string[] MediaFiles = { "song.ogg", "video.webm", "album.jpg" };
@@ -603,7 +648,7 @@ namespace YARG.RemoteLibrary
         }
 
         private async Task<PreparedMedia> PrepareCheckpoint(ImportJob job, string video, string workspace, string package,
-            CancellationToken token)
+            CancellationToken token, Action audioReady = null)
         {
             token.ThrowIfCancellationRequested();
             var marker = SafePath.Child(workspace, "prepared.json");
@@ -623,7 +668,8 @@ namespace YARG.RemoteLibrary
                     media.VideoStartMilliseconds <= 0 && media.VideoEndMilliseconds > 0 &&
                     media.VideoEndMilliseconds <= 7201000)
                 {
-                    Report(job, 1, "Reusing verified prepared media");
+                    Report(job, 1, "Reusing verified prepared media", ImportStage.Preparation);
+                    audioReady?.Invoke();
                     return media;
                 }
             }
@@ -631,7 +677,8 @@ namespace YARG.RemoteLibrary
             File.Delete(SafePath.Child(workspace, "generated.json"));
             if (Directory.Exists(package)) { RejectTreeLinks(package); Directory.Delete(package, true); }
             Directory.CreateDirectory(package);
-            var prepared = await _preparation.Prepare(video, package, token, (s, p) => Report(job, p, s), job.VideoMaxHeight);
+            var prepared = await _preparation.Prepare(video, package, token,
+                (s, p) => Report(job, p, s, ImportStage.Preparation), job.VideoMaxHeight, audioReady);
             token.ThrowIfCancellationRequested();
             SafePath.AtomicJson(marker, new JObject
             {
@@ -952,10 +999,11 @@ namespace YARG.RemoteLibrary
             lock (_gate) { job.Stage = stage; job.Progress = 0; job.Detail = ""; job.LastProgressWrite = 0; Save(job); }
             Changed?.Invoke();
         }
-        private void Report(ImportJob job, double value, string detail = "")
+        private void Report(ImportJob job, double value, string detail = "", ImportStage? onlyStage = null)
         {
             lock (_gate)
             {
+                if (onlyStage.HasValue && job.Stage != onlyStage.Value) return;
                 job.Progress = value; job.Detail = detail;
                 long now = Stopwatch.GetTimestamp();
                 if (now - job.LastProgressWrite >= Stopwatch.Frequency * 2)
