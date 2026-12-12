@@ -15,7 +15,7 @@ BASELINE = "eb285c8176b157eca0bab7c2fd5444c2363d2010"
 MODEL = "autochart.fretformer.v2-onnx"
 ADAPTER = Path("Assets/StreamingAssets/ChartPlugins/Autochart")
 
-def invoke(worker, method, parameters, label, records):
+def invoke(worker, method, parameters, label, records, batch=False):
     request_id = uuid.uuid4().hex
     request = {"protocolVersion": 1, "id": request_id, "method": method, "params": parameters}
     start = time.monotonic()
@@ -23,7 +23,8 @@ def invoke(worker, method, parameters, label, records):
     stages = []
     stats_path = worker.parent / "usage.txt"
     command = ["/usr/bin/time", "-f", "%U %S %M", "-o", str(stats_path), "node", str(worker)]
-    with subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as process:
+    environment = dict(os.environ, YARG_AUTOCHART_BATCH="1" if batch else "0")
+    with subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, env=environment) as process:
         process.stdin.write(json.dumps(request) + "\n")
         process.stdin.close()
         for line in process.stdout:
@@ -72,7 +73,7 @@ def main():
         audio = plugin / "runtime/autochart/fixtures/demo/autochart-demo-30s.wav"
         assert audio.is_file(), "Pinned procedural fixture missing"
         difficulties = ["easy", "medium", "hard", "expert"]
-        def generate(label, implementation, requested, cache=None):
+        def generate(label, implementation, requested, cache=None, batch=False):
             worker.write_bytes(implementation)
             directory = root / label
             directory.mkdir()
@@ -85,7 +86,7 @@ def main():
                                 "Title": "Pinned demo", "Artist": "Procedural fixture"}}
             if cache is not None:
                 params["cacheDirectory"] = str(cache)
-            result = invoke(worker, "generate", params, label, records)
+            result = invoke(worker, "generate", params, label, records, batch=batch)
             chart = (directory / result["chartPath"]).read_bytes()
             for difficulty in requested:
                 assert ("[" + difficulty.capitalize() + "Single]").encode() in chart
@@ -98,6 +99,9 @@ def main():
             cache = root / "candidate-cache"
             cold = generate("candidate-four", candidate, difficulties, cache)
             assert cold == reference, "Cold candidate changed the seeded chart output"
+            batch = generate("batch-four", candidate, difficulties, root / "batch-cache", batch=True)
+            assert batch == reference, "Session reuse changed the seeded chart output"
+            assert not any("Batch engine unavailable" in event["stage"] for event in records[-1]["stages"]), "Batch engine fell back instead of running"
             warm = generate("candidate-retry-four", candidate, difficulties, cache)
             assert warm == reference, "Warm retry changed the seeded chart output"
             expansion = root / "expansion-cache"
