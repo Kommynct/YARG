@@ -46,6 +46,13 @@ namespace YARG.Settings
         Pages,
     }
 
+    public enum OvershellMode
+    {
+        Everywhere,
+        DifficultySelect,
+        Off,
+    }
+
     public enum DateAddedSortMode
     {
         ChartFileDate,
@@ -109,6 +116,17 @@ namespace YARG.Settings
         Addressable
     }
 
+    public enum CustomInstrumentSource
+    {
+        // None means "the user did not specify a custom instrument"
+        None,
+        // Downloaded by the launcher, under the launcher's downloaded instruments folder
+        LauncherFile,
+        // A package chosen by the user from disk
+        LocalFile,
+        Addressable
+    }
+
     public enum ReverbMode
     {
         Performance = 0,
@@ -155,6 +173,39 @@ namespace YARG.Settings
         }
 
         public static bool operator != (CustomCharacterInfo left, CustomCharacterInfo right)
+        {
+            return !left.Equals(right);
+        }
+    }
+
+    public struct CustomInstrumentInfo : IEquatable<CustomInstrumentInfo>
+    {
+        public CustomInstrumentSource Source;
+        public string                 Identifier;
+
+        public bool Equals(CustomInstrumentInfo other)
+        {
+            return Source == other.Source && Identifier == other.Identifier;
+        }
+
+#nullable enable
+        public override bool Equals(object? obj)
+#nullable disable
+        {
+            return obj is CustomInstrumentInfo other && Equals(other);
+        }
+
+        public override int GetHashCode()
+        {
+            return HashCode.Combine(Source, Identifier);
+        }
+
+        public static bool operator == (CustomInstrumentInfo left, CustomInstrumentInfo right)
+        {
+            return left.Equals(right);
+        }
+
+        public static bool operator != (CustomInstrumentInfo left, CustomInstrumentInfo right)
         {
             return !left.Equals(right);
         }
@@ -247,6 +298,8 @@ namespace YARG.Settings
             // and we want to enforce the constraint that kind be unique
             public Dictionary<CharacterType,CustomCharacterInfo> CustomCharacters = new();
             public List<CustomCharacterInfo> HiddenCharacters = new();
+
+            public Dictionary<CharacterType,CustomInstrumentInfo> CustomInstruments = new();
 
             public VenueSelectionInfo PinnedVenue;
             public List<VenueSelectionInfo> HiddenVenues = new();
@@ -471,31 +524,43 @@ namespace YARG.Settings
                     GenrelizerMode.Off,
                 };
 
-            public DropdownSetting<HighScoreInfoMode> HighScoreInfo { get; }
-                = new(HighScoreInfoMode.Stars)
+            public ToggleSetting ShowHighScorePercent { get; } =
+                new(true, _ => MusicLibraryMenu.SetReload(MusicLibraryReloadState.Partial));
+
+            public ToggleSetting ShowHighScore { get; } =
+                new(false, _ => MusicLibraryMenu.SetReload(MusicLibraryReloadState.Partial));
+
+            public ToggleSetting ShowHighScoreStars { get; } =
+                new(true, _ => MusicLibraryMenu.SetReload(MusicLibraryReloadState.Partial));
+
+            public DropdownSetting<PerformanceCriteria> BestPlayBy { get; }
+                = new(PerformanceCriteria.Percentage, _ => RefreshBestPerformance())
                 {
-                    HighScoreInfoMode.Stars,
-                    HighScoreInfoMode.Score,
-                    HighScoreInfoMode.Off
+                    PerformanceCriteria.Percentage,
+                    PerformanceCriteria.Score,
                 };
 
-            public DropdownSetting<HighScoreHistoryMode> HighScoreHistory { get; }
-                = new(HighScoreHistoryMode.HighestPercentageDifficulty, _ =>
+            public DropdownSetting<PerformanceSearchArea> BestPlayFrom { get; }
+                = new(PerformanceSearchArea.HighestPlayedDifficulty, _ => RefreshBestPerformance())
                 {
-                    ScoreContainer.InvalidateScoreCache();
-                    SongContainer.InvalidateStarsCache();
-                    MusicLibraryMenu.SetReload(MusicLibraryReloadState.Partial);
-                })
-                {
-                    HighScoreHistoryMode.HighestPercentageOverall,
-                    HighScoreHistoryMode.HighestPercentageDifficulty,
-                    HighScoreHistoryMode.HighestPercentageCurrentDifficulty,
-                    HighScoreHistoryMode.HighestScoreOverall,
-                    HighScoreHistoryMode.HighestScoreDifficulty,
-                    HighScoreHistoryMode.HighestScoreCurrentDifficulty,
+                    PerformanceSearchArea.AllDifficulties,
+                    PerformanceSearchArea.HighestPlayedDifficulty,
+                    PerformanceSearchArea.CurrentDifficultyOnly,
                 };
 
-            public ToggleSetting ShowPercentDecimals { get; } = new(false);
+            // History modes are grouped by criteria, with three search areas per criterion.
+            internal HighScoreHistoryMode HighScoreHistory =>
+                (HighScoreHistoryMode) ((int) BestPlayBy.Value * 3 + (int) BestPlayFrom.Value);
+
+            private static void RefreshBestPerformance()
+            {
+                ScoreContainer.InvalidateScoreCache();
+                SongContainer.InvalidateStarsCache();
+                MusicLibraryMenu.SetReload(MusicLibraryReloadState.Partial);
+            }
+
+            public ToggleSetting ShowPercentDecimals { get; } =
+                new(false, _ => MusicLibraryMenu.SetReload(MusicLibraryReloadState.Partial));
 
             #endregion
 
@@ -932,6 +997,12 @@ namespace YARG.Settings
                 ? TempoEngine.YargStretch
                 : TempoEngine.BassFx;
             public ToggleSetting SaveScoresWithBots { get; } = new(false);
+            public DropdownSetting<OvershellMode> ShowOvershell { get; } = new(OvershellMode.Off)
+            {
+                OvershellMode.Everywhere,
+                OvershellMode.DifficultySelect,
+                OvershellMode.Off,
+            };
             public SliderSetting FontScaling { get; } = new(0f, 0f, 100f, FontScalingCallback);
 
             public DropdownSetting<AudioOutputMode> OutputMode { get; } = new(AudioOutputMode.Shared,
