@@ -102,7 +102,7 @@ function source() {
     catalog: pinnedJson('engine/catalog.json', '900f558654ff24960ee24398d9091fc4ce6171af')
   };
 }
-const supportedModel = generator => ['autochart.fretformer.v1-onnx', 'autochart.fretformer.v2-onnx', 'autochart.fretformer.v3-guitar-onnx'].includes(generator.id);
+const supportedModel = generator => generator.id === 'autochart.fretformer.v3-guitar-onnx';
 function requiredComponents(catalog, component) {
   const result = new Map();
   function visit(entry) {
@@ -137,6 +137,7 @@ function selectedComponentCatalog(catalog, component, pack) {
 }
 async function models(p, install) {
   if (install) {
+    if (!supportedModel({ id: p.modelId })) throw Error('Unsupported model.');
     if (p.licenseAccepted !== true)
       throw Error('Accept and comply with the model licenses before installing. See bundled notices and the upstream catalog.');
     if (!runtimeReady()) await installRuntime();
@@ -182,6 +183,7 @@ async function verifyModel(p, component) {
   }
 }
 async function prepareGenerationModel(p) {
+  if (!supportedModel({ id: p.modelId })) throw Error('Unsupported model.');
   if (!runtimeReady()) await models(p, true);
   const { engine, catalog } = source();
   const component = componentFor(p.modelId, catalog);

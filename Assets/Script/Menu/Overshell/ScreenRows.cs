@@ -16,6 +16,7 @@ using YARG.Localization;
 using YARG.Menu.DifficultySelect;
 using YARG.Menu.ProfileList;
 using YARG.Player;
+using YARG.RemoteLibrary;
 
 namespace YARG.Menu.Overshell
 {
@@ -355,7 +356,7 @@ namespace YARG.Menu.Overshell
                 AddScreenRow(
                     rows: rows,
                     header: _game.Text("Menu.DifficultySelect.Difficulty"),
-                    body: profile.CurrentDifficulty.ToLocalizedName(),
+                    body: DifficultyLabel(card, profile.CurrentDifficulty),
                     screen: ScreenId.Difficulty,
                     enabled: !card.IsReady && card.Options.Difficulties.Count > 0);
             }
@@ -546,21 +547,42 @@ namespace YARG.Menu.Overshell
                     args: new object[] { deviceInfo.Microphones.Count });
         }
 
+        private string DifficultyLabel(Card card, Difficulty difficulty)
+        {
+            string label = difficulty.ToLocalizedName();
+            var instrument = card.Player.Profile.CurrentInstrument;
+            var songs = _band.Songs.Songs;
+            if (songs.Any(song => LocalChartGeneration.IsGenerated(song, instrument, difficulty)))
+                return label + "  [AI]";
+            if (instrument == Instrument.FiveFretGuitar && songs.Any(LocalChartGeneration.HasUnverifiedProvenance))
+                return label + "  [AI?]";
+            return label;
+        }
+
         private void BuildDifficultyPicker(Card card, List<ShownRow> rows)
         {
             var current = card.Player.Profile.CurrentDifficulty;
-            foreach (var difficulty in EnumExtensions<Difficulty>.Values)
-            {
-                if (!card.Options.Difficulties.Contains(difficulty))
-                {
-                    continue;
-                }
+            var menu = _band.Songs.ChartMenu;
+            var offers = menu == null ? null : menu.MissingDifficultyActions(card);
+            IEnumerable<Difficulty> choices = EnumExtensions<Difficulty>.Values;
+            if (card.Player.Profile.CurrentInstrument == Instrument.FiveFretGuitar)
+                choices = choices.OrderByDescending(difficulty => (int) difficulty);
 
+            foreach (var difficulty in choices)
+            {
+                bool playable = card.Options.Difficulties.Contains(difficulty);
+                if (!playable && (offers == null || !offers.ContainsKey(difficulty)))
+                    continue;
+
+                // Rows are pooled, so keep the marker in the immutable label.
+                string body = playable ? DifficultyLabel(card, difficulty)
+                    : $"{difficulty.ToLocalizedName()}  + {offers[difficulty]}";
                 rows.Add(ShownRow.Button(
                     key: new RowKey(RowId.Option, difficulty),
-                    body: difficulty.ToLocalizedName(),
+                    body: body,
+                    bodyColor: playable ? null : new Color(1f, 1f, 1f, 0.67f),
                     pick: RowPick.PickDifficulty(difficulty),
-                    isCurrent: difficulty == current));
+                    isCurrent: playable && difficulty == current));
             }
         }
 

@@ -801,6 +801,28 @@ send({type:'error',message:'unsupported'});
         await RejectAsync(() => plugins.Invoke(plugin, "bad", new JObject(), null, Token), "worker response id mismatch rejected");
         using var cancel = new CancellationTokenSource(150);
         await RejectAsync(() => plugins.Invoke(plugin, "hang", new JObject(), null, cancel.Token), "plugin cancellation protocol");
+        var otherDirectory = Path.Combine(settings.PluginRoot, "other-plugin");
+        Directory.CreateDirectory(otherDirectory);
+        File.Copy(Path.Combine(plugin.Directory, "worker.cjs"), Path.Combine(otherDirectory, "worker.cjs"));
+        var otherManifest = JsonConvert.DeserializeObject<PluginManifest>(File.ReadAllText(Path.Combine(plugin.Directory, "plugin.json")));
+        otherManifest.Id = "org.yarg.other";
+        File.WriteAllText(Path.Combine(otherDirectory, "plugin.json"), JsonConvert.SerializeObject(otherManifest));
+        var other = plugins.Discover().Single(item => item.Id == otherManifest.Id);
+        plugins.SetTrust(other, true);
+        var running = plugins.Invoke(plugin, "hang", new JObject(), null, Token);
+        plugins.SetTrust(plugin, false);
+        await RejectAsync(() => running, "disabling plugin stops running worker");
+        Check(plugins.IsDisabled(plugin) && !plugins.IsTrusted(plugin) && plugins.IsTrusted(other),
+            "plugins disable independently");
+        Reject(() => plugins.TrustForGeneration(plugin), "generation consent cannot re-enable explicitly disabled plugin");
+        await RejectAsync(() => plugins.Invoke(plugin, "installModel", parameters, null, Token),
+            "disabled plugin cannot install models");
+        var reloaded = new ChartPlugins(JsonConvert.DeserializeObject<RemoteLibrarySettings>(JsonConvert.SerializeObject(settings)));
+        Check(reloaded.IsDisabled(plugin) && reloaded.IsTrusted(other), "per-plugin disable persists");
+        plugins.SetTrust(plugin, true);
+        Check(plugins.IsTrusted(plugin) && !plugins.IsDisabled(plugin), "explicit management enable restores access");
+        plugins.SetTrust(other, false);
+        Directory.Delete(otherDirectory, true);
         var file = Path.Combine(plugin.Directory, "plugin.json"); var original = File.ReadAllText(file);
         File.WriteAllText(file, original.Replace("\"ProtocolVersion\":1", "\"ProtocolVersion\":99"));
         Check(plugins.Discover().Count == 0, "manifest protocol version validated");

@@ -6,6 +6,8 @@ using YARG.Menu.Navigation;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
+using Cysharp.Threading.Tasks;
+using YARG.RemoteLibrary;
 using UnityEngine;
 using Object = UnityEngine.Object;
 
@@ -185,7 +187,7 @@ namespace YARG.Helpers
 #elif UNITY_STANDALONE_OSX
             Process.Start("open", $"\"{folderPath}\"");
 #elif UNITY_STANDALONE_LINUX
-            Process.Start("xdg-open", folderPath);
+            OpenLinuxFolder(folderPath).Forget();
 #else
             GUIUtility.systemCopyBuffer = folderPath;
             DialogManager.Instance.ShowMessage(
@@ -195,6 +197,48 @@ namespace YARG.Helpers
 #endif
         }
 
+#if UNITY_STANDALONE_LINUX
+        private static async UniTaskVoid OpenLinuxFolder(string folderPath)
+        {
+            bool opened = false;
+            try
+            {
+                var path = Path.GetFullPath(folderPath);
+                await UniTask.SwitchToThreadPool();
+                foreach (var tool in new[] { "xdg-open", "gio" })
+                {
+                    try
+                    {
+                        var info = new ProcessStartInfo(tool)
+                        {
+                            UseShellExecute = false,
+                            Arguments = (tool == "gio" ? "open " : "") + WorkerProcess.Quote(path)
+                        };
+                        WorkerProcess.RestoreHostEnvironment(info, "LD_LIBRARY_PATH", "YARG_APPIMAGE_HOST_LIBRARY_PATH");
+                        WorkerProcess.RestoreHostEnvironment(info, "LD_PRELOAD", "YARG_APPIMAGE_HOST_PRELOAD");
+                        using var process = Process.Start(info);
+                        if (process != null && (!process.WaitForExit(1500) || process.ExitCode == 0))
+                        {
+                            opened = true;
+                            break;
+                        }
+                    }
+                    catch (Exception) { /* Fall back to the next desktop opener. */ }
+                }
+            }
+            finally
+            {
+                await UniTask.SwitchToMainThread();
+                if (!opened)
+                {
+                    GUIUtility.systemCopyBuffer = folderPath;
+                    DialogManager.Instance.ShowMessage("Could not open folder",
+                        "No desktop file opener succeeded. Folder path copied to clipboard:\n" + folderPath);
+                }
+            }
+        }
+#endif
+
         public static void OpenToFile(string filePath)
         {
 #if UNITY_STANDALONE_WIN
@@ -202,7 +246,7 @@ namespace YARG.Helpers
 #elif UNITY_STANDALONE_OSX
             Process.Start("open", $"-R \"{filePath}\"");
 #elif UNITY_STANDALONE_LINUX
-            Process.Start("xdg-open", Path.GetDirectoryName(filePath));
+            OpenLinuxFolder(Path.GetDirectoryName(filePath)).Forget();
 #else
             GUIUtility.systemCopyBuffer = filePath;
             DialogManager.Instance.ShowMessage(

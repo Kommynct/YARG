@@ -133,6 +133,7 @@ namespace YARG.RemoteLibrary
                 info.EnvironmentVariables.Remove(name);
             if (environment != null) foreach (var entry in environment) info.EnvironmentVariables[entry.Key] = entry.Value;
             using var process = new Process { StartInfo = info };
+            deadline.Token.ThrowIfCancellationRequested();
             if (!process.Start()) throw new IOException("Could not start worker.");
             if (background && RuntimeInformation.IsOSPlatform(OSPlatform.Windows))
             {
@@ -176,7 +177,7 @@ namespace YARG.RemoteLibrary
             }
         }
 
-        private static void RestoreHostEnvironment(ProcessStartInfo info, string name, string savedName)
+        internal static void RestoreHostEnvironment(ProcessStartInfo info, string name, string savedName)
         {
             var saved = Environment.GetEnvironmentVariable(savedName);
             if (saved == null) return;

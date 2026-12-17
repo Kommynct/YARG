@@ -13,6 +13,7 @@ namespace YARG.RemoteLibrary
     {
         private readonly RemoteLibrarySettings _settings;
         private readonly SemaphoreSlim _modelOperations = new SemaphoreSlim(1, 1);
+        private readonly Dictionary<string, HashSet<CancellationTokenSource>> _activeWorkers = new Dictionary<string, HashSet<CancellationTokenSource>>();
         public ChartPlugins(RemoteLibrarySettings settings) { _settings = settings; }
         public IReadOnlyList<PluginManifest> Discover(Action<string> diagnostic = null)
         {
@@ -160,18 +161,45 @@ namespace YARG.RemoteLibrary
                 ". Runtime and models retained. Enable the updated adapter in Manage charting plugins.";
         }
 
+        public bool IsDisabled(PluginManifest plugin)
+        {
+            lock (_settings.TrustedPlugins)
+                return _settings.DisabledPlugins.Contains(plugin.Id);
+        }
+
         public bool IsTrusted(PluginManifest plugin)
         {
             lock (_settings.TrustedPlugins)
-                return _settings.TrustedPlugins.TryGetValue(plugin.Id, out var digest) && digest == plugin.Digest;
+                return !_settings.DisabledPlugins.Contains(plugin.Id) &&
+                    _settings.TrustedPlugins.TryGetValue(plugin.Id, out var digest) && digest == plugin.Digest;
+        }
+
+        public void TrustForGeneration(PluginManifest plugin)
+        {
+            lock (_settings.TrustedPlugins)
+            {
+                if (IsDisabled(plugin))
+                    throw new InvalidOperationException("Plugin is disabled. Enable it in Manage charting plugins.");
+                _settings.TrustedPlugins[plugin.Id] = plugin.Digest;
+            }
         }
 
         public void SetTrust(PluginManifest plugin, bool enabled)
         {
             lock (_settings.TrustedPlugins)
             {
-                if (enabled) _settings.TrustedPlugins[plugin.Id] = plugin.Digest;
-                else _settings.TrustedPlugins.Remove(plugin.Id);
+                if (enabled)
+                {
+                    _settings.DisabledPlugins.Remove(plugin.Id);
+                    _settings.TrustedPlugins[plugin.Id] = plugin.Digest;
+                }
+                else
+                {
+                    _settings.DisabledPlugins.Add(plugin.Id);
+                    _settings.TrustedPlugins.Remove(plugin.Id);
+                    if (_activeWorkers.TryGetValue(plugin.Id, out var active))
+                        foreach (var worker in active.ToArray()) worker.Cancel();
+                }
             }
         }
 
@@ -243,22 +271,48 @@ namespace YARG.RemoteLibrary
             var executable = entry.EndsWith(".cjs", StringComparison.Ordinal) || entry.EndsWith(".mjs", StringComparison.Ordinal)
                 ? _settings.NodePath : entry;
             var args = executable == entry ? Array.Empty<string>() : new[] { entry };
-            await WorkerProcess.Run(executable, args, plugin.Directory,
-                new JObject { ["protocolVersion"] = 1, ["id"] = id, ["method"] = method, ["params"] = parameters }.ToString(Formatting.None),
-                line =>
-                {
-                    var message = JObject.Parse(line);
-                    if ((string)message["id"] != id || (int?)message["protocolVersion"] != 1)
-                        throw new InvalidDataException("Worker response identity/version mismatch.");
-                    if (terminal) throw new InvalidDataException("Worker emitted data after terminal response.");
-                    switch ((string)message["type"])
+            using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(token);
+            lock (_settings.TrustedPlugins)
+            {
+                if (!IsTrusted(plugin)) throw new InvalidOperationException("Plugin is disabled or untrusted.");
+                if (!_activeWorkers.TryGetValue(plugin.Id, out var active))
+                    _activeWorkers[plugin.Id] = active = new HashSet<CancellationTokenSource>();
+                active.Add(cancellation);
+            }
+            try
+            {
+                await WorkerProcess.Run(executable, args, plugin.Directory,
+                    new JObject { ["protocolVersion"] = 1, ["id"] = id, ["method"] = method, ["params"] = parameters }.ToString(Formatting.None),
+                    line =>
                     {
-                        case "progress": progress?.Invoke((string)message["stage"] ?? "generation", Math.Max(0, Math.Min(1, (double?)message["fraction"] ?? 0))); break;
-                        case "result": result = message["result"] as JObject ?? throw new InvalidDataException("Invalid result."); terminal = true; break;
-                        case "error": error = (string)message["message"] ?? "Plugin failed."; terminal = true; break;
-                        default: throw new InvalidDataException("Unknown worker response type.");
-                    }
-                }, token, method == "generate" ? 7200 : 3600, background: true, limitCpu: method == "generate");
+                        var message = JObject.Parse(line);
+                        if ((string)message["id"] != id || (int?)message["protocolVersion"] != 1)
+                            throw new InvalidDataException("Worker response identity/version mismatch.");
+                        if (terminal) throw new InvalidDataException("Worker emitted data after terminal response.");
+                        switch ((string)message["type"])
+                        {
+                            case "progress": progress?.Invoke((string)message["stage"] ?? "generation", Math.Max(0, Math.Min(1, (double?)message["fraction"] ?? 0))); break;
+                            case "result": result = message["result"] as JObject ?? throw new InvalidDataException("Invalid result."); terminal = true; break;
+                            case "error": error = (string)message["message"] ?? "Plugin failed."; terminal = true; break;
+                            default: throw new InvalidDataException("Unknown worker response type.");
+                        }
+                    }, cancellation.Token, method == "generate" ? 7200 : 3600, background: true, limitCpu: method == "generate");
+            }
+            catch (OperationCanceledException) when (!token.IsCancellationRequested && cancellation.IsCancellationRequested)
+            {
+                throw new InvalidOperationException("Plugin was disabled during execution.");
+            }
+            finally
+            {
+                lock (_settings.TrustedPlugins)
+                {
+                    var active = _activeWorkers[plugin.Id];
+                    active.Remove(cancellation);
+                    if (active.Count == 0) _activeWorkers.Remove(plugin.Id);
+                }
+            }
+            if (cancellation.IsCancellationRequested && !token.IsCancellationRequested)
+                throw new InvalidOperationException("Plugin was disabled during execution.");
             if (error != null) throw new InvalidOperationException(error);
             return result ?? throw new InvalidDataException("Worker exited without a result.");
         }

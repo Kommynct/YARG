@@ -6,6 +6,7 @@ using YARG.Core;
 using YARG.Core.Audio;
 using YARG.Core.Chart;
 using YARG.Core.Game;
+using YARG.Core.Song;
 using YARG.Gameplay.Visuals;
 using YARG.Menu.ProfileList;
 using YARG.Input.Serialization;
@@ -517,6 +518,30 @@ namespace YARG.Menu.Overshell
 
             Game.AnnouncePartChanged(card.Player.Profile);
             UnreadyBlockedVocalistsIfSongMode(card);
+        }
+
+        public void RefreshGeneratedSong(SongEntry song, Card requester, Difficulty difficulty)
+        {
+            // Share the scanner result with every seat without restarting the strip or
+            // resetting other players' selected instruments, readiness or open screens.
+            _songs = new SongChoice(new[] { song }, song, _songs.IsCareer, _songs.ChartMenu);
+            foreach (var card in Seating.CardsInSeatOrder)
+            {
+                if (card.Phase != CardPhase.Playing) continue;
+                var profile = card.Player.Profile;
+                var previous = profile.CurrentDifficulty;
+                // Collect applies the preferred fallback. Merely adding an option must
+                // never switch a player to that newly available difficulty.
+                card.ReplaceOptions(Rules.Collect(card));
+                if (card.Options.Difficulties.Contains(previous))
+                    profile.CurrentDifficulty = previous;
+
+                if (card == requester)
+                    card.RefreshDifficulty(difficulty);
+                else
+                    card.Refresh();
+            }
+            PublishCardsChanged();
         }
 
         public void SetDifficulty(Card card, Difficulty difficulty)

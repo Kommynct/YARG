@@ -14,14 +14,22 @@ namespace YARG.Menu.Overshell
         public readonly IReadOnlyList<SongEntry> Songs;
         public readonly SongEntry CurrentSong;
         public readonly bool IsCareer;
+        internal readonly DifficultySelect.DifficultySelectMenu ChartMenu;
 
         internal static readonly SongChoice NONE = new(new List<SongEntry>(), currentSong: null, isCareer: false);
 
         public SongChoice(IReadOnlyList<SongEntry> songs, SongEntry currentSong, bool isCareer)
+            : this(songs, currentSong, isCareer, null)
+        {
+        }
+
+        internal SongChoice(IReadOnlyList<SongEntry> songs, SongEntry currentSong, bool isCareer,
+            DifficultySelect.DifficultySelectMenu chartMenu)
         {
             Songs = songs;
             CurrentSong = currentSong;
             IsCareer = isCareer;
+            ChartMenu = chartMenu;
         }
     }
 

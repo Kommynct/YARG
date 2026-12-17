@@ -791,7 +791,8 @@ namespace YARG.RemoteLibrary
                 return;
             }
             var plugin = _plugins.Discover().Single(p => p.Id == job.Options.PluginId);
-            var model = plugin.Models.Single(m => m.Id == job.Options.ModelId);
+            var model = plugin.Models.SingleOrDefault(m => m.Id == job.Options.ModelId)
+                ?? throw new InvalidOperationException("Saved charting model is unavailable. Choose another model in Edit settings and retry.");
             job.Options.ValidateFor(model);
             job.UpdateOptions?.ValidateFor(model);
             var currentFingerprint = Fingerprint(job.Track, job.Options, plugin, model);
@@ -815,6 +816,7 @@ namespace YARG.RemoteLibrary
                 job.PluginVersion = plugin.Version;
                 Save(job);
             }
+            if (!_plugins.IsTrusted(plugin)) throw new InvalidOperationException("Selected chart plugin has not been trusted or is disabled.");
             var workspace = SafePath.Child(JobsRoot, job.Id);
             Directory.CreateDirectory(workspace); SafePath.RejectLinks(workspace);
             var package = SafePath.Child(workspace, "package");

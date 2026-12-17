@@ -1053,6 +1053,33 @@ namespace YARG.Tests.EditMode
         }
 
         [Test]
+        public void RegeneratedDifficultyRefreshesBothCardsWithoutChangingTheirSelection() =>
+            WithControllers(2, (band, pads) =>
+            {
+                OpenSong(band, SongWith(("FiveFretGuitar", DifficultyMask.Expert)));
+                var cards = pads.Select(pad => AddGuitarist(band, Instrument.FiveFretGuitar, pad)).ToArray();
+                foreach (var card in cards)
+                {
+                    var profile = (YargProfile) Get(Get(card, "Player"), "Profile");
+                    profile.CurrentDifficulty = Difficulty.Expert;
+                    profile.DifficultyFallback = Difficulty.Hard;
+                    CollectionAssert.DoesNotContain((IEnumerable) Get(Get(card, "Options"), "Difficulties"), Difficulty.Hard);
+                }
+
+                var refreshed = SongWith(("FiveFretGuitar", DifficultyMask.Expert | DifficultyMask.Hard));
+                Call(band, "RefreshGeneratedSong", refreshed, cards[0], Difficulty.Hard);
+
+                Assert.That(Get(Get(band, "Songs"), "CurrentSong"), Is.SameAs(refreshed));
+                foreach (var card in cards)
+                {
+                    CollectionAssert.Contains((IEnumerable) Get(Get(card, "Options"), "Difficulties"), Difficulty.Hard);
+                    var profile = (YargProfile) Get(Get(card, "Player"), "Profile");
+                    Assert.That(profile.CurrentDifficulty, Is.EqualTo(Difficulty.Expert));
+                    Assert.That(profile.DifficultyFallback, Is.EqualTo(Difficulty.Hard));
+                }
+            });
+
+        [Test]
         public void SetlistOnlyOffersInstrumentsWithADifficultyEverySongHas()
         {
             var expertGuitar = SongWith(

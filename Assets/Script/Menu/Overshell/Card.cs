@@ -658,8 +658,23 @@ namespace YARG.Menu.Overshell
             Publish(picked ? CardUpdate.NewScreenFromTop(selectRow: null) : CardUpdate.Refresh());
         }
 
+        public void RefreshDifficulty(Difficulty difficulty)
+        {
+            if (Screen == ScreenId.Difficulty)
+                Publish(CardUpdate.Refresh(new RowKey(RowId.Option, difficulty)));
+            else
+                Refresh();
+        }
+
         private void PickDifficulty(Difficulty difficulty)
         {
+            if (!Options.Difficulties.Contains(difficulty))
+            {
+                var menu = Band.Songs.ChartMenu;
+                if (menu != null) menu.OfferDifficulty(this, difficulty);
+                return;
+            }
+
             Band.SetDifficulty(this, difficulty);
             _opened.Clear();
             ShowNavigatedScreen(RowId.Ready);
