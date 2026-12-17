@@ -207,21 +207,28 @@ namespace YARG.Settings.Metadata
         private static string ModelLabel(ChartModel model) => string.IsNullOrWhiteSpace(model.Label) ? model.Id : model.Label;
 
         internal static IEnumerable<ChartModel> ImportModels(PluginManifest plugin) =>
-            plugin.Models.Where(model => model.InputFormats.Contains("audio/ogg") &&
-                (plugin.Id != "org.yarg.autochart" || model.Id != "autochart.fretformer.v1-onnx"));
+            plugin.Models.Where(model => model.InputFormats.Contains("audio/ogg"));
 
         private void ManageChartPlugins(RemoteLibraryRuntime runtime)
         {
             var manager = DialogManager.Instance;
             var dialog = manager.ShowList("Charting plugins");
-            dialog.AddListButton("Open plugin folder", () => FileExplorerHelper.OpenFolder(runtime.Settings.PluginRoot), false);
+            dialog.AddListButton("Open plugin folder", () =>
+            {
+                try
+                {
+                    Directory.CreateDirectory(runtime.Settings.PluginRoot);
+                    FileExplorerHelper.OpenFolder(runtime.Settings.PluginRoot);
+                }
+                catch (Exception ex) { ShowChartStatus(ex.Message); }
+            }, false);
             dialog.AddListButton("Rescan plugins", () => { manager.ClearDialog(); ManageChartPlugins(runtime); }, false);
             foreach (var plugin in runtime.Plugins.Discover())
             {
                 bool enabled = runtime.Plugins.IsTrusted(plugin);
                 var label = string.Join(", ", ImportModels(plugin).Select(ModelLabel));
-                if (plugin.Id == "org.yarg.autochart") label += " (adapter " + plugin.Version + ")";
-                dialog.AddListButton((enabled ? "Disable " : "Enable ") + PlainText(label == "" ? plugin.Id : label), () =>
+                label = (label == "" ? plugin.Id : label + " (" + plugin.Id + ")") + " · " + plugin.Version;
+                dialog.AddListButton((enabled ? "Disable " : "Enable ") + PlainText(label), () =>
                 {
                     manager.ClearDialog();
                     if (enabled)
@@ -248,7 +255,7 @@ namespace YARG.Settings.Metadata
             {
                 var settings = runtime.Settings;
                 var enabled = runtime.Plugins.Discover().Where(runtime.Plugins.IsTrusted).ToArray();
-                if (!enabled.Any(plugin => plugin.Id == settings.Generation.PluginId))
+                if (!enabled.Any(plugin => plugin.Id == settings.Generation.PluginId && ImportModels(plugin).Any(model => model.Id == settings.Generation.ModelId)))
                 {
                     var plugin = enabled.FirstOrDefault(item => ImportModels(item).Any());
                     if (plugin != null) settings.Generation.SelectModel(plugin, ImportModels(plugin).First());

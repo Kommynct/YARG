@@ -671,7 +671,7 @@ namespace YARG.Menu.DifficultySelect
             if (remote && managed == null) return null;
             var options = (managed?.Options ?? runtime.Settings.Generation).Copy();
             var models = runtime.Plugins.Discover()
-                .Where(plugin => managed != null ? plugin.Id == options.PluginId : plugin.SupportsImportedChartSync)
+                .Where(plugin => !runtime.Plugins.IsDisabled(plugin) && (managed != null ? plugin.Id == options.PluginId : plugin.SupportsImportedChartSync))
                 .SelectMany(plugin => plugin.Models.Where(model => model.Instruments.Contains("five-fret-guitar") &&
                     model.InputFormats.Contains("audio/ogg") &&
                     (managed == null || model.Revision == managed.ModelRevision))
@@ -822,7 +822,7 @@ namespace YARG.Menu.DifficultySelect
                     if (!manager.TryClearDialog(confirm) || !isActiveAndEnabled) return;
                     try
                     {
-                        if (needsTrust) offer.Runtime.Plugins.SetTrust(offer.Plugin, true);
+                        if (needsTrust) offer.Runtime.Plugins.TrustForGeneration(offer.Plugin);
                         if (needsLicense) offer.Runtime.Plugins.AcceptModelLicense(offer.Plugin, offer.Model);
                         if (needsTrust || needsLicense) offer.Runtime.Save();
                         GenerateDifficulty(song, difficulty, offer, options).Forget();

@@ -220,9 +220,9 @@ namespace YARG.RemoteLibrary
         [JsonProperty("PreviewOnHover")] public bool PreviewOnSelection = true;
         public bool DownloadPermissionConfirmed;
         public Dictionary<string, string> TrustedPlugins = new Dictionary<string, string>();
+        public HashSet<string> DisabledPlugins = new HashSet<string>();
         public HashSet<string> AcceptedModelLicenses = new HashSet<string>();
         public GenerationOptions Generation = new GenerationOptions();
-        public int AutochartDefaultsVersion;
         // Explicit mapping to an authorized original file, never title/artist matching.
         public Dictionary<string, string> LocalVideos = new Dictionary<string, string>();
     }
