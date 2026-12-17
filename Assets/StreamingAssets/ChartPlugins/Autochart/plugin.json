@@ -1,10 +1,47 @@
 {
   "ProtocolVersion": 1,
   "Id": "org.yarg.autochart",
-  "Version": "0.6.0",
+  "Version": "0.7.0",
   "SupportsRuntimeInstall": true,
   "EntryPoint": "worker.cjs",
   "Models": [
+    {
+      "Id": "autochart.fretformer.v3-guitar-onnx",
+      "Revision": "3.0.0",
+      "Label": "Fretformer 3",
+      "License": "Fretformer-3-Model-License-1.0; CC-BY-NC-4.0 (Diffusion beat finder)",
+      "Instruments": [
+        "five-fret-guitar"
+      ],
+      "Difficulties": [
+        "easy",
+        "medium",
+        "hard",
+        "expert"
+      ],
+      "InputFormats": [
+        "audio/ogg",
+        "audio/wav",
+        "audio/flac"
+      ],
+      "Devices": [
+        "auto",
+        "cpu",
+        "webgpu",
+        "cuda"
+      ],
+      "Requirements": "Standalone Node >=24; FFmpeg; ONNX Runtime. Approximately 710 MB model download. Non-commercial use only. Built with Autochart: https://github.com/dvar0/autochart",
+      "AutochartOptionsVersion": 2,
+      "StyleKnobs": [
+        "speed",
+        "chords",
+        "hopos",
+        "taps",
+        "movement"
+      ],
+      "SupportsSoloMarkers": true,
+      "SupportsNps": true
+    },
     {
       "Id": "autochart.fretformer.v1-onnx",
       "Revision": "1.0.0",
@@ -31,7 +68,7 @@
         "cuda"
       ],
       "Requirements": "Standalone Node >=24; FFmpeg; ONNX Runtime. GPU support depends on the driver and runtime. Approximately 1.2 GB model storage.",
-      "AutochartOptionsVersion": 1,
+      "AutochartOptionsVersion": 2,
       "StyleKnobs": [
         "speed",
         "chords",
@@ -67,7 +104,7 @@
         "cuda"
       ],
       "Requirements": "Standalone Node >=24; FFmpeg; ONNX Runtime. GPU support depends on the driver and runtime. Approximately 1.2 GB model storage.",
-      "AutochartOptionsVersion": 1,
+      "AutochartOptionsVersion": 2,
       "StyleKnobs": [
         "speed",
         "chords",
@@ -106,6 +143,10 @@
     {
       "Version": "0.5.0",
       "Digest": "d7a81ed7f73a7b57c63ebfd29f9375c0f1ce7ced25fb532c88074c3eae7d13a1"
+    },
+    {
+      "Version": "0.6.0",
+      "Digest": "9606aa4aa5d6bd44ae17a32215f964931dc8013ae3c44fa5c87fa0eb32c1f4ac"
     }
   ],
   "SupportsEarlyAudioGeneration": true,

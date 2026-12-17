@@ -382,12 +382,13 @@ namespace YARG.RemoteLibrary
             if (!_plugins.IsTrusted(plugin)) throw new InvalidOperationException("Selected chart plugin has not been trusted.");
             var model = plugin.Models.SingleOrDefault(m => m.Id == options.ModelId)
                 ?? throw new InvalidOperationException("Selected model is unavailable.");
-            options.ApplyModelDefaults(model);
-            options.ValidateFor(model);
-            var fingerprint = Fingerprint(track, options, plugin, model);
             lock (_gate)
             {
                 var existing = _jobs.FindLast(job => SameTrack(job.Track, track));
+                if (options.Seed == -1 && existing != null) options.Seed = existing.Options.Seed;
+                options.ApplyModelDefaults(model);
+                options.ValidateFor(model);
+                var fingerprint = Fingerprint(track, options, plugin, model);
                 if (existing != null)
                 {
                     if (existing.Fingerprint == fingerprint &&
@@ -617,6 +618,51 @@ namespace YARG.RemoteLibrary
             }
             Changed?.Invoke();
         }
+        public void Retry(string id, GenerationOptions requestedOptions)
+        {
+            var options = requestedOptions.Copy();
+            var plugin = _plugins.Discover().SingleOrDefault(item => item.Id == options.PluginId);
+            if (plugin == null || !_plugins.IsTrusted(plugin))
+                throw new InvalidOperationException("Enable the selected charting plugin first.");
+            var model = plugin.Models.Single(item => item.Id == options.ModelId);
+            options.ApplyModelDefaults(model);
+            options.ValidateFor(model);
+            lock (_gate)
+            {
+                var job = _jobs.Single(item => item.Id == id);
+                if (job.Stage is not (ImportStage.Failed or ImportStage.Cancelled or ImportStage.Interrupted) ||
+                    _cancellations.ContainsKey(id))
+                    throw new InvalidOperationException("Wait for the current import or chart update to finish.");
+                if (!job.ResumeOnOpen && _jobs.Count(IsPending) >= Capacity)
+                    throw new InvalidOperationException("Import queue is full.");
+                var target = SongTarget(job);
+                if (Directory.Exists(target))
+                {
+                    if (job.UpdateOptions != null && TryFinishChartUpdate(job, target))
+                    {
+                        Transition(job, ImportStage.Registration);
+                        throw new InvalidOperationException("The previous chart update was already saved. Wait for registration, then regenerate.");
+                    }
+                    if (!FinishSharedPublication(target, job)) VerifyCompleted(target, job.Fingerprint);
+                    File.Delete(SafePath.Child(target, "notes.update"));
+                    QueueChartUpdate(job, options, true);
+                }
+                else
+                {
+                    if (job.UpdateOptions != null)
+                        throw new InvalidOperationException("Saved song is missing.");
+                    job.Options = options;
+                    job.ModelRevision = model.Revision;
+                    job.ModelLabel = model.Label;
+                    job.PluginVersion = plugin.Version;
+                    job.Fingerprint = Fingerprint(job.Track, options, plugin, model);
+                    job.DiscardOnCancel = false;
+                    QueueImport(job);
+                }
+            }
+            Changed?.Invoke();
+        }
+
         public void MarkRegistered(string id)
         {
             lock (_gate)

@@ -107,11 +107,28 @@ namespace YARG.RemoteLibrary
                 BundledAdapterStatus = "Bundled Autochart update failed: " + ex.Message;
                 YargLogger.LogException(ex);
             }
-            if (Settings.Generation.PluginId == "org.yarg.autochart" && Settings.Generation.ModelId == "autochart.fretformer.v1-onnx")
+            if (Settings.Generation.PluginId == "org.yarg.autochart")
             {
                 var adapter = Plugins.Discover().FirstOrDefault(plugin => plugin.Id == Settings.Generation.PluginId);
-                var currentModel = adapter?.Models.FirstOrDefault(model => model.Id == "autochart.fretformer.v2-onnx");
-                if (currentModel != null) Settings.Generation.SelectModel(adapter, currentModel);
+                var currentModel = adapter?.Models.FirstOrDefault(model => model.Id == "autochart.fretformer.v3-guitar-onnx");
+                if (currentModel != null && Settings.AutochartDefaultsVersion == 0)
+                {
+                    if (Settings.Generation.ModelId is "autochart.fretformer.v1-onnx" or "autochart.fretformer.v2-onnx")
+                    {
+                        // V2 and V3 share the existing style controls; preserve explicit overrides.
+                        var controls = Settings.Generation.ModelId == "autochart.fretformer.v2-onnx" ? Settings.Generation.Autochart : null;
+                        Settings.Generation.SelectModel(adapter, currentModel);
+                        Settings.Generation.Autochart = controls;
+                    }
+                    Settings.AutochartDefaultsVersion = 1;
+                }
+                else if (currentModel == null && adapter != null &&
+                    (Settings.Generation.ModelId == "autochart.fretformer.v1-onnx" ||
+                     !adapter.Models.Any(model => model.Id == Settings.Generation.ModelId)))
+                {
+                    var fallback = adapter.Models.FirstOrDefault(model => model.Id == "autochart.fretformer.v2-onnx");
+                    if (fallback != null) Settings.Generation.SelectModel(adapter, fallback);
+                }
             }
             Save();
             Search = new YouTubeMusicProvider(Http);

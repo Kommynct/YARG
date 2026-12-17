@@ -764,6 +764,7 @@ if(r.method==='installModel'||r.method==='updateModel'){if(p.modelRevision&&p.li
 if(r.method==='bad'){send({type:'result',id:'wrong',result:{}});return;}
 if(r.method==='hang'){setInterval(()=>{},1000);return;}
 if(r.method==='generate'){
+if(p.options.Seed===998){send({type:'error',message:'fixture bad seed'});return;}
 if(p.track.VideoId==='retrymedia1'||p.track.VideoId==='retrychart1'){
 const count=path.join(p.modelRoot,p.track.VideoId);
 const previous=fs.existsSync(count)?Number(fs.readFileSync(count,'utf8')):0;
@@ -782,7 +783,7 @@ send({type:'error',message:'unsupported'});
         var manifest = new PluginManifest { ProtocolVersion = 1, Id = "org.yarg.test", Version = "1.0.0", EntryPoint = "worker.cjs",
             Models = new[] { new ChartModel { Id = "test", Revision = "1", Label = "Protocol test fixture", Instruments = new[] { "five-fret-guitar" }, Difficulties = new[] { "hard", "expert" }, InputFormats = new[] { "audio/ogg" }, Devices = new[] { "auto", "cpu", "webgpu" } } } };
         File.WriteAllText(Path.Combine(directory, "plugin.json"), JsonConvert.SerializeObject(manifest));
-        settings.Generation.PluginId = manifest.Id; settings.Generation.ModelId = "test";
+        settings.Generation.PluginId = manifest.Id; settings.Generation.ModelId = "test"; settings.Generation.Seed = 12345;
         return settings;
     }
     private static async Task TestPlugins(RemoteLibrarySettings settings)
@@ -920,7 +921,13 @@ send({type:'error',message:'unsupported'});
             previousVideoHash == SafePath.FileHash(Path.Combine(completed.SongDirectory, "video.webm")),
             "regeneration replaces generated notes and options without reacquiring media");
         queue.MarkRegistered(job.Id);
-        queue.Regenerate(job.Id, replacement);
+        var bad = replacement.Copy();
+        bad.Seed = 998;
+        queue.Regenerate(job.Id, bad);
+        await WaitForCondition(() => queue.ActiveJobs == 0 && queue.FindByTrack(track).Stage == ImportStage.Failed);
+        Check(queue.FindByTrack(track).UpdateOptions.Seed == 998 && File.Exists(existingChart),
+            "failed regeneration retains saved chart and editable options");
+        queue.Retry(job.Id, replacement);
         await WaitFor(queue, ImportStage.Registration);
         completed = queue.Snapshot().Single();
         Check(completed.UpdateOptions == null && completed.Options.Seed == replacement.Seed,
@@ -980,7 +987,11 @@ send({type:'error',message:'unsupported'});
                 "per-song options are detached, persisted and never modify defaults");
             Check(JObject.FromObject(new GenerationOptions())["Autochart"] == null, "legacy default generation serialization remains unchanged");
             options.Autochart = new AutochartGenerationOptions();
-            Check(options.Autochart.Temperature == 0.95 && options.Autochart.TopP == 0.98, "default sampling matches pinned upstream Standard preset");
+            Check(options.Autochart.Temperature == 0.95 && options.Autochart.TopP == 0.98 && options.Autochart.GuidanceScale == null &&
+                new GenerationOptions().Seed == -1, "default sampling, guidance and random seed match upstream");
+            var random = new GenerationOptions();
+            random.ApplyModelDefaults(model);
+            Check(random.Seed > 0 && random.Seed < int.MaxValue, "random seed is resolved before creating the job fingerprint");
             Reject(() => options.ValidateFor(model), "advanced options require declared plugin support");
             model.AutochartOptionsVersion = 1;
             model.StyleKnobs = new[] { "speed" };
@@ -1070,10 +1081,23 @@ send({type:'error',message:'unsupported'});
             Check(File.Exists(Path.Combine(workspace, "source.receipt.json")) && File.Exists(Path.Combine(workspace, "prepared.json")),
                 "verified acquisition and media survive a later import failure");
             if (id == "retrychart1")
+            {
                 Directory.Delete(Path.Combine(package, "song.ini"));
-            queue.Retry(job.Id);
+                queue.Retry(job.Id);
+            }
+            else
+            {
+                var retry = job.Options.Copy();
+                retry.Seed = 734;
+                retry.Difficulties = new[] { "hard" };
+                queue.Retry(job.Id, retry);
+            }
             await WaitFor(queue, ImportStage.Registration);
             var complete = queue.FindByTrack(track);
+            if (id == "retrymedia1")
+                Check(complete.Options.Seed == 734 && complete.Options.Difficulties.SequenceEqual(new[] { "hard" }) &&
+                    complete.Id == job.Id,
+                    "edited failed import reuses the original job and persists replacement settings");
             Check(SafePath.FileHash(Path.Combine(complete.SongDirectory, "video.webm")) == videoHash &&
                 File.GetLastWriteTimeUtc(Path.Combine(complete.SongDirectory, "video.webm")) == videoTime,
                 "retry reuses the encoded video byte-for-byte without re-encoding");
@@ -1637,7 +1661,7 @@ send({type:'error',message:'unsupported'});
         var song = ScanLocal();
         Check(LocalChartGeneration.Available(song).SequenceEqual(new[] { "easy", "medium", "hard" }),
             "real scanner recognizes missing lower difficulties");
-        var options = new GenerationOptions { Device = "cpu", Difficulties = new[] { "easy", "hard" } };
+        var options = new GenerationOptions { Device = "cpu", Seed = 12345, Difficulties = new[] { "easy", "hard" } };
         var fractions = new List<double>();
         void Progress(string stage, double fraction)
         {

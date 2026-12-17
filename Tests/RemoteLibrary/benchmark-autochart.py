@@ -12,8 +12,7 @@ import tempfile
 import time
 import uuid
 
-BASELINE = "eb285c8176b157eca0bab7c2fd5444c2363d2010"
-MODEL = "autochart.fretformer.v2-onnx"
+MODEL = "autochart.fretformer.v3-guitar-onnx"
 ADAPTER = Path("Assets/StreamingAssets/ChartPlugins/Autochart")
 
 def invoke(worker, method, parameters, label, records, batch=False, encoder_cache=True):
@@ -54,10 +53,11 @@ def invoke(worker, method, parameters, label, records, batch=False, encoder_cach
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--output", type=Path, default=Path("benchmark-results.json"))
-    parser.add_argument("--baseline", default=BASELINE)
+    parser.add_argument("--baseline", help="Optional compatible adapter revision with the same upstream pin")
     parser.add_argument("--host-integration", action="store_true")
     parser.add_argument("--long-songs", action="store_true", help="Run additional multi-minute procedural fixtures")
     parser.add_argument("--gpu-probe", action="store_true", help="Compare explicit WebGPU with CPU and record actual provider")
+    parser.add_argument("--smoke", action="store_true", help="Run a short actual-model generation and imported-sync check")
     parser.add_argument("--throughput-only", action="store_true", help="Measure long songs and sustained real host queue without parity suite")
     args = parser.parse_args()
     records = []
@@ -69,14 +69,14 @@ def main():
             shutil.copyfile(ADAPTER / name, plugin / name)
         worker = plugin / "worker.cjs"
         candidate = worker.read_bytes()
-        baseline = None if args.throughput_only else subprocess.check_output(["git", "show", f"{args.baseline}:{ADAPTER}/worker.cjs"])
+        baseline = candidate if args.throughput_only or not args.baseline else subprocess.check_output(["git", "show", f"{args.baseline}:{ADAPTER}/worker.cjs"])
         models = root / "models"
         models.mkdir()
         # The requested benchmark uses the actual noncommercial model under its
         # upstream license; neither weights nor runtime binaries are uploaded.
         invoke(worker, "installRuntime", {"modelRoot": str(models)}, "runtime-install", records)
         invoke(worker, "installModel", {"modelRoot": str(models), "modelId": MODEL,
-               "modelRevision": "2.0.0", "licenseAccepted": True}, "model-install", records)
+               "modelRevision": "3.0.0", "licenseAccepted": True}, "model-install", records)
         records[-1]["installed_model_bytes"] = sum(f.stat().st_size for f in models.rglob("*") if f.is_file())
         print("Installed model bytes:", records[-1]["installed_model_bytes"], flush=True)
         audio = plugin / "runtime/autochart/fixtures/demo/autochart-demo-30s.wav"
@@ -88,7 +88,7 @@ def main():
             directory = root / label
             directory.mkdir()
             params = {"audioPath": str(input_audio), "outputDirectory": str(directory), "modelRoot": str(models),
-                      "modelId": MODEL, "modelRevision": "2.0.0", "ffmpegPath": "ffmpeg",
+                      "modelId": MODEL, "modelRevision": "3.0.0", "ffmpegPath": "ffmpeg",
                       "options": {"PluginId": "org.yarg.autochart", "ModelId": MODEL,
                                   "Instruments": ["five-fret-guitar"], "Difficulties": requested,
                                   "Device": device, "Seed": 12345},
@@ -110,6 +110,15 @@ def main():
                 records[-1]["cache_bytes"] = sum(f.stat().st_size for f in cache.rglob("*") if f.is_file())
             return chart
         try:
+            if args.smoke:
+                chart = generate("smoke-four", candidate, ["hard", "expert"], root / "smoke-cache", batch=True)
+                assert not any("Batch engine unavailable" in event["stage"] for event in records[-1]["stages"]), "Batch engine fell back"
+                def part(name):
+                    return re.search(rb"\[" + name.encode() + rb"\]\s*\{([^}]*)\}", chart).group(1)
+                source = b"[Song]\n{" + part("Song") + b"}\n[SyncTrack]\n{" + part("SyncTrack") + b"}\n"
+                synced = generate("smoke-imported-sync", candidate, ["hard"], root / "smoke-cache", source=source)
+                assert re.search(rb"\[SyncTrack\]\s*\{([^}]*)\}", synced).group(1).split() == part("SyncTrack").split()
+                return
             if args.throughput_only:
                 for duration in (120, 240, 480):
                     long_audio = root / f"procedural-{duration}s.wav"
@@ -136,7 +145,7 @@ def main():
             assert batch == reference, "Session reuse changed the seeded chart output"
             assert not any("Batch engine unavailable" in event["stage"] for event in records[-1]["stages"]), "Batch engine fell back instead of running"
             hits = sum("reusing encoder context" in event["stage"] for event in records[-1]["stages"])
-            assert hits == 3, f"Expected one encoder execution and three reuses; observed {hits} reuses"
+            assert hits == 0, f"Fretformer 3 should not enter the legacy AR encoder cache; observed {hits} reuses"
             without_encoder_cache = generate("batch-four-no-encoder-cache", candidate, difficulties,
                                              root / "batch-control-cache", batch=True, encoder_cache=False)
             assert without_encoder_cache == batch, "Encoder context reuse changed seeded chart output"
