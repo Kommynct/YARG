@@ -628,7 +628,20 @@ namespace YARG.Menu.MusicLibrary
                     dialog.Message.text = SafeDialogText(message);
                     last = message;
                 }
-                if (!job.ShowsProgress) return;
+                if (!job.ShowsProgress)
+                {
+                    if (CanRetry(job))
+                    {
+                        var edit = dialog.AddDialogButton("Menu.Common.Confirm", MenuData.Colors.ConfirmButton, () =>
+                        {
+                            if (!DialogManager.Instance.TryClearDialog(dialog)) return;
+                            try { EditFailedImport(job); }
+                            catch (Exception ex) { ReportImportError(ex); }
+                        });
+                        edit.Text.text = "Edit settings and retry";
+                    }
+                    return;
+                }
                 await UniTask.Delay(250, ignoreTimeScale: true);
             }
         }

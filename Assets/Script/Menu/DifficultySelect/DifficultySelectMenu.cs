@@ -855,7 +855,7 @@ namespace YARG.Menu.DifficultySelect
             library.OpenSongChartActions(song);
         }
 
-        private static void ShowGenerationError(Exception ex)
+        private static void ShowGenerationError(Exception ex, Action edit = null)
         {
             YargLogger.LogException(ex);
             if (!DialogManager.Instance.IsDialogShowing)
@@ -863,6 +863,14 @@ namespace YARG.Menu.DifficultySelect
                 var manager = DialogManager.Instance;
                 var error = manager.ShowMessage("Could not generate difficulty", SafeText(ex.Message));
                 error.BackAction = () => manager.TryClearDialog(error);
+                if (edit != null)
+                {
+                    var button = error.AddDialogButton("Menu.Common.Confirm", MenuData.Colors.ConfirmButton, () =>
+                    {
+                        if (manager.TryClearDialog(error)) edit();
+                    });
+                    button.Text.text = "Edit settings and retry";
+                }
             }
         }
 
@@ -998,7 +1006,7 @@ namespace YARG.Menu.DifficultySelect
             catch (Exception ex)
             {
                 manager.TryClearDialog(dialog);
-                if (this != null && isActiveAndEnabled) ShowGenerationError(ex);
+                if (this != null && isActiveAndEnabled) ShowGenerationError(ex, () => OpenGenerationSettings(original));
                 else YargLogger.LogException(ex);
             }
             finally
