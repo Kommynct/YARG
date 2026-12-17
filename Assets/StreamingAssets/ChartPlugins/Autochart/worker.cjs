@@ -7,7 +7,8 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 const { spawn } = require('node:child_process');
 const readline = require('node:readline');
-const PIN = '9e919e149f23c3f2cb4d9353e366cc9448e4d1eb';
+const PIN = '2c9adde3331a6979a804334607b4171f286c5645';
+const PREVIOUS_PIN = '9e919e149f23c3f2cb4d9353e366cc9448e4d1eb';
 const ROOT = path.join(__dirname, 'runtime');
 const UPSTREAM = path.join(ROOT, 'autochart');
 const children = new Set();
@@ -62,9 +63,13 @@ async function installRuntime() {
     }
   }
   const head = fs.readFileSync(path.join(UPSTREAM, '.git', 'HEAD'), 'utf8').trim();
-  if (head !== PIN) throw Error('Autochart source revision mismatch. Remove runtime and reinstall the pinned source.');
+  if (head === PREVIOUS_PIN) {
+    progress('runtime-source-update');
+    await run('git', ['fetch', '--depth=1', 'https://github.com/dvar0/autochart.git', PIN], UPSTREAM);
+    await run('git', ['checkout', '--detach', PIN], UPSTREAM);
+  } else if (head !== PIN) throw Error('Autochart source revision mismatch. Remove runtime and reinstall the pinned source.');
   await fsp.writeFile(path.join(ROOT, 'package.json'), JSON.stringify({private: true, dependencies: {
-    'onnxruntime-node': '1.27.0', 'tar': '7.5.22', 'yauzl': '3.2.0'
+    'onnxruntime-node': '1.27.0', 'tar': '8.1.5', 'yauzl': '3.4.0'
   }}));
   progress('runtime-dependencies');
   const npm = process.env.YARG_NPM_PATH || (process.platform === 'win32' ? 'npm.cmd' : 'npm');
@@ -75,7 +80,7 @@ function runtimeReady() {
   if (Number(process.versions.node.split('.')[0]) < 24) return false;
   try {
     if (fs.readFileSync(path.join(UPSTREAM, '.git', 'HEAD'), 'utf8').trim() !== PIN) return false;
-    return Object.entries({ 'onnxruntime-node': '1.27.0', tar: '7.5.22', yauzl: '3.2.0' }).every(([name, version]) =>
+    return Object.entries({ 'onnxruntime-node': '1.27.0', tar: '8.1.5', yauzl: '3.4.0' }).every(([name, version]) =>
       JSON.parse(fs.readFileSync(path.join(ROOT, 'node_modules', name, 'package.json'), 'utf8')).version === version);
   } catch { return false; }
 }
@@ -93,9 +98,21 @@ function source() {
   const head = fs.readFileSync(path.join(UPSTREAM, '.git', 'HEAD'), 'utf8').trim();
   if (head !== PIN) throw Error('Unrecognized Autochart source revision.');
   return {
-    engine: pinnedJson('engine/manifest.json', 'bf7b6b47fb0a35388b03df7f05f36f183f517a56'),
-    catalog: pinnedJson('engine/catalog.json', 'ec1e9002204efdbfeb1c2ce1914374768f84888c')
+    engine: pinnedJson('engine/manifest.json', 'afa447b39b434edeeaf0361accb69a5e5c4389c5'),
+    catalog: pinnedJson('engine/catalog.json', '900f558654ff24960ee24398d9091fc4ce6171af')
   };
+}
+const supportedModel = generator => ['autochart.fretformer.v1-onnx', 'autochart.fretformer.v2-onnx', 'autochart.fretformer.v3-guitar-onnx'].includes(generator.id);
+function requiredComponents(catalog, component) {
+  const result = new Map();
+  function visit(entry) {
+    if (!entry) throw Error('Missing required catalog component.');
+    if (result.has(entry.id)) return;
+    result.set(entry.id, entry);
+    for (const id of entry.requires || []) visit(catalog.components.find(c => c.id === id));
+  }
+  visit(component);
+  return [...result.values()];
 }
 function componentFor(modelId, catalog) {
   const component = catalog.components.find(c => c.generatorIds?.includes(modelId));
@@ -128,10 +145,11 @@ async function models(p, install) {
     return { models: manifest.Models.map(model => ({ id: model.Id, revision: model.Revision, installed: false })) };
   }
   const { engine, catalog } = source();
-  if (!install) return { models: engine.generators.filter(g => !g.capabilities?.inpaint).map(g => {
+  if (!install) return { models: engine.generators.filter(supportedModel).map(g => {
     const component = componentFor(g.id, catalog);
-    return { id: g.id, revision: component.version, installed: componentPresent(p.modelRoot, component) };
+    return { id: g.id, revision: component.version, installed: requiredComponents(catalog, component).every(c => componentPresent(p.modelRoot, c)) };
   }) };
+  if (!engine.generators.some(g => g.id === p.modelId && supportedModel(g))) throw Error('Unsupported model.');
   const component = componentFor(p.modelId, catalog);
   const pack = catalog.packs.find(pack => pack.components?.includes(component.id));
   if (!pack) throw Error('No model pack provides this model.');
@@ -168,14 +186,15 @@ async function prepareGenerationModel(p) {
   const { engine, catalog } = source();
   const component = componentFor(p.modelId, catalog);
   if (p.modelRevision !== component.version) throw Error('Requested model revision differs from pinned catalog.');
-  if (!componentPresent(p.modelRoot, component)) await models(p, true);
+  const required = requiredComponents(catalog, component);
+  if (!required.every(c => componentPresent(p.modelRoot, c))) await models(p, true);
   progress('verifying-model');
-  try { await verifyModel(p, component); }
+  try { for (const entry of required) await verifyModel({ ...p, modelRevision: entry.version }, entry); }
   catch (error) {
     if (p.licenseAccepted !== true || !['model_integrity', 'ENOENT'].includes(error.code)) throw error;
     progress('Repairing corrupt model files');
     await models(p, true);
-    await verifyModel(p, component);
+    for (const entry of required) await verifyModel({ ...p, modelRevision: entry.version }, entry);
   }
   return { engine, component };
 }
@@ -263,9 +282,10 @@ function blocks(chart) {
   return result;
 }
 function resolveGeneration(options, generator, difficulty) {
-  const resolved = { difficulty, seed: options.Seed, timingDetector: 'beat_this_custom_timing',
-    detector: 'beat_this_custom_timing', timingRaw: true, bpmTolerance: 0, temperature: 0.9, topP: 0.95,
-    guidanceScale: 2.5, stripSustains: false };
+  const timingDetector = generator.capabilities.mdTiming ? 'md_beat_this' : 'beat_this_custom_timing';
+  const resolved = { difficulty, seed: options.Seed, timingDetector,
+    detector: timingDetector, timingRaw: true, bpmTolerance: 0, temperature: 0.95, topP: 0.98,
+    guidanceScale: 2, ...(generator.capabilities.npsKnob ? { nps: null } : {}), timingSmoothing: { enabled: true }, stripSustains: false };
   if (!Number.isInteger(resolved.seed) || resolved.seed < 0 || resolved.seed > 2147483646)
     throw Error('Invalid generation seed.');
   const controls = options.Autochart;
@@ -277,19 +297,21 @@ function resolveGeneration(options, generator, difficulty) {
   const soloMarkers = generator.capabilities.structureMarkers?.includes('solos') === true;
   if (typeof controls !== 'object' || Array.isArray(controls) ||
       !range(controls.Temperature, 0.05, 2) || !range(controls.TopP, 0.01, 1) ||
-      !range(controls.GuidanceScale, 1, 8) || typeof controls.TimingSmoothing !== 'boolean' ||
+      (controls.GuidanceScale != null && !range(controls.GuidanceScale, 1, 8)) ||
+      (controls.Nps != null && (!generator.capabilities.npsKnob || !range(controls.Nps, 1, 12))) || typeof controls.TimingSmoothing !== 'boolean' ||
       typeof controls.Solos !== 'boolean' || typeof controls.ForceSolo !== 'boolean' ||
       (controls.ForceSolo && (!controls.Solos || !soloMarkers)) || (!controls.Solos && !soloMarkers) ||
       !controls.Knobs || typeof controls.Knobs !== 'object' || Array.isArray(controls.Knobs) ||
       Object.entries(controls.Knobs).some(([name, value]) => !names.includes(name) || !Number.isInteger(value) || value < 0 || value > 6))
     throw Error('Unsupported Autochart generation controls.');
+  const guidanceScale = controls.GuidanceScale ?? (Object.keys(controls.Knobs).length || controls.Nps == null ? 2 : 1.5);
   return { ...resolved, temperature: controls.Temperature, topP: controls.TopP,
-    guidanceScale: controls.GuidanceScale, timingSmoothing: { enabled: controls.TimingSmoothing },
+    guidanceScale, ...(generator.capabilities.npsKnob ? { nps: controls.Nps ?? null } : {}), timingSmoothing: { enabled: controls.TimingSmoothing },
     knobs: controls.Knobs, ...(soloMarkers ? { solos: controls.Solos, forceSolo: controls.ForceSolo } : {}) };
 }
 function importedTiming(resolved, sourceChart) {
   if (!sourceChart) return resolved;
-  return { ...resolved, timingDetector: 'source_chart_sync', detector: 'source_chart',
+  return { ...resolved, timingDetector: 'source_chart_sync', detector: 'source_chart', timingRaw: false,
     timingSmoothing: { enabled: false } };
 }
 // Local derivative of the exact pinned AGPL-3.0-or-later Autochart CLI.
@@ -306,12 +328,11 @@ async function writeDerived(relative, contents) {
   return file;
 }
 async function derivedEncoderPipeline() {
-  let pipeline = pinnedSource('engine/lib/onnx/pipeline.mjs', '85e842310f9bc6b842955fc1a634826a8ba85470');
+  let pipeline = pinnedSource('engine/lib/onnx/pipeline.mjs', '85d227c2e07c2f1b1a37dc2b75aebb67262d9f82');
   const swap = (before, after) => {
     if (pipeline.split(before).length !== 2) throw Error('Pinned encoder pipeline changed: ' + before);
     pipeline = pipeline.replace(before, after);
   };
-  swap('loadEncoderSessions, loadDecoderSession, generate, makeRng', 'loadEncoderSessions, loadDecoderSession, generate, makeRng, runEncoder');
   const helper = [
     'import { createHash } from "node:crypto";',
     'let yargEncoderCache = null;',
@@ -332,16 +353,16 @@ async function derivedEncoderPipeline() {
     '',
   ].join('\n');
   swap('const VOCAB_KEYS =', helper + 'const VOCAB_KEYS =');
-  swap('    encoderSession,\n    decoderSession,', '    encoderSession,\n' +
-    '    encoderCtx: device === "cpu" && executionProvider === "cpu" && !forceSolo && process.env.YARG_AUTOCHART_ENCODER_CACHE !== "0"\n' +
-    '      ? await yargEncoderContext(encoderSession, beatMel, beatMask, nBeats, log) : null,\n    decoderSession,');
+  swap('    encoderSession,\n    decoderSession,\n    beatMel,', '    encoderSession,\n' +
+    '    encoderCtx: device === "cpu" && executionProvider === "cpu" && !longSong && !forceSolo && process.env.YARG_AUTOCHART_ENCODER_CACHE !== "0"\n' +
+    '      ? await yargEncoderContext(encoderSession, beatMel, beatMask, nBeats, log) : null,\n    decoderSession,\n    beatMel,');
   await writeDerived('engine/lib/onnx/.yarg-pipeline-v2.mjs',
     '// Autochart-derived code, AGPL-3.0-or-later; upstream pin ' + PIN + '\n' + pipeline);
   await writeDerived('engine/lib/onnx/.yarg-onnx-v2.cjs',
     'module.exports = { ...require("./index.cjs"), ...require("./.yarg-pipeline-v2.mjs") };\n');
 }
 async function batchEnginePath() {
-  const original = pinnedSource('engine/bin/autochart-engine.cjs', '804c65b1d5b26bf4c618608e6c353f0bdb8b2d3b');
+  const original = pinnedSource('engine/bin/autochart-engine.cjs', '62d096039600f18391da69d400348225f5c610ad');
   const anchor = 'async function main() {\n  const [command, ...args] = process.argv.slice(2);';
   if (original.split(anchor).length !== 2) throw Error('Pinned batch entry point changed.');
   await derivedEncoderPipeline();
@@ -426,7 +447,7 @@ async function generate(p) {
     sourceChart = { data, sha256: crypto.createHash('sha256').update(data).digest('hex') };
   }
   const { engine, component } = await prepareGenerationModel(p);
-  const generator = engine.generators.find(g => g.id === p.modelId && !g.capabilities?.inpaint);
+  const generator = engine.generators.find(g => g.id === p.modelId && supportedModel(g));
   if (!generator) throw Error('Selected model does not support generation from audio.');
   const options = p.options;
   if (!Array.isArray(options.Instruments) || options.Instruments.length !== 1 || options.Instruments[0] !== 'five-fret-guitar')
@@ -457,7 +478,8 @@ async function generate(p) {
   await fsp.mkdir(charts, { recursive: true });
   if (cache.reusable) progress('Reusing verified inference preprocessing');
   const demucsSafety = require(path.join(UPSTREAM, 'electron/demucsWorkspace.cjs'));
-  const demucsWorkspace = await demucsSafety.resolveDemucsWorkspace(cacheDir, digest, 'demucs_default');
+  const demucsWorkspace = await demucsSafety.resolveDemucsWorkspace(cacheDir, digest, generator.separation?.stemSet || 'demucs_default');
+  const timingWorkspace = await demucsSafety.resolveTimingWorkspace(cacheDir, digest);
   let batch = null;
   const tryBatch = options.Device === 'cpu' && options.Difficulties.length > 1 && process.env.YARG_AUTOCHART_BATCH !== '0';
   try {
@@ -472,7 +494,7 @@ async function generate(p) {
     const job = { schemaVersion: 1, jobId: request.id + '-' + difficulty, generatorId: generator.id,
       generator, engineVersion: engine.engineVersion, audioPath: p.audioPath, audioSha256: digest,
       originalAudioSha256: digest, outputDir: out, cacheDir,
-      demucsWorkspace, title: p.track.Title,
+      demucsWorkspace, timingWorkspace, title: p.track.Title,
       metadata: { title: p.track.Title, artist: p.track.Artist, charter: 'Autochart' }, difficulty,
       hardwareMode: options.Device, sourceTransform: { kind: 'original', leadInSilenceSeconds: 0 },
       generation: { resolved },
@@ -587,4 +609,4 @@ async function main() {
   catch (error) { emit({ type: 'error', message: String(error.message || error), code: 'autochart_failure' }); }
 }
 if (require.main === module) main().catch(error => { process.stderr.write(error.message + '\n'); process.exitCode = 1; });
-module.exports = { contained, blocks, resolveGeneration, importedTiming, openPreprocessingCache, sealPreprocessingCache, readCachedChart, saveCachedChart, selectedComponentCatalog };
+module.exports = { contained, blocks, resolveGeneration, importedTiming, openPreprocessingCache, sealPreprocessingCache, readCachedChart, saveCachedChart, selectedComponentCatalog, supportedModel, requiredComponents, batchEnginePath };

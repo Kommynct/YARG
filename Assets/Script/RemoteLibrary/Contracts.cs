@@ -61,6 +61,7 @@ namespace YARG.RemoteLibrary
         public int AutochartOptionsVersion;
         public string[] StyleKnobs = Array.Empty<string>();
         public bool SupportsSoloMarkers;
+        public bool SupportsNps;
     }
 
     public sealed class CompatiblePluginRevision
@@ -108,7 +109,7 @@ namespace YARG.RemoteLibrary
                     model.InputFormats == null || model.InputFormats.Length == 0 || model.Devices == null ||
                     model.Difficulties.Any(d => !new[] { "easy", "medium", "hard", "expert" }.Contains(d)))
                     throw new InvalidDataException("Incomplete model capabilities.");
-                if (model.AutochartOptionsVersion == 1 &&
+                if (model.AutochartOptionsVersion is 1 or 2 &&
                     (model.StyleKnobs == null || model.StyleKnobs.Length > 16 ||
                     model.StyleKnobs.Any(k => string.IsNullOrWhiteSpace(k) || k.Length > 40) ||
                     model.StyleKnobs.Distinct().Count() != model.StyleKnobs.Length))
@@ -120,11 +121,12 @@ namespace YARG.RemoteLibrary
     public sealed class GenerationOptions
     {
         public string PluginId = "org.yarg.autochart";
-        public string ModelId = "autochart.fretformer.v2-onnx";
+        public string ModelId = "autochart.fretformer.v3-guitar-onnx";
         public string[] Instruments = { "five-fret-guitar" };
         public string[] Difficulties = { "expert" };
         public string Device = "auto";
-        public int Seed = 12345;
+        public int Seed = -1;
+        [JsonIgnore] public string SeedLabel => Seed == -1 ? "Random" : Seed.ToString();
         [JsonProperty(NullValueHandling = NullValueHandling.Ignore)]
         public AutochartGenerationOptions Autochart;
 
@@ -139,7 +141,9 @@ namespace YARG.RemoteLibrary
 
         internal void ApplyModelDefaults(ChartModel model)
         {
-            if (model.AutochartOptionsVersion == 1) Autochart ??= new AutochartGenerationOptions();
+            if (Seed == -1) Seed = new Random(Guid.NewGuid().GetHashCode()).Next(1, int.MaxValue);
+            if (model.AutochartOptionsVersion is 1 or 2) Autochart ??= new AutochartGenerationOptions();
+            if (model.AutochartOptionsVersion == 1 && Autochart != null) Autochart.GuidanceScale ??= 2.5;
         }
 
         public void ValidateFor(ChartModel model)
@@ -149,7 +153,7 @@ namespace YARG.RemoteLibrary
                 !model.InputFormats.Contains("audio/ogg") ||
                 (model.Devices.Length > 0 && !model.Devices.Contains(Device)))
                 throw new InvalidDataException("Model does not support the requested chart or device.");
-            if (Seed < 0 || Seed >= int.MaxValue) throw new InvalidDataException("Seed must be between 0 and 2147483646.");
+            if (Seed < -1 || Seed >= int.MaxValue) throw new InvalidDataException("Seed must be random or between 0 and 2147483646.");
             Autochart?.ValidateFor(model);
         }
 
@@ -168,7 +172,10 @@ namespace YARG.RemoteLibrary
     {
         public double Temperature = 0.95;
         public double TopP = 0.98;
-        public double GuidanceScale = 2.5;
+        [JsonProperty(NullValueHandling = NullValueHandling.Ignore)]
+        public double? GuidanceScale;
+        [JsonProperty(NullValueHandling = NullValueHandling.Ignore)]
+        public double? Nps;
         public bool TimingSmoothing = true;
         public bool Solos = true;
         public bool ForceSolo;
@@ -183,9 +190,10 @@ namespace YARG.RemoteLibrary
 
         internal void ValidateFor(ChartModel model)
         {
-            if (model.AutochartOptionsVersion != 1 ||
+            if (model.AutochartOptionsVersion is not (1 or 2) ||
                 !(Temperature >= 0.05 && Temperature <= 2) || !(TopP >= 0.01 && TopP <= 1) ||
-                !(GuidanceScale >= 1 && GuidanceScale <= 8) ||
+                (GuidanceScale.HasValue && !(GuidanceScale >= 1 && GuidanceScale <= 8)) ||
+                (Nps.HasValue && (!model.SupportsNps || !(Nps >= 1 && Nps <= 12))) ||
                 Knobs == null || model.StyleKnobs == null ||
                 Knobs.Any(k => !model.StyleKnobs.Contains(k.Key) || k.Value < 0 || k.Value > 6) ||
                 (ForceSolo && (!Solos || !model.SupportsSoloMarkers)) || (!Solos && !model.SupportsSoloMarkers))
@@ -214,6 +222,7 @@ namespace YARG.RemoteLibrary
         public Dictionary<string, string> TrustedPlugins = new Dictionary<string, string>();
         public HashSet<string> AcceptedModelLicenses = new HashSet<string>();
         public GenerationOptions Generation = new GenerationOptions();
+        public int AutochartDefaultsVersion;
         // Explicit mapping to an authorized original file, never title/artist matching.
         public Dictionary<string, string> LocalVideos = new Dictionary<string, string>();
     }

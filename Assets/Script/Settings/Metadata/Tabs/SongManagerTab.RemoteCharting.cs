@@ -139,9 +139,9 @@ namespace YARG.Settings.Metadata
                     settings.Generation.Device = model.Devices[index];
                     Save();
                 });
-                Button("Chart seed: " + settings.Generation.Seed, () =>
+                Button("Chart seed: " + settings.Generation.SeedLabel, () =>
                     RemoteChartingOptionsMenu.EditSeed(settings.Generation, Save, () => { }));
-                if (model.AutochartOptionsVersion == 1)
+                if (model.AutochartOptionsVersion is 1 or 2)
                     Button("Advanced Autochart options", () =>
                         RemoteChartingOptionsMenu.EditAdvanced(settings.Generation, model, runtime.Save,
                             () => SettingsMenu.Instance.RefreshSettingsKeepPosition()));
@@ -149,6 +149,8 @@ namespace YARG.Settings.Metadata
                     Button("Advanced options unavailable in adapter " + plugin.Version, () => DialogManager.Instance.ShowMessage(
                         "Autochart adapter", runtime.BundledAdapterStatus ??
                         "Install and launch an updated YARG build. Known bundled adapters update automatically on startup; custom adapters are preserved."));
+                if (plugin.Id == "org.yarg.autochart")
+                    Button("Built with Autochart", () => UnityEngine.Application.OpenURL("https://github.com/dvar0/autochart"));
                 Button("Install or repair " + ModelLabel(model), () => InstallChartModel(runtime, plugin, model));
             }
 
@@ -411,7 +413,7 @@ namespace YARG.Settings.Metadata
 
         internal static void EditSeed(GenerationOptions options, Action changed, Action back)
         {
-            Choose("Chart seed: " + options.Seed, new[] { "Enter fixed seed", "Generate new fixed seed", "Reset to 12345" }, index =>
+            Choose("Chart seed: " + options.SeedLabel, new[] { "Enter fixed seed", "Generate new fixed seed", "Random for each generation" }, index =>
             {
                 if (index == 0)
                 {
@@ -423,7 +425,7 @@ namespace YARG.Settings.Metadata
                     }, () => { changed(); back(); });
                     return;
                 }
-                options.Seed = index == 1 ? new System.Random().Next(1, int.MaxValue) : 12345;
+                options.Seed = index == 1 ? new System.Random().Next(1, int.MaxValue) : -1;
                 changed();
                 back();
             }, back);
@@ -431,7 +433,7 @@ namespace YARG.Settings.Metadata
 
         internal static void EditAdvanced(GenerationOptions options, ChartModel model, Action changed, Action back)
         {
-            if (model.AutochartOptionsVersion != 1) { back(); return; }
+            if (model.AutochartOptionsVersion is not (1 or 2)) { back(); return; }
             var manager = DialogManager.Instance;
             var current = options.Autochart ?? new AutochartGenerationOptions();
             var dialog = manager.ShowList("Autochart generation options");
@@ -452,11 +454,12 @@ namespace YARG.Settings.Metadata
             {
                 dialog.AddNavigatableListButton(Plain(label), () => { if (manager.TryClearDialog(dialog)) action(); });
             }
-            void Number(string caption, double value, double[] choices, Action<AutochartGenerationOptions, double> set)
+            void Number(string caption, double? value, double[] choices, Action<AutochartGenerationOptions, double?> set, bool auto = false)
             {
-                Button(caption + ": " + Format(value), () =>
-                    Choose(caption, choices.Select(Format).Append("Enter custom value").ToArray(), index =>
+                Button(caption + ": " + (value.HasValue ? Format(value.Value) : "Auto"), () =>
+                    Choose(caption, (auto ? new[] { "Auto" } : Array.Empty<string>()).Concat(choices.Select(Format)).Append("Enter custom value").ToArray(), index =>
                     {
+                        if (auto && index-- == 0) { Apply(next => set(next, null)); return; }
                         if (index < choices.Length) { Apply(next => set(next, choices[index])); return; }
                         AutochartGenerationOptions edited = null;
                         EnterValue(caption + " (" + Format(choices.First()) + "–" + Format(choices.Last()) + ")", input =>
@@ -486,8 +489,8 @@ namespace YARG.Settings.Metadata
                         next.Temperature = new[] { 0.9, 0.95, 1.0 }[index];
                         next.TopP = new[] { 0.95, 0.98, 1.0 }[index];
                     }), Reopen));
-            Number("Temperature", current.Temperature, new[] { 0.05, 0.25, 0.5, 0.75, 0.9, 0.95, 1.0, 1.25, 1.5, 2.0 }, (next, value) => next.Temperature = value);
-            Number("Top-p", current.TopP, new[] { 0.01, 0.1, 0.25, 0.5, 0.75, 0.9, 0.95, 0.98, 1.0 }, (next, value) => next.TopP = value);
+            Number("Temperature", current.Temperature, new[] { 0.05, 0.25, 0.5, 0.75, 0.9, 0.95, 1.0, 1.25, 1.5, 2.0 }, (next, value) => next.Temperature = value.Value);
+            Number("Top-p", current.TopP, new[] { 0.01, 0.1, 0.25, 0.5, 0.75, 0.9, 0.95, 0.98, 1.0 }, (next, value) => next.TopP = value.Value);
             foreach (var knob in model.StyleKnobs)
             {
                 var value = current.Knobs.TryGetValue(knob, out var bin) ? bin.ToString() : "Auto";
@@ -499,7 +502,9 @@ namespace YARG.Settings.Metadata
                             else next.Knobs[knob] = index - 1;
                         }), Reopen));
             }
-            Number("Style guidance strength", current.GuidanceScale, new[] { 1.0, 1.5, 2.0, 2.5, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0 }, (next, value) => next.GuidanceScale = value);
+            Number("Style guidance strength", current.GuidanceScale ?? (model.AutochartOptionsVersion == 1 ? (double?)2.5 : null), new[] { 1.0, 1.5, 2.0, 2.5, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0 }, (next, value) => next.GuidanceScale = value, model.AutochartOptionsVersion == 2);
+            if (model.SupportsNps)
+                Number("Notes per second", current.Nps, Enumerable.Range(2, 23).Select(i => i / 2.0).ToArray(), (next, value) => next.Nps = value, true);
             Button("Timing smoothing: " + (current.TimingSmoothing ? "On" : "Off"), () =>
                 Apply(next => next.TimingSmoothing = !next.TimingSmoothing));
             if (model.SupportsSoloMarkers)

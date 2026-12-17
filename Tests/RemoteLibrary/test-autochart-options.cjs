@@ -2,7 +2,7 @@
 'use strict';
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { resolveGeneration, importedTiming } = require('../../Assets/StreamingAssets/ChartPlugins/Autochart/worker.cjs');
+const { resolveGeneration, importedTiming, supportedModel, requiredComponents } = require('../../Assets/StreamingAssets/ChartPlugins/Autochart/worker.cjs');
 
 const v1 = { capabilities: { descriptorKnobs: true } };
 const v2 = { capabilities: { descriptorKnobs: ['speed', 'chords', 'hopos', 'taps', 'movement'], structureMarkers: ['solos', 'sections'] } };
@@ -11,11 +11,11 @@ const advanced = () => ({
   Solos: true, ForceSolo: false, Knobs: { speed: 6, hopos: 2 }
 });
 
-test('absent advanced controls retain the original adapter values', () => {
+test('absent advanced controls use upstream Standard defaults', () => {
   assert.deepEqual(resolveGeneration({ Seed: 12345 }, v2, 'expert'), {
     difficulty: 'expert', seed: 12345, timingDetector: 'beat_this_custom_timing',
     detector: 'beat_this_custom_timing', timingRaw: true, bpmTolerance: 0,
-    temperature: 0.9, topP: 0.95, guidanceScale: 2.5, stripSustains: false
+    temperature: 0.95, topP: 0.98, guidanceScale: 2, timingSmoothing: { enabled: true }, stripSustains: false
   });
 });
 
@@ -55,5 +55,32 @@ test('imported chart sync uses pinned native timing mode without altering sampli
   const settings = resolveGeneration({ Seed: 17, Autochart: advanced() }, v2, 'hard');
   assert.equal(importedTiming(settings, null), settings);
   const synced = importedTiming(settings, { sha256: 'fixture' });
-  assert.deepEqual(synced, { ...settings, timingDetector: 'source_chart_sync', detector: 'source_chart', timingSmoothing: { enabled: false } });
+  assert.deepEqual(synced, { ...settings, timingDetector: 'source_chart_sync', detector: 'source_chart', timingRaw: false, timingSmoothing: { enabled: false } });
+});
+
+test('Fretformer 3 supports whole chart generation despite inpaint capability', () => {
+  const generator = { id: 'autochart.fretformer.v3-guitar-onnx', capabilities: {
+    ...v2.capabilities, inpaint: true, mdTiming: true, npsKnob: true
+  } };
+  assert.equal(supportedModel(generator), true);
+  assert.equal(supportedModel({ id: 'autochart.fretformer.v2-inpaint-onnx' }), false);
+  assert.equal(supportedModel({ id: 'autochart.fretformer.v3-drums-onnx' }), false);
+  const controls = { ...advanced(), GuidanceScale: null, Knobs: {}, Nps: 6 };
+  let resolved = resolveGeneration({ Seed: 7, Autochart: controls }, generator, 'expert');
+  assert.equal(resolved.timingDetector, 'md_beat_this');
+  assert.equal(resolved.guidanceScale, 1.5);
+  assert.equal(resolved.nps, 6);
+  controls.Knobs.speed = 4;
+  assert.equal(resolveGeneration({ Seed: 7, Autochart: controls }, generator, 'expert').guidanceScale, 2);
+  controls.GuidanceScale = 3;
+  assert.equal(resolveGeneration({ Seed: 7, Autochart: controls }, generator, 'expert').guidanceScale, 3);
+  assert.throws(() => resolveGeneration({ Seed: 7, Autochart: controls }, v2, 'expert'));
+  assert.equal(resolveGeneration({ Seed: 7 }, generator, 'expert').nps, null);
+});
+
+test('all required auxiliary model components are included', () => {
+  const shared = { id: 'mel' }, timing = { id: 'timing', requires: ['mel'] };
+  const chart = { id: 'chart', requires: ['mel', 'timing'] };
+  assert.deepEqual(requiredComponents({ components: [shared, timing, chart] }, chart), [chart, shared, timing]);
+  assert.throws(() => requiredComponents({ components: [chart] }, chart));
 });

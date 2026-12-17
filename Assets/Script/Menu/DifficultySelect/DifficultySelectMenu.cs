@@ -679,7 +679,7 @@ namespace YARG.Menu.DifficultySelect
             var choice = models.FirstOrDefault(pair => pair.Plugin.Id == options.PluginId && pair.Model.Id == options.ModelId);
             if (choice.Model == null && managed == null)
                 choice = models.FirstOrDefault(pair => pair.Plugin.Id == "org.yarg.autochart" &&
-                    pair.Model.Id == "autochart.fretformer.v2-onnx");
+                    pair.Model.Id == "autochart.fretformer.v3-guitar-onnx");
             if (choice.Model == null) return null;
             if (managed == null)
             {
@@ -763,7 +763,7 @@ namespace YARG.Menu.DifficultySelect
                     var dialogs = DialogManager.Instance;
                     bool failed = missingAction == MissingDifficultyAction.Resolve;
                     var blocked = dialogs.ShowMessage(failed ? "Previous chart update failed" : "Chart generation in progress",
-                        failed ? SafeText(job.Error) + "\n\nKeep the saved chart and discard the failed update request to generate another difficulty." :
+                        failed ? SafeText(job.Error) + "\n\nEdit the failed generation settings, or keep the saved chart and discard the failed update request." :
                         "Another difficulty is being updated. Existing difficulties remain playable.");
                     blocked.ClearButtons();
                     blocked.BackAction = () => dialogs.TryClearDialog(blocked);
@@ -781,6 +781,11 @@ namespace YARG.Menu.DifficultySelect
                             catch (Exception ex) { ShowGenerationError(ex); }
                         });
                         keep.Text.text = "Keep saved chart";
+                        var edit = blocked.AddDialogButton("Menu.Common.Confirm", MenuData.Colors.ConfirmButton, () =>
+                        {
+                            if (dialogs.TryClearDialog(blocked)) OpenGenerationSettings(song);
+                        });
+                        edit.Text.text = "Edit settings and retry";
                     }
                     blocked.AddDialogButton("Menu.Common.Back", MenuData.Colors.CancelButton, () => dialogs.TryClearDialog(blocked));
                     return;
@@ -825,9 +830,29 @@ namespace YARG.Menu.DifficultySelect
                     catch (Exception ex) { ShowGenerationError(ex); }
                 });
                 button.Text.text = action;
+                if (!saved && !pending)
+                {
+                    var edit = confirm.AddDialogButton("Menu.Common.Confirm", MenuData.Colors.ConfirmButton, () =>
+                    {
+                        if (manager.TryClearDialog(confirm)) OpenGenerationSettings(song);
+                    });
+                    edit.Text.text = "Edit generation settings";
+                }
                 confirm.AddDialogButton("Menu.Common.Cancel", MenuData.Colors.CancelButton, () => manager.TryClearDialog(confirm));
             }
             catch (Exception ex) { ShowGenerationError(ex); }
+        }
+
+        private void OpenGenerationSettings(SongEntry song)
+        {
+            var library = MenuManager.Instance.GetComponentInChildren<MusicLibraryMenu>(true);
+            if (library == null)
+            {
+                ShowGenerationError(new InvalidOperationException("Open chart actions from the music library to edit generation settings."));
+                return;
+            }
+            MenuManager.Instance.PopMenu();
+            library.OpenSongChartActions(song);
         }
 
         private static void ShowGenerationError(Exception ex)

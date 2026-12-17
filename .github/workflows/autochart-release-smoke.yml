@@ -1,0 +1,29 @@
+name: Autochart release smoke
+on:
+  push:
+    branches: [combined]
+    paths:
+      - 'Assets/StreamingAssets/ChartPlugins/Autochart/**'
+      - 'Tests/RemoteLibrary/benchmark-autochart.py'
+      - '.github/workflows/autochart-release-smoke.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  real-model:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          lfs: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - run: sudo apt-get update && sudo apt-get install -y ffmpeg time
+      - run: python3 Tests/RemoteLibrary/benchmark-autochart.py --smoke --output autochart-smoke.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: autochart-smoke
+          path: autochart-smoke.json
