@@ -810,11 +810,12 @@ namespace YARG.Menu.MusicLibrary
             try
             {
                 var runtime = _remote;
-                await Task.Run(() => LocalChartGeneration.Generate(song, options, runtime.Queue,
+                var change = await Task.Run(() => LocalChartGeneration.Generate(song, options, runtime.Queue,
                     runtime.Settings, runtime.Plugins,
                     (stage, fraction) => ((IProgress<string>)progress).Report($"~{(int)Math.Floor(fraction * 100)}% · {stage}"),
                     cancellation.Token), cancellation.Token);
                 if (dialog != null && dialog.gameObject.activeInHierarchy) manager.ClearDialog();
+                YARG.Scores.ScoreContainer.ApplyChartChange(change);
                 ToastManager.ToastSuccess("Generated difficulties saved");
                 if (this != null && isActiveAndEnabled) RefreshSongs();
                 else SetReload(MusicLibraryReloadState.Full);
@@ -1083,7 +1084,10 @@ namespace YARG.Menu.MusicLibrary
                 foreach (var job in waiting)
                 {
                     if (!folders.Contains(NormalizeSongFolder(job.SongDirectory)))
+                    {
+                        YARG.Scores.ScoreContainer.ApplyChartChange(job.ScoreChange);
                         _remote.Queue.MarkRegistered(job.Id);
+                    }
                     else
                     {
                         _remoteMessage = "YARG scanner rejected imported song: " + job.Track.Title + ". See badsongs.txt in the settings folder.";

@@ -9,6 +9,8 @@ using System.Threading;
 using System.Threading.Tasks;
 using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
+using YARG.Core;
+using YARG.Core.Song;
 
 namespace YARG.RemoteLibrary
 {
@@ -33,6 +35,7 @@ namespace YARG.RemoteLibrary
         public GenerationOptions UpdateOptions;
         public bool RegenerateChart;
         public string ChartUpdateId;
+        public ChartScoreChange ScoreChange;
         public int VideoMaxHeight;
         public VideoPreparationMode VideoMode;
         public string VideoFile = "video.webm";
@@ -186,6 +189,80 @@ namespace YARG.RemoteLibrary
             else if (_separateSetup) fraction = 0.10 + 0.90 * fraction;
             _maximum = Math.Max(_maximum, Math.Min(0.99, fraction));
             return (detail, _maximum);
+        }
+    }
+
+    // YARG identifies a song by its entire chart file. A new checksum must not
+    // orphan scores for parts whose playable content has not changed.
+    public sealed class ChartScoreChange
+    {
+        public byte[] Before, After;
+        public Dictionary<Instrument, Difficulty[]> Preserved = new();
+
+        private static readonly (string Section, Instrument Instrument)[] Parts =
+        {
+            ("Single", Instrument.FiveFretGuitar), ("DoubleBass", Instrument.FiveFretBass),
+            ("DoubleRhythm", Instrument.FiveFretRhythm), ("DoubleGuitar", Instrument.FiveFretCoopGuitar),
+            ("Keyboard", Instrument.Keys), ("GHLGuitar", Instrument.SixFretGuitar),
+            ("GHLBass", Instrument.SixFretBass), ("GHLRhythm", Instrument.SixFretRhythm),
+            ("GHLCoop", Instrument.SixFretCoopGuitar), ("Drums", Instrument.FourLaneDrums),
+            ("Drums", Instrument.FiveLaneDrums), ("Drums", Instrument.ProDrums)
+        };
+
+        private static Dictionary<string, string> Sections(byte[] bytes)
+        {
+            var result = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            string current = null;
+            var events = new StringBuilder();
+            using var reader = new StringReader(Encoding.UTF8.GetString(bytes).TrimStart('\uFEFF'));
+            while (reader.ReadLine() is { } raw)
+            {
+                var line = raw.Trim();
+                if (line.Length == 0 || line == "{" || line.StartsWith("//")) continue;
+                if (line.StartsWith("[") && line.Contains("]"))
+                {
+                    current = line.Substring(1, line.IndexOf(']') - 1);
+                    events.Clear();
+                }
+                else if (line == "}" && current != null)
+                {
+                    result[current] = SafePath.Hash(events.ToString());
+                    current = null;
+                }
+                else if (current != null)
+                {
+                    // Ignore display metadata and section labels. Timing, phrase,
+                    // note flags, sustains and in-track events all affect play.
+                    if (current == "Song" && !Regex.IsMatch(line, @"^(Resolution|Offset|HopoFreq)\s*=", RegexOptions.IgnoreCase)) continue;
+                    if (current == "Events" && Regex.IsMatch(line, @"^\d+\s*=\s*E\s+""?section\s", RegexOptions.IgnoreCase)) continue;
+                    events.Append(Regex.Replace(Regex.Replace(line, @"\s*=\s*", "="), @"\s+", " ")).Append('\n');
+                }
+            }
+            return result;
+        }
+
+        public static ChartScoreChange Compare(byte[] original, byte[] replacement)
+        {
+            if (original.SequenceEqual(replacement)) return null;
+            var before = Sections(original);
+            var after = Sections(replacement);
+            bool Same(string key) => before.TryGetValue(key, out var a) && after.TryGetValue(key, out var b) && a == b;
+            if (!Same("Song") || !Same("SyncTrack") ||
+                ((before.ContainsKey("Events") || after.ContainsKey("Events")) && !Same("Events"))) return null;
+
+            var change = new ChartScoreChange
+            {
+                Before = HashWrapper.Hash(original).HashBytes,
+                After = HashWrapper.Hash(replacement).HashBytes
+            };
+            foreach (var (section, instrument) in Parts)
+            {
+                var levels = new[] { Difficulty.Easy, Difficulty.Medium, Difficulty.Hard, Difficulty.Expert }
+                    .Where(level => Same(level + section)).ToList();
+                if (section == "Drums" && levels.Contains(Difficulty.Expert)) levels.Add(Difficulty.ExpertPlus);
+                if (levels.Count != 0) change.Preserved.Add(instrument, levels.ToArray());
+            }
+            return change;
         }
     }
 
@@ -669,6 +746,7 @@ namespace YARG.RemoteLibrary
             {
                 var job = _jobs.Single(j => j.Id == id);
                 if (job.Stage != ImportStage.Registration) return;
+                job.ScoreChange = null;
                 job.Stage = ImportStage.Completed; Save(job);
             }
             Changed?.Invoke();
@@ -1039,6 +1117,8 @@ namespace YARG.RemoteLibrary
                 next.PluginVersion = plugin.Version;
                 next.Fingerprint = Fingerprint(job.Track, next.Options, plugin, model);
                 next.Files["notes.chart"] = SafePath.FileHash(pendingChart);
+                next.ScoreChange = ChartScoreChange.Compare(File.ReadAllBytes(SafePath.Child(target, "notes.chart", true)),
+                    File.ReadAllBytes(pendingChart));
                 SafePath.AtomicJson(SafePath.Child(target, "chart-update.json"), next);
                 TryFinishChartUpdate(job, target);
                 RejectTreeLinks(workspace);
@@ -1078,6 +1158,7 @@ namespace YARG.RemoteLibrary
             job.ModelLabel = next.ModelLabel;
             job.Fingerprint = next.Fingerprint;
             job.Files = next.Files;
+            job.ScoreChange = next.ScoreChange;
             job.UpdateOptions = null;
             job.RegenerateChart = false;
             return true;

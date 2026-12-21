@@ -100,7 +100,7 @@ namespace YARG.Scores
                 var highScores = _db.QueryBandHighScores();
                 foreach (var record in highScores)
                 {
-                    BandHighScores.Add(HashWrapper.Create(record.SongChecksum), record);
+                    BandHighScores.Add(HashWrapper.Create(record.ChartChecksum), record);
                 }
             }
             catch (Exception e)
@@ -491,13 +491,6 @@ namespace YARG.Scores
                 PlayerHighScores.Clear();
                 PlayerHighPercentages.Clear();
 
-                var checksums = _db.QuerySongChecksums();
-                var checksumByRecordId = new Dictionary<int, byte[]>(checksums.Count);
-                foreach (var record in checksums)
-                {
-                    checksumByRecordId[record.RecordId] = record.SongChecksum;
-                }
-
                 foreach (var instrument in instruments)
                 {
                      var highScores = _db.QueryPlayerHighScores(
@@ -505,10 +498,7 @@ namespace YARG.Scores
                           SongContainer.SongsByHash.Keys, SongContainer.LibraryRevision);
                     foreach (var score in highScores)
                     {
-                        if (!checksumByRecordId.TryGetValue(score.GameRecordId, out var checksum))
-                            continue;
-
-                        var hash = HashWrapper.Create(checksum);
+                        var hash = HashWrapper.Create(score.SongChecksum);
                         UpdateBestScoreCache(hash, score);
                     }
                 }
@@ -520,10 +510,7 @@ namespace YARG.Scores
                           SongContainer.SongsByHash.Keys, SongContainer.LibraryRevision);
                     foreach (var score in highPercentages)
                     {
-                        if (!checksumByRecordId.TryGetValue(score.GameRecordId, out var checksum))
-                            continue;
-
-                        var hash = HashWrapper.Create(checksum);
+                        var hash = HashWrapper.Create(score.SongChecksum);
                         UpdateBestPercentCache(hash, score);
                     }
                 }
@@ -605,6 +592,17 @@ namespace YARG.Scores
 
             string needle = ((int) instrument).ToString();
             return ("," + instrumentKey + ",").Contains("," + needle + ",");
+        }
+
+        public static void ApplyChartChange(RemoteLibrary.ChartScoreChange change)
+        {
+            if (change != null && change.Preserved.Count > 0)
+            {
+                _db.PreserveChartScores(change);
+                FetchBandHighScores();
+            }
+            InvalidateScoreCache();
+            SongContainer.InvalidateStarsCache();
         }
 
         public static void InvalidateScoreCache()
