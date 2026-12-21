@@ -442,7 +442,7 @@ namespace YARG.Settings.Metadata
             }, back);
         }
 
-        internal static void EditAdvanced(GenerationOptions options, ChartModel model, Action changed, Action back, int focus = 0)
+        internal static void EditAdvanced(GenerationOptions options, ChartModel model, Action changed, Action back, int focus = 0, bool importedTiming = false)
         {
             if (model.AutochartOptionsVersion is not (1 or 2)) { back(); return; }
             var manager = DialogManager.Instance;
@@ -451,7 +451,7 @@ namespace YARG.Settings.Metadata
             dialog.ClearButtons();
             dialog.BackAction = () => { if (manager.TryClearDialog(dialog)) back(); };
 
-            void Reopen() => EditAdvanced(options, model, changed, back, focus);
+            void Reopen() => EditAdvanced(options, model, changed, back, focus, importedTiming);
             void Apply(Action<AutochartGenerationOptions> edit)
             {
                 var next = current.Copy();
@@ -520,8 +520,9 @@ namespace YARG.Settings.Metadata
             Number("Style guidance strength", current.GuidanceScale ?? (model.AutochartOptionsVersion == 1 ? (double?)2.5 : null), new[] { 1.0, 1.5, 2.0, 2.5, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0 }, (next, value) => next.GuidanceScale = value, model.AutochartOptionsVersion == 2);
             if (model.SupportsNps)
                 Number("Notes per second", current.Nps, Enumerable.Range(2, 23).Select(i => i / 2.0).ToArray(), (next, value) => next.Nps = value, true);
-            Button("Timing smoothing: " + (current.TimingSmoothing ? "On" : "Off"), () =>
-                Apply(next => next.TimingSmoothing = !next.TimingSmoothing));
+            if (!importedTiming)
+                Button("Timing smoothing: " + (current.TimingSmoothing ? "On" : "Off"), () =>
+                    Apply(next => next.TimingSmoothing = !next.TimingSmoothing));
             if (model.SupportsSoloMarkers)
             {
                 Button("Solo markers: " + (current.Solos ? "On" : "Off"), () => Apply(next =>

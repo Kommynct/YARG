@@ -826,7 +826,7 @@ namespace YARG.Menu.MusicLibrary
                             index => { options.Device = model.Devices[index]; Reopen(); }, Reopen));
                 Button("Seed: " + options.SeedLabel, () => RemoteChartingOptionsMenu.EditSeed(options, () => { }, Reopen));
                 if (model.AutochartOptionsVersion is 1 or 2)
-                    Button("Advanced Autochart options", () => RemoteChartingOptionsMenu.EditAdvanced(options, model, () => { }, Reopen));
+                    Button("Advanced Autochart options", () => RemoteChartingOptionsMenu.EditAdvanced(options, model, () => { }, Reopen, importedTiming: true));
             }
             else Button("Updated Autochart adapter required", () => ShowImportActions("Autochart",
                 "Launch the updated YARG build to install the bundled imported-sync adapter."));
