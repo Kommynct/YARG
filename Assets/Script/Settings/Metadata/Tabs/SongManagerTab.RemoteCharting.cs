@@ -213,7 +213,9 @@ namespace YARG.Settings.Metadata
         {
             var manager = DialogManager.Instance;
             var dialog = manager.ShowList("Charting plugins");
-            dialog.AddListButton("Open plugin folder", () =>
+            dialog.ClearButtons();
+            dialog.BackAction = () => manager.TryClearDialog(dialog);
+            dialog.AddNavigatableListButton("Open plugin folder", () =>
             {
                 try
                 {
@@ -221,14 +223,14 @@ namespace YARG.Settings.Metadata
                     FileExplorerHelper.OpenFolder(runtime.Settings.PluginRoot);
                 }
                 catch (Exception ex) { ShowChartStatus(ex.Message); }
-            }, false);
-            dialog.AddListButton("Rescan plugins", () => { manager.ClearDialog(); ManageChartPlugins(runtime); }, false);
+            });
+            dialog.AddNavigatableListButton("Rescan plugins", () => { manager.ClearDialog(); ManageChartPlugins(runtime); });
             foreach (var plugin in runtime.Plugins.Discover())
             {
                 bool enabled = runtime.Plugins.IsTrusted(plugin);
                 var label = string.Join(", ", ImportModels(plugin).Select(ModelLabel));
                 label = (label == "" ? plugin.Id : label + " (" + plugin.Id + ")") + " · " + plugin.Version;
-                dialog.AddListButton((enabled ? "Disable " : "Enable ") + PlainText(label), () =>
+                dialog.AddNavigatableListButton((enabled ? "Disable " : "Enable ") + PlainText(label), () =>
                 {
                     manager.ClearDialog();
                     if (enabled)
@@ -249,8 +251,10 @@ namespace YARG.Settings.Metadata
                         confirm.Text.text = "Enable";
                         warning.AddDialogButton("Menu.Common.Cancel", MenuData.Colors.CancelButton, manager.ClearDialog);
                     }
-                }, false);
+                });
             }
+            dialog.AddNavigatableListButton("Back", () => dialog.BackAction());
+            dialog.SelectFirstListButton();
             void Finish()
             {
                 var settings = runtime.Settings;
@@ -438,7 +442,7 @@ namespace YARG.Settings.Metadata
             }, back);
         }
 
-        internal static void EditAdvanced(GenerationOptions options, ChartModel model, Action changed, Action back)
+        internal static void EditAdvanced(GenerationOptions options, ChartModel model, Action changed, Action back, int focus = 0)
         {
             if (model.AutochartOptionsVersion is not (1 or 2)) { back(); return; }
             var manager = DialogManager.Instance;
@@ -447,7 +451,7 @@ namespace YARG.Settings.Metadata
             dialog.ClearButtons();
             dialog.BackAction = () => { if (manager.TryClearDialog(dialog)) back(); };
 
-            void Reopen() => EditAdvanced(options, model, changed, back);
+            void Reopen() => EditAdvanced(options, model, changed, back, focus);
             void Apply(Action<AutochartGenerationOptions> edit)
             {
                 var next = current.Copy();
@@ -459,7 +463,11 @@ namespace YARG.Settings.Metadata
             }
             void Button(string label, Action action)
             {
-                dialog.AddNavigatableListButton(Plain(label), () => { if (manager.TryClearDialog(dialog)) action(); });
+                dialog.AddNavigatableListButton(Plain(label), () =>
+                {
+                    focus = dialog.ListIndex;
+                    if (manager.TryClearDialog(dialog)) action();
+                });
             }
             void Number(string caption, double? value, double[] choices, Action<AutochartGenerationOptions, double?> set, bool auto = false)
             {
@@ -527,7 +535,7 @@ namespace YARG.Settings.Metadata
             }
             Button("Reset Autochart options", () => { options.Autochart = null; changed(); Reopen(); });
             Button("Back", back);
-            dialog.SelectFirstListButton();
+            dialog.SelectFirstListButton(focus);
         }
     }
 

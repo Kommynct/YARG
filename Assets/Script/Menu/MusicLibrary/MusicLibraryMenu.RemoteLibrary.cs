@@ -707,7 +707,7 @@ namespace YARG.Menu.MusicLibrary
             catch (Exception ex) { ReportImportError(ex); }
         }
 
-        private void ShowLocalChartOptions(YARG.Core.Song.SongEntry song, GenerationOptions options)
+        private void ShowLocalChartOptions(YARG.Core.Song.SongEntry song, GenerationOptions options, int focus = 0)
         {
             var manager = DialogManager.Instance;
             var dialog = manager.ShowList(SafeDialogText("Chart difficulties · " + song.Name.Original));
@@ -725,9 +725,10 @@ namespace YARG.Menu.MusicLibrary
             options.Instruments = new[] { "five-fret-guitar" };
             options.Difficulties = options.Difficulties.Intersect(available).ToArray();
             dialog.BackAction = () => manager.TryClearDialog(dialog);
-            void Reopen() => ShowLocalChartOptions(song, options);
+            void Reopen() => ShowLocalChartOptions(song, options, focus);
             void Button(string label, Action action) => dialog.AddNavigatableListButton(SafeDialogText(label), () =>
             {
+                focus = dialog.ListIndex;
                 if (!manager.TryClearDialog(dialog)) return;
                 try { action(); }
                 catch (Exception ex) { ReportImportError(ex); }
@@ -766,7 +767,7 @@ namespace YARG.Menu.MusicLibrary
             else Button("Updated Autochart adapter required", () => ShowImportActions("Autochart",
                 "Launch the updated YARG build to install the bundled imported-sync adapter."));
             Button("Cancel", () => { });
-            dialog.SelectFirstListButton();
+            dialog.SelectFirstListButton(focus);
         }
 
         private void ConfirmLocalGeneration(YARG.Core.Song.SongEntry song, GenerationOptions options, PluginManifest plugin, ChartModel model)
@@ -836,6 +837,8 @@ namespace YARG.Menu.MusicLibrary
             StopRemotePreview();
             var manager = DialogManager.Instance;
             var dialog = manager.ShowList(SafeDialogText(job.Track.Title));
+            dialog.ClearButtons();
+            dialog.BackAction = () => manager.TryClearDialog(dialog);
             dialog.AddNavigatableListButton("Regenerate chart…", () =>
             {
                 manager.ClearDialog();
@@ -844,25 +847,27 @@ namespace YARG.Menu.MusicLibrary
             foreach (var difficulty in _remote.Queue.AvailableDifficulties(job))
             {
                 var label = char.ToUpperInvariant(difficulty[0]) + difficulty.Substring(1);
-                dialog.AddListButton("Add " + label, () =>
+                dialog.AddNavigatableListButton("Add " + label, () =>
                 {
                     manager.ClearDialog();
                     try { _remote.Queue.AddDifficulty(job.Id, difficulty); }
                     catch (Exception ex) { ReportImportError(ex); }
-                }, false);
+                });
             }
-            dialog.AddListButton("Remove download", () =>
+            dialog.AddNavigatableListButton("Remove download", () =>
             {
                 manager.ClearDialog();
                 ShowImportActions("Remove " + job.Track.Title, "This removes the generated song folder and its cached import.",
                     ("Remove", () => { _remote.Queue.Remove(job.Id); RefreshSongs(); }));
-            }, false);
+            });
+            dialog.AddNavigatableListButton("Back", () => dialog.BackAction());
+            dialog.SelectFirstListButton();
         }
 
         private void EditFailedImport(ImportJob job) =>
             ShowRemoteImportOptions(job.Track, (job.UpdateOptions ?? job.Options).Copy(), job.VideoMaxHeight, job, retry: true);
 
-        private void ShowRemoteImportOptions(RemoteTrack track, GenerationOptions options, int height, ImportJob regenerate = null, bool retry = false)
+        private void ShowRemoteImportOptions(RemoteTrack track, GenerationOptions options, int height, ImportJob regenerate = null, bool retry = false, int focus = 0)
         {
             var manager = DialogManager.Instance;
             var dialog = manager.ShowList(SafeDialogText((retry ? "Retry " : regenerate == null ? "Import " : "Regenerate chart for ") + track.Title));
@@ -873,9 +878,10 @@ namespace YARG.Menu.MusicLibrary
 
             void Back() { if (retry && regenerate.Stage == ImportStage.Failed) ActivateRemoteTrack(track); else if (!retry && regenerate != null) ManageRemoteSong(regenerate); }
             dialog.BackAction = () => { if (manager.TryClearDialog(dialog)) Back(); };
-            void Reopen() => ShowRemoteImportOptions(track, options, height, regenerate, retry);
+            void Reopen() => ShowRemoteImportOptions(track, options, height, regenerate, retry, focus);
             void Button(string label, Action action) => dialog.AddNavigatableListButton(SafeDialogText(label), () =>
             {
+                focus = dialog.ListIndex;
                 if (!manager.TryClearDialog(dialog)) return;
                 try { action(); }
                 catch (Exception ex) { ReportImportError(ex); }
@@ -941,7 +947,7 @@ namespace YARG.Menu.MusicLibrary
             Button("Reset to saved defaults", () => ShowRemoteImportOptions(track, _remote.Settings.Generation.Copy(),
                 regenerate?.VideoMaxHeight ?? _remote.Settings.VideoMaxHeight, regenerate, retry));
             Button("Cancel", Back);
-            dialog.SelectFirstListButton();
+            dialog.SelectFirstListButton(focus);
         }
 
         private void PrepareRemoteImport(RemoteTrack track, ImportJob job, GenerationOptions requestedOptions = null, int? videoHeight = null, bool regenerateChart = false)
