@@ -197,6 +197,7 @@ namespace YARG.Menu.MusicLibrary
 
             // Initialize sidebar
             _sidebar.Initialize(this, _searchField);
+            if (SearchAllowed) _searchField.InstallSourceButton(SwitchLibrarySource);
 
             // Fill in sort information
             UpdateSortInformationHeader();
@@ -409,6 +410,12 @@ namespace YARG.Menu.MusicLibrary
                 Navigator.Instance.PopScheme();
             }
 
+            if (_remoteSource && MenuState == MenuState.Library)
+            {
+                _ = Navigator.Instance.PushScheme(CreateRemoteNavigation());
+                return;
+            }
+
             bool isSelectingPlaylist = MenuState == MenuState.PlaylistSelect;
             bool setListNotEmpty = ShowPlaylist.Count > 0;
             _sidebar.UpdatePlayButtonLabel(setListNotEmpty);
@@ -455,10 +462,7 @@ namespace YARG.Menu.MusicLibrary
                     OpenSortSelect, holdSeconds: MENU_HOLD_SECONDS,
                     onHoldHandler: OpenFilters);
 
-            NavigationScheme.Entry orangeEntry = _remoteSource
-                ? new NavigationScheme.Entry(MenuAction.Orange, "Menu.MusicLibrary.MoreOptions",
-                    () => CurrentSelection?.SecondaryTextClick())
-                : MenuState == MenuState.Library
+            NavigationScheme.Entry orangeEntry = MenuState == MenuState.Library
                 ? new NavigationScheme.Entry(MenuAction.Orange, "Menu.MusicLibrary.MoreOptionsAndGoToSection",
                     () => _popupMenu.gameObject.SetActive(true), holdSeconds: MENU_HOLD_SECONDS,
                     onHoldHandler: OpenGoToSection)
@@ -591,11 +595,7 @@ namespace YARG.Menu.MusicLibrary
         private List<ViewType> CreateNormalViewList()
         {
             if (_remoteSource) return CreateRemoteViewList();
-            var list = new List<ViewType>
-            {
-                new RemoteLibraryViewType("source", "YouTube Music", "Search videos and import generated charts", OpenRemoteLibrary)
-            };
-            _primaryHeaderIndex = 1;
+            var list = new List<ViewType>();
             _totalSongCount = 0;
             _totalStarCount = 0;
             _allVisibleSongsGold = false;
@@ -1187,8 +1187,7 @@ namespace YARG.Menu.MusicLibrary
         {
             if (_remoteSource && _remoteQueueView)
             {
-                _remoteQueueView = false;
-                RequestViewListUpdate();
+                ToggleDownloads();
                 return;
             }
             if (_searchField.IsSearching)

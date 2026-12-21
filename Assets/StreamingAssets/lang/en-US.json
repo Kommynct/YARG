@@ -460,6 +460,9 @@
             "Name": "Music Library",
             "NoSongsMatchCriteria": "NO SONGS MATCH CRITERIA",
             "SearchResults": "SEARCH RESULTS",
+            "VideoResults": "Search Results",
+            "Downloads": "Downloads",
+            "VideoOptions": "YouTube Options",
             "AllSongs": "ALL SONGS",
             "RecommendedSongs": {
                 "Singular": "RECOMMENDED SONG",
