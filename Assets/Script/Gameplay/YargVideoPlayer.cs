@@ -22,6 +22,7 @@ public class YargVideoPlayer : MonoBehaviour
 #if VLC_SUPPORTED
     [SerializeField] private LibVLCSharp.VLCMediaPlayer _vlcPlayer;
     private bool _usingVLC = false;
+    private bool _vlcPlayRequested;
 #endif
 
     private string _url = "";
@@ -215,6 +216,7 @@ public class YargVideoPlayer : MonoBehaviour
             // Local files do not need asynchronous metadata parsing. The
             // bundled runtime supports Open/Play, but not the newer parser API
             // used by this SDK's OpenAsync (libvlc_parser_queue).
+            _vlcPlayRequested = false;
             try { _vlcPlayer.Open(_url); }
             catch (Exception ex) { RecoverVideoPlayback("VLC could not open the video: " + ex.Message); }
             StartCoroutine(WatchVLCPreparation());
@@ -248,7 +250,11 @@ public class YargVideoPlayer : MonoBehaviour
 #if VLC_SUPPORTED
         if (_usingVLC && _vlcPlayer != null)
         {
-            _vlcPlayer.Play();
+            _vlcPlayRequested = true;
+            if (_vlcPlayer.MediaPlayer.State == LibVLCSharp.VLCState.Paused)
+                _vlcPlayer.MediaPlayer.SetPause(false);
+            else
+                _vlcPlayer.Play();
             return;
         }
 #endif
@@ -261,6 +267,7 @@ public class YargVideoPlayer : MonoBehaviour
 #if VLC_SUPPORTED
         if (_usingVLC && _vlcPlayer != null)
         {
+            _vlcPlayRequested = false;
             _vlcPlayer.MediaPlayer.SetPause(true);
             return;
         }
@@ -274,6 +281,7 @@ public class YargVideoPlayer : MonoBehaviour
 #if VLC_SUPPORTED
         if (_usingVLC && _vlcPlayer != null)
         {
+            _vlcPlayRequested = false;
             _vlcPlayer.Stop();
             return;
         }
@@ -387,6 +395,12 @@ public class YargVideoPlayer : MonoBehaviour
 
     private void OnVLCStateChanged(LibVLCSharp.VLCState state)
     {
+        // Texture creation and libVLC pause acknowledgement are asynchronous.
+        // If the song started in between, the prepare-time pause arrived late.
+        if (_usingVLC && _vlcPlayRequested && state == LibVLCSharp.VLCState.Paused &&
+            _vlcPlayer.MediaPlayer?.State == LibVLCSharp.VLCState.Paused)
+            _vlcPlayer.MediaPlayer.SetPause(false);
+
         if (_usingVLC && state == LibVLCSharp.VLCState.Error)
             RecoverVideoPlayback("VLC reported a video playback error.");
     }
