@@ -19,7 +19,54 @@ namespace YARG.Menu.MusicLibrary
 {
     public class SongSearchingField : MonoBehaviour
     {
-        private static string _fullSearchQuery = string.Empty;
+        private static string _localQuery = string.Empty;
+        private string _remoteInput = string.Empty;
+        private string _fullSearchQuery
+        {
+            get => RemoteMode ? _remoteInput : _localQuery;
+            set
+            {
+                if (RemoteMode) _remoteInput = value;
+                else _localQuery = value;
+            }
+        }
+
+        private TextMeshProUGUI _sourceLabel;
+
+        internal void InstallSourceButton(Action switchSource)
+        {
+            // Reserve a fraction of the field so typed text never runs under the source button.
+            var viewport = _searchField.textViewport;
+            viewport.anchorMax = new Vector2(0.74f, viewport.anchorMax.y);
+            var root = new GameObject("Library source", typeof(RectTransform), typeof(Image), typeof(Button));
+            var rect = (RectTransform) root.transform;
+            rect.SetParent(_searchField.transform, false);
+            rect.anchorMin = new Vector2(0.74f, 0);
+            rect.anchorMax = Vector2.one;
+            rect.offsetMin = new Vector2(0, 4);
+            rect.offsetMax = new Vector2(-4, -4);
+            var button = root.GetComponent<Button>();
+            button.targetGraphic = root.GetComponent<Image>();
+            button.targetGraphic.color = new Color(0.22f, 0.29f, 0.37f, 1f);
+            button.navigation = new UnityEngine.UI.Navigation { mode = UnityEngine.UI.Navigation.Mode.None };
+            button.onClick.AddListener(() => switchSource());
+
+            _sourceLabel = new GameObject("Label", typeof(RectTransform), typeof(TextMeshProUGUI))
+                .GetComponent<TextMeshProUGUI>();
+            var labelRect = _sourceLabel.rectTransform;
+            labelRect.SetParent(rect, false);
+            labelRect.anchorMin = Vector2.zero;
+            labelRect.anchorMax = Vector2.one;
+            labelRect.offsetMin = new Vector2(6, 0);
+            labelRect.offsetMax = new Vector2(-6, 0);
+            _sourceLabel.font = _searchPlaceholderText.font;
+            _sourceLabel.alignment = TextAlignmentOptions.Center;
+            _sourceLabel.enableAutoSizing = true;
+            _sourceLabel.fontSizeMin = 10;
+            _sourceLabel.fontSizeMax = 22;
+            _sourceLabel.raycastTarget = false;
+            _sourceLabel.text = "YouTube Music";
+        }
 
         [SerializeField]
         private TMP_InputField _searchField;
@@ -36,7 +83,18 @@ namespace YARG.Menu.MusicLibrary
         private static readonly bool NativeWayland = Application.platform == RuntimePlatform.LinuxPlayer &&
             Environment.GetCommandLineArgs().Contains("-force-wayland");
 
-        public bool RemoteMode { get; set; }
+        private bool _remoteMode;
+        public bool RemoteMode
+        {
+            get => _remoteMode;
+            set
+            {
+                _remoteMode = value;
+                if (_sourceLabel != null) _sourceLabel.text = value ? "Local songs" : "YouTube Music";
+                _searchField.SetTextWithoutNotify(_fullSearchQuery);
+                UpdateSearchText();
+            }
+        }
         public bool IsSearching => !string.IsNullOrEmpty(_fullSearchQuery);
         public bool IsCurrentSearchInField => _fullSearchQuery == _searchField.text;
         public bool IsUnspecified => _searchContext.IsUnspecified();
