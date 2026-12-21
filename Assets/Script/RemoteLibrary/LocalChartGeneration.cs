@@ -303,7 +303,7 @@ namespace YARG.RemoteLibrary
                         ". Existing chart was kept.");
         }
 
-        public static async Task Generate(SongEntry song, GenerationOptions requested, SongImportQueue queue,
+        public static async Task<ChartScoreChange> Generate(SongEntry song, GenerationOptions requested, SongImportQueue queue,
             RemoteLibrarySettings settings, ChartPlugins plugins, Action<string, double> progress, CancellationToken token)
         {
             var options = requested.Copy();
@@ -382,6 +382,7 @@ namespace YARG.RemoteLibrary
                     next.Generated[level] = new GeneratedDifficulty
                     { Options = perDifficulty, AdapterVersion = plugin.Version, ModelRevision = model.Revision };
                 }
+                var change = ChartScoreChange.Compare(original, mergedBytes);
                 var pending = SafePath.Child(folder, ".yarg-chart-" + Guid.NewGuid().ToString("N") + ".tmp");
                 try
                 {
@@ -391,6 +392,7 @@ namespace YARG.RemoteLibrary
                 }
                 finally { File.Delete(pending); }
                 progress?.Invoke("Generated difficulties saved", 1);
+                return change;
             }
             finally
             {

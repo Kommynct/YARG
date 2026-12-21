@@ -99,6 +99,22 @@ namespace YARG.Scores
                 ) WITHOUT ROWID"
             );
 
+            _db.Execute(@"CREATE TABLE IF NOT EXISTS ChartScoreLinks (
+                SongChecksum BLOB NOT NULL, ScoreId INTEGER NOT NULL,
+                PRIMARY KEY (SongChecksum, ScoreId)) WITHOUT ROWID");
+            _db.Execute(@"CREATE TEMP VIEW ChartScores AS
+                SELECT ps.*, g.SongChecksum FROM PlayerScores ps JOIN GameRecords g ON g.Id = ps.GameRecordId
+                UNION ALL
+                SELECT ps.*, l.SongChecksum FROM ChartScoreLinks l JOIN PlayerScores ps ON ps.Id = l.ScoreId");
+            // A mixed band run is eligible only if every participant's part survived.
+            _db.Execute(@"CREATE TEMP VIEW ChartBands AS
+                SELECT g.*, g.SongChecksum AS ChartChecksum FROM GameRecords g
+                UNION ALL
+                SELECT g.*, l.SongChecksum FROM ChartScoreLinks l
+                JOIN PlayerScores ps ON ps.Id = l.ScoreId JOIN GameRecords g ON g.Id = ps.GameRecordId
+                GROUP BY g.Id, l.SongChecksum
+                HAVING COUNT(*) = (SELECT COUNT(*) FROM PlayerScores WHERE GameRecordId = g.Id)");
+
             // Fill in missing percentage values
             int amountFilled = _db.Execute(
                 @"UPDATE PlayerScores
@@ -335,29 +351,45 @@ namespace YARG.Scores
         }
 
 
-        public List<GameRecord> QueryBandHighScores()
+        // Keep the original game, replay and history intact. Only high-score
+        // lookups also see scores earned on identical parts of an older chart.
+        public void PreserveChartScores(RemoteLibrary.ChartScoreChange change)
         {
-            return Query<GameRecord>(
-                @"SELECT gr.* FROM GameRecords gr
-                WHERE gr.PlayedWithReplay = 0
-                    AND gr.Id = (
-                        SELECT gr2.Id FROM GameRecords gr2
-                        WHERE gr2.PlayedWithReplay = 0
-                            AND gr2.SongChecksum = gr.SongChecksum
-                        ORDER BY gr2.BandScore DESC
-                        LIMIT 1
-                    )"
+            _db.RunInTransaction(() =>
+            {
+                foreach (var part in change.Preserved)
+                foreach (var level in part.Value)
+                {
+                    _db.Execute(@"INSERT OR IGNORE INTO ChartScoreLinks (SongChecksum, ScoreId)
+                        SELECT ?, ps.Id FROM ChartScores ps
+                        WHERE ps.SongChecksum = ? AND ps.Instrument = ? AND ps.Difficulty = ?
+                        AND NOT EXISTS (SELECT 1 FROM GameRecords g
+                            WHERE g.Id = ps.GameRecordId AND g.SongChecksum = ?)",
+                        change.After, change.Before, (int) part.Key, (int) level, change.After);
+                }
+            });
+        }
+
+        public sealed class BandScoreWithChecksum : GameRecord
+        {
+            public byte[] ChartChecksum { get; set; }
+        }
+
+        public List<BandScoreWithChecksum> QueryBandHighScores()
+        {
+            return Query<BandScoreWithChecksum>(
+                @"SELECT * FROM (SELECT *, ROW_NUMBER() OVER (
+                    PARTITION BY ChartChecksum ORDER BY BandScore DESC, Id) AS Rank
+                    FROM ChartBands WHERE PlayedWithReplay = 0) WHERE Rank = 1"
             );
         }
 
         public GameRecord QueryBandSongHighScore(HashWrapper songChecksum)
         {
             return FindWithQuery<GameRecord>(
-                @"SELECT * FROM GameRecords
-                WHERE SongChecksum = ?
-                    AND PlayedWithReplay = 0
-                ORDER BY BandScore DESC
-                LIMIT 1",
+                @"SELECT * FROM ChartBands
+                WHERE ChartChecksum = ? AND PlayedWithReplay = 0
+                ORDER BY BandScore DESC, Id LIMIT 1",
                 songChecksum.HashBytes
             );
         }
@@ -422,19 +454,23 @@ namespace YARG.Scores
         {
             SetCurrentLibrarySongHashes(currentLibrarySongHashes, libraryRevision);
             return Query<PlayerScoreWithChecksum>(
-                @"SELECT ps.*, gr.SongChecksum
-                FROM CurrentLibrarySongHashes library
-                INNER JOIN GameRecords gr
-                    ON gr.SongChecksum = library.SongChecksum
-                INNER JOIN PlayerScores ps
-                    ON ps.GameRecordId = gr.Id
-                WHERE ps.PlayerId = ?
-                    AND ps.IsReplay = 0",
+                @"SELECT ps.*, active.SongChecksum
+                FROM PlayerScores ps
+                INNER JOIN (
+                    SELECT cs.Id, COALESCE(MAX(CASE WHEN cs.SongChecksum = gr.SongChecksum
+                        THEN cs.SongChecksum END), MIN(cs.SongChecksum)) AS SongChecksum
+                    FROM ChartScores cs
+                    INNER JOIN CurrentLibrarySongHashes library ON library.SongChecksum = cs.SongChecksum
+                    INNER JOIN GameRecords gr ON gr.Id = cs.GameRecordId
+                    WHERE cs.PlayerId = ? AND cs.IsReplay = 0
+                    GROUP BY cs.Id
+                ) active ON active.Id = ps.Id
+                ORDER BY ps.Id",
                 playerId
             );
         }
 
-        public List<PlayerScoreRecord> QueryPlayerHighScores(
+        public List<PlayerScoreWithChecksum> QueryPlayerHighScores(
             Guid playerId,
             Instrument instrument,
             bool highestDifficultyOnly,
@@ -457,14 +493,11 @@ namespace YARG.Scores
             string query = $@"WITH RankedScores AS (
                     SELECT ps.*,
                         ROW_NUMBER() OVER (
-                            PARTITION BY gr.SongChecksum, {selectionKey}
+                            PARTITION BY ps.SongChecksum, {selectionKey}
                             ORDER BY {orderBy}
                         ) AS ScoreRank
                     FROM CurrentLibrarySongHashes library
-                    INNER JOIN GameRecords gr
-                        ON gr.SongChecksum = library.SongChecksum
-                    INNER JOIN PlayerScores ps
-                        ON ps.GameRecordId = gr.Id
+                    INNER JOIN ChartScores ps ON ps.SongChecksum = library.SongChecksum
                     WHERE ps.PlayerId = ?
                         AND ps.Instrument = ?{difficultyFilter}
                         AND ps.IsReplay = 0{selectionFilter}
@@ -472,19 +505,19 @@ namespace YARG.Scores
                 SELECT * FROM RankedScores WHERE ScoreRank = 1";
 
             var result = currentDifficultyOnly
-                ? Query<PlayerScoreRecord>(
+                ? Query<PlayerScoreWithChecksum>(
                     query,
                     playerId,
                     (int) instrument,
                     (int) currentDifficulty)
-                : Query<PlayerScoreRecord>(
+                : Query<PlayerScoreWithChecksum>(
                     query,
                     playerId,
                     (int) instrument);
             return result;
         }
 
-        public List<PlayerScoreRecord> QueryPlayerHighestPercentages(
+        public List<PlayerScoreWithChecksum> QueryPlayerHighestPercentages(
             Guid playerId,
             Instrument instrument,
             bool highestDifficultyOnly,
@@ -507,14 +540,11 @@ namespace YARG.Scores
             string query = $@"WITH RankedScores AS (
                     SELECT ps.*,
                         ROW_NUMBER() OVER (
-                            PARTITION BY gr.SongChecksum, {selectionKey}
+                            PARTITION BY ps.SongChecksum, {selectionKey}
                             ORDER BY {orderBy}
                         ) AS ScoreRank
                     FROM CurrentLibrarySongHashes library
-                    INNER JOIN GameRecords gr
-                        ON gr.SongChecksum = library.SongChecksum
-                    INNER JOIN PlayerScores ps
-                        ON ps.GameRecordId = gr.Id
+                    INNER JOIN ChartScores ps ON ps.SongChecksum = library.SongChecksum
                     WHERE ps.PlayerId = ?
                         AND ps.Instrument = ?{difficultyFilter}
                         AND ps.IsReplay = 0{selectionFilter}
@@ -522,12 +552,12 @@ namespace YARG.Scores
                 SELECT * FROM RankedScores WHERE ScoreRank = 1";
 
             var result = currentDifficultyOnly
-                ? Query<PlayerScoreRecord>(
+                ? Query<PlayerScoreWithChecksum>(
                     query,
                     playerId,
                     (int) instrument,
                     (int) currentDifficulty)
-                : Query<PlayerScoreRecord>(
+                : Query<PlayerScoreWithChecksum>(
                     query,
                     playerId,
                     (int) instrument);
@@ -549,10 +579,8 @@ namespace YARG.Scores
                 return null;
 
             string query =
-                @"SELECT PlayerScores.* FROM PlayerScores
-                INNER JOIN GameRecords
-                    ON PlayerScores.GameRecordId = GameRecords.Id
-                WHERE GameRecords.SongChecksum = ?
+                @"SELECT PlayerScores.* FROM ChartScores PlayerScores
+                WHERE PlayerScores.SongChecksum = ?
                     AND PlayerScores.PlayerId = ?
                     AND PlayerScores.Instrument = ?
                     AND PlayerScores.IsReplay = 0";
@@ -598,10 +626,8 @@ namespace YARG.Scores
                 return null;
 
             string query =
-                @"SELECT PlayerScores.* FROM PlayerScores
-                INNER JOIN GameRecords
-                    ON PlayerScores.GameRecordId = GameRecords.Id
-                WHERE GameRecords.SongChecksum = ?
+                @"SELECT PlayerScores.* FROM ChartScores PlayerScores
+                WHERE PlayerScores.SongChecksum = ?
                     AND PlayerScores.PlayerId = ?
                     AND PlayerScores.Instrument = ?
                     AND PlayerScores.IsReplay = 0";
@@ -743,16 +769,13 @@ namespace YARG.Scores
             string selectionFilter = needsVocalCategory ? $" AND ({selectionKey}) IS NOT NULL" : string.Empty;
 
             string query = $@"WITH RankedScores AS (
-                    SELECT ps.*, gr.SongChecksum,
+                    SELECT ps.*,
                         ROW_NUMBER() OVER (
-                            PARTITION BY gr.SongChecksum, {selectionKey}
+                            PARTITION BY ps.SongChecksum, {selectionKey}
                             ORDER BY {orderBy}
                         ) AS ScoreRank
                     FROM CurrentLibrarySongHashes library
-                    INNER JOIN GameRecords gr
-                        ON gr.SongChecksum = library.SongChecksum
-                    INNER JOIN PlayerScores ps
-                        ON ps.GameRecordId = gr.Id
+                    INNER JOIN ChartScores ps ON ps.SongChecksum = library.SongChecksum
                     WHERE ps.PlayerId = ?
                         AND ps.Instrument = ?{difficultyFilter}
                         AND ps.IsReplay = 0{selectionFilter}
@@ -809,16 +832,13 @@ namespace YARG.Scores
             string selectionFilter = needsVocalCategory ? $" AND (ps.Instrument <> {(int) Instrument.PartyVocals} OR ({selectionKey}) IS NOT NULL)" : string.Empty;
 
             string query = $@"WITH RankedScores AS (
-                    SELECT ps.*, gr.SongChecksum,
+                    SELECT ps.*,
                         ROW_NUMBER() OVER (
-                            PARTITION BY gr.SongChecksum, {selectionKey}
+                            PARTITION BY ps.SongChecksum, {selectionKey}
                             ORDER BY {orderBy}
                         ) AS ScoreRank
                     FROM CurrentLibrarySongHashes library
-                    INNER JOIN GameRecords gr
-                        ON gr.SongChecksum = library.SongChecksum
-                    INNER JOIN PlayerScores ps
-                        ON ps.GameRecordId = gr.Id
+                    INNER JOIN ChartScores ps ON ps.SongChecksum = library.SongChecksum
                     WHERE ps.PlayerId = ?
                         AND ps.Instrument {inClause}{difficultyFilter}
                         AND ps.IsReplay = 0{selectionFilter}
@@ -842,10 +862,8 @@ namespace YARG.Scores
         {
             string inClause = BuildInstrumentInClause(instruments);
             string query =
-                $@"SELECT * FROM PlayerScores
-                INNER JOIN GameRecords
-                    ON PlayerScores.GameRecordId = GameRecords.Id
-                WHERE GameRecords.SongChecksum = ?
+                $@"SELECT * FROM ChartScores PlayerScores
+                WHERE PlayerScores.SongChecksum = ?
                     AND PlayerScores.PlayerId = ?
                     AND PlayerScores.Instrument {inClause}
                     AND PlayerScores.IsReplay = 0";
@@ -864,7 +882,7 @@ namespace YARG.Scores
             var parameters = new List<object> { songChecksum.HashBytes, playerId };
             parameters.AddRange(BuildInstrumentParams(instruments));
 
-            return FindWithQuery<PlayerScoreRecord>(query, parameters.ToArray());
+            return FindWithQuery<PlayerScoreWithChecksum>(query, parameters.ToArray());
         }
 
         public PlayerScoreRecord QueryPlayerSongHighestPercentageForInstruments(
@@ -875,10 +893,8 @@ namespace YARG.Scores
         {
             string inClause = BuildInstrumentInClause(instruments);
             string query =
-                $@"SELECT * FROM PlayerScores
-                INNER JOIN GameRecords
-                    ON PlayerScores.GameRecordId = GameRecords.Id
-                WHERE GameRecords.SongChecksum = ?
+                $@"SELECT * FROM ChartScores PlayerScores
+                WHERE PlayerScores.SongChecksum = ?
                     AND PlayerScores.PlayerId = ?
                     AND PlayerScores.Instrument {inClause}
                     AND PlayerScores.IsReplay = 0";
@@ -897,7 +913,7 @@ namespace YARG.Scores
             var parameters = new List<object> { songChecksum.HashBytes, playerId };
             parameters.AddRange(BuildInstrumentParams(instruments));
 
-            return FindWithQuery<PlayerScoreRecord>(query, parameters.ToArray());
+            return FindWithQuery<PlayerScoreWithChecksum>(query, parameters.ToArray());
         }
 
         #endregion

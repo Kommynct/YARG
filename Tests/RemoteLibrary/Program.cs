@@ -923,11 +923,23 @@ send({type:'error',message:'unsupported'});
         Check(queue.Snapshot().Single().Stage == ImportStage.Completed, "library registration acknowledgement persisted");
         var existingChart = Path.Combine(completed.SongDirectory, "notes.chart");
         var previousChart = File.ReadAllText(existingChart).TrimEnd();
+        byte[] Chart(string notes) => System.Text.Encoding.UTF8.GetBytes(notes);
+        var parts = "[Song]\n{\nResolution = 192\n}\n[SyncTrack]\n{\n0 = B 120000\n}\n" +
+            "[ExpertSingle]\n{\n0 = N 1 96\n}\n[HardSingle]\n{\n0 = N 1 0\n}\n[ExpertDoubleBass]\n{\n0 = N 2 0\n}";
+        var delta = ChartScoreChange.Compare(Chart(parts), Chart(parts.Replace("1 96", "1 48")));
+        Check(delta.Preserved[Instrument.FiveFretGuitar].SequenceEqual(new[] { Difficulty.Hard }) &&
+            delta.Preserved[Instrument.FiveFretBass].Contains(Difficulty.Expert), "sustain edit isolates an instrument and difficulty");
+        Check(ChartScoreChange.Compare(Chart(parts), Chart(parts.Replace("120000", "121000"))) == null,
+            "tempo changes cannot inherit old scores");
+        Check(ChartScoreChange.Compare(Chart(parts), Chart(parts.Replace(" = ", "="))).Preserved.Count == 2,
+            "whitespace leaves both instruments eligible");
         var previousVideoHash = SafePath.FileHash(Path.Combine(completed.SongDirectory, "video.webm"));
         settings.LocalVideos.Remove(track.Identity);
         queue.AddDifficulty(job.Id, "hard");
         await WaitFor(queue, ImportStage.Registration);
         completed = queue.Snapshot().Single();
+        Check(completed.ScoreChange?.Preserved[Instrument.FiveFretGuitar].Contains(Difficulty.Expert) == true,
+            "chart update carries Expert scores through registration");
         Check(File.ReadAllText(existingChart).StartsWith(previousChart, StringComparison.Ordinal), "adding Hard preserves the existing Expert chart and tempo map");
         Check(completed.Options.Difficulties.Contains("hard") && previousVideoHash == SafePath.FileHash(Path.Combine(completed.SongDirectory, "video.webm")),
             "adding any supported difficulty reuses existing media without the source download");
