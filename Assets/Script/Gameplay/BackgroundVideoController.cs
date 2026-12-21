@@ -1,4 +1,6 @@
 using System;
+using Newtonsoft.Json;
+using YARG.Core.Logging;
 using UnityEngine;
 using UnityEngine.UI;
 using YARG.Settings;
@@ -62,6 +64,8 @@ namespace YARG.Gameplay
         // which the venue reveals itself and which is never parked or resynced.
         private readonly Image _curtain;
 
+        private readonly bool _videoDiagnostics = Environment.GetEnvironmentVariable("YARG_VIDEO_DIAGNOSTICS") == "1";
+        private float _nextVideoDiagnostic;
         private bool _prepared;
         private bool _videoStarted;
 
@@ -134,6 +138,26 @@ namespace YARG.Gameplay
 
         public void Update()
         {
+            if (_videoDiagnostics && _followsSong && _prepared &&
+                Time.unscaledTime >= _nextVideoDiagnostic)
+            {
+                _nextVideoDiagnostic = Time.unscaledTime + 5f;
+                var texture = _videoPlayer.targetTexture;
+                YargLogger.LogInfo("[SongVideo] " + JsonConvert.SerializeObject(new
+                {
+                    songSeconds = _gameManager.GetVideoPlaybackTime(),
+                    videoSeconds = _videoPlayer.diagnosticPictureTime,
+                    reportedVideoSeconds = _videoPlayer.time,
+                    offsetSeconds = _videoStartTime,
+                    speed = _videoPlayer.playbackSpeed,
+                    paused = _videoPlayer.isPaused,
+                    seeking = _heldSeekPending || _parkState == ParkState.Seeking,
+                    started = _videoStarted,
+                    width = texture != null ? texture.width : 0,
+                    height = texture != null ? texture.height : 0
+                }));
+            }
+
             // Before the early returns below: whatever the player is doing, this is consumed on
             // the first frame the song runs again.
             if (_resyncWhenSongResumes && !_gameManager.Paused)
@@ -160,6 +184,9 @@ namespace YARG.Gameplay
 
             if (!_videoStarted && (!TryStartVideo(time) || !_followsSong))
                 return;
+
+            if (_followsSong && !_gameManager.Paused && !double.IsNaN(_videoEndTime))
+                _videoPlayer.SynchronizeUnitySourceTime(time + _videoStartTime);
 
             RevealVideoWhenPlaying(force: false);
 
