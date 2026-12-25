@@ -2,7 +2,7 @@ name: Remote library sustained throughput
 on:
   workflow_dispatch:
   push:
-    branches: [remote-music-library]
+    branches: [remote-music-library, combined]
     paths:
       - '.github/workflows/remote-library-throughput.yml'
       - 'Tests/RemoteLibrary/benchmark-autochart.py'

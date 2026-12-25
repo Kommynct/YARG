@@ -20,9 +20,12 @@ def ffmpeg(*args):
     subprocess.run(['ffmpeg', '-nostdin', '-hide_banner', '-loglevel', 'error',
                     '-y', *args], check=True, timeout=90)
 
+codec = os.environ.get('YARG_CI_VIDEO_CODEC', 'vp8')
+if codec not in ('vp8', 'vp9'):
+    raise ValueError('Expected vp8 or vp9')
 loop = profile / 'video-fixture-loop.webm'
 ffmpeg('-f', 'lavfi', '-i', 'testsrc2=size=640x360:rate=30', '-t', '8',
-       '-an', '-c:v', 'libvpx', '-deadline', 'realtime', '-cpu-used', '8',
+       '-an', '-c:v', 'libvpx-vp9' if codec == 'vp9' else 'libvpx', '-deadline', 'realtime', '-cpu-used', '8',
        '-threads', '2', '-b:v', '1M', str(loop))
 ffmpeg('-stream_loop', '-1', '-i', str(loop), '-t', '192', '-c', 'copy',
        str(folder / 'video.webm'))

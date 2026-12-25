@@ -30,6 +30,9 @@ samples = [{'second': second, 'mean': statistics.mean(pixels),
 motion = [{'fromSecond': left[0], 'toSecond': right[0],
            'meanAbsoluteDifference': statistics.mean(abs(a-b) for a, b in zip(left[1], right[1]))}
           for left, right in zip(frames, frames[1:])]
+if os.environ.get('YARG_CI_VIDEO_CODEC') == 'vp9':
+    if 'FFmpeg video prepared:' not in (root / 'Player.log').read_text(errors='replace'):
+        raise RuntimeError('The VP9 fixture did not reach the Linux FFmpeg player.')
 clocks = []
 for line in (root / 'Player.log').read_text(errors='replace').splitlines():
     if '[SongVideo] ' in line:

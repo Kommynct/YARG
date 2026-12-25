@@ -455,6 +455,7 @@ public partial class YargVideoPlayer : MonoBehaviour
         _playbackFailed = false;
         _playbackEnded = false;
         _unityPreparing = false;
+        ++_unityPrepareVersion;
 #if VLC_SUPPORTED
         if (usingVlc)
         {
@@ -462,21 +463,7 @@ public partial class YargVideoPlayer : MonoBehaviour
             _vlcDisplayAspect = 0f;
             _vlcStopRequested = false;
             int vlcVersion = ++_prepareVersion;
-#if UNITY_STANDALONE_LINUX || UNITY_EDITOR_LINUX
-            // The packaged Linux VLC revision predates the parser API used by OpenAsync.
-            // Background files are local. Open retains upstream per-media decoder options.
-            try
-            {
-                _vlcPlayer.Open(_url, VLC_MEDIA_OPTIONS);
-            }
-            catch (Exception ex)
-            {
-                RecoverVlcPreparation(ex.Message);
-                return;
-            }
-#else
             _ = _vlcPlayer.OpenAsync(_url, VLC_MEDIA_OPTIONS);
-#endif
             StartCoroutine(WatchVlcPreparation(vlcVersion));
             return;
         }
@@ -946,16 +933,6 @@ public partial class YargVideoPlayer : MonoBehaviour
 #if VLC_SUPPORTED
     private void TryInitializeVLC()
     {
-#if UNITY_STANDALONE_LINUX || UNITY_EDITOR_LINUX
-        if (SystemInfo.graphicsDeviceType == UnityEngine.Rendering.GraphicsDeviceType.OpenGLCore &&
-            SystemInfo.graphicsDeviceName.IndexOf("llvmpipe", StringComparison.OrdinalIgnoreCase) >= 0)
-        {
-            YargLogger.LogInfo("[YargVideoPlayer] Using Unity VideoPlayer for software OpenGL. VLC rejects the software rasterizer.");
-            if (_vlcPlayer != null) _vlcPlayer.enabled = false;
-            SwitchToVideoPlayerFallback();
-            return;
-        }
-#endif
         try
         {
             _vlcPlayer.enabled = true;

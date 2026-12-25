@@ -4,7 +4,7 @@ The **Linux test AppImage** workflow builds on GitHub's Ubuntu runner. It does n
 
 ## Required Unity activation
 
-GameCI requires an activated Unity license. Configure these under [repository Actions secrets](https://github.com/minkytown/YARG/settings/secrets/actions):
+GameCI requires an activated Unity license. Configure these under the build repository’s Actions secrets:
 
 - `UNITY_EMAIL`: Unity account email.
 - `UNITY_PASSWORD`: Unity account password.
@@ -12,7 +12,7 @@ GameCI requires an activated Unity license. Configure these under [repository Ac
 
 Alternatively, set repository variable `UNITY_LICENSING_SERVER` to an authorized Unity licensing server reachable by the runner. Do not paste passwords or license contents into chat, source, issue comments or logs. Follow the supported [GameCI activation instructions](https://game.ci/docs/github/activation/) for the account's license type. This is a one-time account/licensing requirement; a valid license cannot be generated from a GitHub login. Do not use another project's license or bypass activation.
 
-The first job validates that this configuration exists, without printing secret values. It fails with the missing secret names instead of spending runner time downloading an editor that cannot activate. Once configured, run **Actions → Linux test AppImage → Run workflow**, selecting `remote-music-library`. The workflow also starts when its build/packaging configuration is pushed to this branch.
+The first job validates that this configuration exists, without printing secret values. It fails with the missing secret names instead of spending runner time downloading an editor that cannot activate. Once configured, run **Actions → Linux test AppImage → Run workflow**, selecting `remote-music-library` in YARG or `combined` in Gameplay. Gameplay builds use the stable name `YARG-Gameplay-x86_64.AppImage`. Gameplay release controls and merge order are documented in `.patches/README.md` on its combined branch.
 
 ## Artifact and runtime
 

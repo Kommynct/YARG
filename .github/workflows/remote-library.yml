@@ -1,7 +1,7 @@
 name: Remote library host tests
 on:
   push:
-    branches: [remote-music-library]
+    branches: [remote-music-library, combined]
   pull_request:
     paths:
       - 'Assets/Script/RemoteLibrary/**'
