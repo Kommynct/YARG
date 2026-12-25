@@ -274,6 +274,9 @@ public partial class YargVideoPlayer : MonoBehaviour
             {
                 _unityVideoPlayer.playbackSpeed = value;
             }
+#elif LINUX_VIDEO
+            _frameSpeed = value;
+            if (_decoder == null) _unityVideoPlayer.playbackSpeed = value;
 #else
             if (_unityVideoPlayer != null)
             {
