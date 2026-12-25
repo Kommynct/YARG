@@ -1397,6 +1397,39 @@ send({type:'error',message:'unsupported'});
             "split preparation preserves decoded audio and video exactly");
     }
 
+    private static async Task TestVideoFrames(string video, string codec)
+    {
+        using var decoder = await FfmpegVideo.Probe(video, "ffprobe", "ffmpeg", 1920, 1080, Token);
+        Check(decoder != null && decoder.Duration > 1 && decoder.Width <= 1920 && decoder.Height <= 1080,
+            codec + " selects the in-game texture decoder");
+        async Task<byte[]> FrameAt(double seconds)
+        {
+            byte[] pixels = null;
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+            while (!decoder.Present(seconds, frame => pixels = frame.ToArray()))
+                await Task.Delay(10, timeout.Token);
+            return pixels;
+        }
+
+        decoder.Seek(0);
+        var first = await FrameAt(0);
+        Check(first.Length == decoder.Width * decoder.Height * 4 && first.Any(value => value != 0),
+            codec + " delivers a complete RGBA frame");
+        await Task.Delay(150);
+        Check(!decoder.Present(0, _ => { }) && !decoder.Completion.IsCompleted,
+            codec + " holds the displayed frame and bounds decoding while paused");
+        decoder.Seek(0.25);
+        decoder.Seek(1);
+        var middle = await FrameAt(1);
+        Check(decoder.Presented == 1 && !first.SequenceEqual(middle), codec + " seeks to new content");
+        decoder.Seek(0);
+        Check(first.SequenceEqual(await FrameAt(0)), codec + " restarts without stale frames");
+        decoder.Stop();
+        try { await decoder.Completion.WaitAsync(TimeSpan.FromSeconds(5)); }
+        catch (OperationCanceledException) { }
+        Check(!decoder.Present(1, _ => { }), codec + " stops a blocked decoder");
+    }
+
     private static async Task TestNativeVideoPreparation(RemoteLibrarySettings settings)
     {
         foreach (var (codec, encoder) in new[] { ("vp9", "libvpx-vp9"), ("av1", "libaom-av1") })
@@ -1415,6 +1448,7 @@ send({type:'error',message:'unsupported'});
                 "-v", "error", "-i", file, "-map", "0:v:0", "-f", "hash", "-" }, Root, null, null, Token, 30);
             Check(prepared.VideoFile == "video.webm" && (string)probe["streams"][0]["codec_name"] == codec &&
                 await Hash(source) == await Hash(video), "native " + codec + " remux retains decoded original frames");
+            await TestVideoFrames(video, codec);
         }
 
         var fallback = Path.Combine(Root, "hardware-fallback");
@@ -1426,6 +1460,8 @@ send({type:'error',message:'unsupported'});
                 Token, maxHeight: 480, videoMode: VideoPreparationMode.Hardware);
             Check(prepared.VideoFile == "video.webm" && File.Exists(Path.Combine(fallback, "video.webm")) &&
                 !File.Exists(Path.Combine(fallback, "video.mp4")), "gameplay suppresses hardware encoding and preserves a compatible fallback");
+            Check(await FfmpegVideo.Probe(Path.Combine(fallback, prepared.VideoFile), "ffprobe", "ffmpeg",
+                1280, 720, Token) == null, "VP8 WebM stays on Unity VideoPlayer");
         }
         finally { WorkerProcess.FrameBudget.SetGameplay(false); }
     }

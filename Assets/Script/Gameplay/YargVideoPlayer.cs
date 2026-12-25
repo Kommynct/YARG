@@ -1,4 +1,6 @@
-#if (UNITY_EDITOR_LINUX || UNITY_STANDALONE_LINUX || UNITY_EDITOR_OSX || UNITY_STANDALONE_OSX || UNITY_EDITOR_WIN || UNITY_STANDALONE_WIN)
+#if UNITY_EDITOR_LINUX || (UNITY_STANDALONE_LINUX && !UNITY_EDITOR)
+#define LINUX_VIDEO
+#elif UNITY_EDITOR_OSX || UNITY_STANDALONE_OSX || UNITY_EDITOR_WIN || UNITY_STANDALONE_WIN
 #define VLC_SUPPORTED
 #endif
 
@@ -9,13 +11,10 @@ using UnityEngine.Video;
 using YARG.Core.Logging;
 
 /// <summary>
-/// Video player wrapper that tries VLC (via vlc-unity) first,
-/// falling back to Unity's built-in VideoPlayer if VLC native
-/// binaries are not available. On platforms without a native plugin
-/// (e.g. WSA), the VLC code path is compiled out entirely
-/// (see VLC_SUPPORTED) and the class behaves as a thin Unity VideoPlayer wrapper.
+/// Presents background video on the venue texture. Linux uses Unity for VP8
+/// and streams other local formats into the same texture with FFmpeg.
 /// </summary>
-public class YargVideoPlayer : MonoBehaviour
+public partial class YargVideoPlayer : MonoBehaviour
 {
     [SerializeField] private VideoPlayer _unityVideoPlayer;
 
@@ -140,6 +139,14 @@ public class YargVideoPlayer : MonoBehaviour
         set
         {
             _playerEnabled = value;
+#if LINUX_VIDEO
+            if (!value) _probe?.Cancel();
+            if (_decoder != null)
+            {
+                if (!value) StopFrames();
+                return;
+            }
+#endif
 #if VLC_SUPPORTED
             if (_usingVLC)
             {
@@ -841,7 +848,9 @@ public class YargVideoPlayer : MonoBehaviour
 
     private void OnDestroy()
     {
-#if VLC_SUPPORTED
+#if LINUX_VIDEO
+        ReleaseLinuxVideo();
+#elif VLC_SUPPORTED
         if (_vlcPlayer != null)
         {
             try
@@ -862,16 +871,6 @@ public class YargVideoPlayer : MonoBehaviour
 #if VLC_SUPPORTED
     private void TryInitializeVLC()
     {
-#if UNITY_STANDALONE_LINUX || UNITY_EDITOR_LINUX
-        if (SystemInfo.graphicsDeviceType == UnityEngine.Rendering.GraphicsDeviceType.OpenGLCore &&
-            SystemInfo.graphicsDeviceName.IndexOf("llvmpipe", StringComparison.OrdinalIgnoreCase) >= 0)
-        {
-            YargLogger.LogInfo("[YargVideoPlayer] Using Unity VideoPlayer for software OpenGL. VLC rejects the software rasterizer.");
-            if (_vlcPlayer != null) _vlcPlayer.enabled = false;
-            FallBackToUnity("Software OpenGL");
-            return;
-        }
-#endif
         try
         {
             _vlcPlayer.enabled = true;
