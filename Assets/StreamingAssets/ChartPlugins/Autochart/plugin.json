@@ -1,7 +1,7 @@
 {
   "ProtocolVersion": 1,
   "Id": "org.yarg.autochart",
-  "Version": "0.8.0",
+  "Version": "0.8.1",
   "SupportsRuntimeInstall": true,
   "EntryPoint": "worker.cjs",
   "Models": [
@@ -79,6 +79,10 @@
     {
       "Version": "0.7.0",
       "Digest": "9e20ef36d525be0d65bad140a134f11a6bd4006332bd4cf8b015f79e9c95b229"
+    },
+    {
+      "Version": "0.8.0",
+      "Digest": "c32d8665e68dcbb782c76c9db8ce6ba752f7ed8aa67e54f69e94280e355a4e3e"
     }
   ],
   "SupportsEarlyAudioGeneration": true,
