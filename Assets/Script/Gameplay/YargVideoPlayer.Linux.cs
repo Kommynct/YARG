@@ -20,7 +20,7 @@ public partial class YargVideoPlayer
     private async void PrepareLinuxVideo()
     {
         ReleaseLinuxVideo();
-        var target = _unityVideoPlayer.targetTexture;
+        var target = _targetTexture;
         if (target == null)
         {
             PrepareUnityVideo();
@@ -78,7 +78,6 @@ public partial class YargVideoPlayer
     private void StopFrames()
     {
         _framesPlaying = _frameSeek = false;
-        _unityPresentedTime = -1;
         _frameClock = 0;
         _sourceClock = null;
         _decoder.Stop();
@@ -99,10 +98,10 @@ public partial class YargVideoPlayer
             _frameTexture = new Texture2D(_decoder.Width, _decoder.Height, TextureFormat.RGBA32, false);
         _frameTexture.LoadRawTextureData(pixels);
         _frameTexture.Apply(false, false);
-        Graphics.Blit(_frameTexture, _unityVideoPlayer.targetTexture);
+        _uploadedFrames++;
     }
 
-    private void LateUpdate()
+    private void UpdateLinuxFrames()
     {
         if (_decoder == null || (!_framesPlaying && !_frameSeek)) return;
 
@@ -115,6 +114,7 @@ public partial class YargVideoPlayer
             {
                 if (!_isLooping)
                 {
+                    _playbackEnded = true;
                     _framesPlaying = false;
                     _decoder.Stop();
                     return;
@@ -140,21 +140,21 @@ public partial class YargVideoPlayer
         }
         catch (Exception ex)
         {
-            bool notify = _frameSeek && !_preparing;
+            bool notify = _frameSeek && !_unityPreparing;
             StopFrames();
             _frameFailed = true;
-            _preparing = false;
+            MarkPlaybackFailed();
+            _unityPreparing = false;
             YargLogger.LogError("[YargVideoPlayer] FFmpeg playback failed: " + ex.Message);
             if (notify) seekCompleted?.Invoke(this);
             return;
         }
-        _unityPresentedTime = _decoder.Presented;
         if (!_frameSeek) return;
         _frameSeek = false;
         _nextClockCorrection = Time.realtimeSinceStartupAsDouble + UnityClockCorrectionInterval;
-        if (_preparing)
+        if (_unityPreparing)
         {
-            _preparing = false;
+            _unityPreparing = false;
             YargLogger.LogInfo($"[YargVideoPlayer] FFmpeg video prepared: {_decoder.Width}x{_decoder.Height}");
             prepareCompleted?.Invoke(this);
         }

@@ -276,6 +276,7 @@ namespace YARG.RemoteLibrary
         public Task Recovery { get; }
         public string SongsRoot { get; private set; }
         private const string PendingChart = "chart.pending";
+
         private string JobsRoot => Path.Combine(_settings.StorageRoot, "Jobs");
         public SongImportQueue(RemoteLibrarySettings settings, ChartPlugins plugins, IMediaAcquisition acquisition,
             Action<string, GenerationOptions> validateChart = null, Func<bool> prioritizeGameplay = null, bool startPaused = false)
@@ -1369,13 +1370,19 @@ namespace YARG.RemoteLibrary
 
         private static void VerifyCompleted(string folder, string fingerprint, string chartName, ImportJob metadata)
         {
-            if (metadata == null || metadata.Fingerprint != fingerprint || metadata.Files == null || metadata.Files.Count != 5)
-                throw new InvalidDataException("Cached song fingerprint/manifest is invalid.");
+            ValidatePackageManifest(metadata, fingerprint);
             foreach (var name in PackageFiles(metadata.VideoFile))
                 if (!metadata.Files.TryGetValue(name, out var hash) || SafePath.FileHash(SafePath.Child(folder, name == "notes.chart" ? chartName : name, true)) != hash)
                     throw new InvalidDataException("Cached song is incomplete or modified: " + name);
             ChartValidation.Validate(SafePath.Child(folder, chartName, true), metadata.Options);
         }
+        private static void ValidatePackageManifest(ImportJob metadata, string fingerprint)
+        {
+            if (metadata == null || metadata.Fingerprint != fingerprint ||
+                metadata.Files == null || metadata.Files.Count != 5 || !IsVideoFile(metadata.VideoFile))
+                throw new InvalidDataException("Cached song fingerprint/manifest is invalid.");
+        }
+
         private void Recover()
         {
             var recoveredTracks = new HashSet<string>();
@@ -1400,6 +1407,28 @@ namespace YARG.RemoteLibrary
                     }
                     if (Directory.Exists(target))
                     {
+                        // Published packages already passed full verification.
+                        // Startup only needs to check their ownership and required files.
+                        if (job.Stage is ImportStage.Completed or ImportStage.Registration && job.UpdateOptions == null &&
+                            File.Exists(SafePath.Child(target, "notes.chart")))
+                        {
+                            var marker = ReadMarker(target);
+                            ValidatePackageManifest(marker, job.Fingerprint);
+                            if (marker.Id != job.Id || marker.Track?.Identity != job.Track.Identity)
+                                throw new InvalidDataException("Saved package belongs to a different import.");
+                            foreach (var name in PackageFiles(marker.VideoFile))
+                            {
+                                if (!marker.Files.ContainsKey(name))
+                                    throw new InvalidDataException("Cached song manifest is incomplete.");
+                                SafePath.Child(target, name, true);
+                            }
+
+                            bool destinationChanged = job.SongDirectory != target;
+                            job.SongDirectory = target;
+                            PublishRecoveredJob(job, recoveredTracks, save: destinationChanged);
+                            continue;
+                        }
+
                         if (job.UpdateOptions != null && !TryFinishChartUpdate(job, target))
                         {
                             if (IsActive(job.Stage) || job.Stage == ImportStage.Queued)
@@ -1412,7 +1441,12 @@ namespace YARG.RemoteLibrary
                         }
                         if (!FinishSharedPublication(target, job))
                             VerifyCompleted(target, job.Fingerprint);
-                        job.SongDirectory = target; job.Stage = ImportStage.Registration; job.ResumeOnOpen = false;
+                        job.SongDirectory = target;
+                        if (job.Stage != ImportStage.Failed)
+                        {
+                            job.Stage = ImportStage.Registration;
+                            job.ResumeOnOpen = false;
+                        }
                     }
                     else if (job.ResumeOnOpen) { job.Stage = ImportStage.Interrupted; job.Error = ""; }
                     else if (IsActive(job.Stage) || job.Stage == ImportStage.Queued || job.Stage == ImportStage.Completed)
@@ -1423,9 +1457,9 @@ namespace YARG.RemoteLibrary
             }
         }
 
-        private void PublishRecoveredJob(ImportJob job, HashSet<string> recoveredTracks)
+        private void PublishRecoveredJob(ImportJob job, HashSet<string> recoveredTracks, bool save = true)
         {
-            Save(job);
+            if (save) Save(job);
             recoveredTracks.Add(job.Track.Identity);
             lock (_gate) _jobs.Add(job);
             Changed?.Invoke();

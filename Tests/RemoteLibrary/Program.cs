@@ -915,6 +915,10 @@ send({type:'error',message:'unsupported'});
         queue.MarkRegistrationFailed(job.Id, "Scanner rejection fixture");
         var rejected = JsonConvert.DeserializeObject<ImportJob>(File.ReadAllText(Path.Combine(settings.StorageRoot, "Jobs", job.Id + ".json")));
         Check(rejected.Stage == ImportStage.Failed && rejected.Error.Contains("Scanner rejection"), "registration failure becomes a persistent retryable error instead of an endless rescan");
+        var failedRestart = new SongImportQueue(settings, new ChartPlugins(settings), acquire);
+        await failedRestart.Recovery;
+        Check(failedRestart.Snapshot().Single().Stage == ImportStage.Failed && failedRestart.PendingRegistration().Length == 0,
+            "reopening leaves a scanner-rejected import failed and retryable");
         queue.Retry(job.Id);
         await WaitFor(queue, ImportStage.Registration);
         Check(File.GetLastWriteTimeUtc(Path.Combine(completed.SongDirectory, "notes.chart")) == chartTime,
@@ -955,9 +959,14 @@ send({type:'error',message:'unsupported'});
         Check(completed.UpdateOptions == null && completed.Options.Seed == replacement.Seed,
             "regeneration also completes when options and fingerprint are unchanged");
         queue.MarkRegistered(job.Id);
+        var journal = Path.Combine(settings.StorageRoot, "Jobs", job.Id + ".json");
+        File.SetLastWriteTimeUtc(journal, DateTime.UtcNow.AddDays(-1));
+        var savedAt = File.GetLastWriteTimeUtc(journal);
         var recovered = new SongImportQueue(settings, new ChartPlugins(settings), acquire);
         await recovered.Recovery;
-        Check(recovered.Snapshot().Single().Stage == ImportStage.Registration, "completed import recovered for scanner registration after restart");
+        Check(recovered.Snapshot().Single().Stage == ImportStage.Completed && recovered.PendingRegistration().Length == 0,
+            "completed import is ready immediately after recovery without another registration");
+        Check(File.GetLastWriteTimeUtc(journal) == savedAt, "recovering a completed import does not rewrite its journal");
         settings.Generation.Seed++;
         Reject(() => recovered.Enqueue(track), "changed settings cannot silently duplicate or replace existing import");
         var chart = Path.Combine(completed.SongDirectory, "notes.chart");
@@ -1321,6 +1330,8 @@ send({type:'error',message:'unsupported'});
         await recovered.Recovery;
         Check(recovered.Snapshot().Single().SongDirectory == job.SongDirectory && File.Exists(chart),
             "restart finishes a pending publication in its original destination");
+        Check(recovered.PendingRegistration().Single().Id == job.Id,
+            "a recovered publication still requests registration");
         Scan(parent, 1);
         Check(recovered.Enqueue(track).Id == job.Id, "switching scan folders does not duplicate the same video");
         recovered.MarkRegistered(job.Id);

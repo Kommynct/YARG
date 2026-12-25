@@ -309,7 +309,10 @@ for package in sorted(packages):
     if copyright_file.is_file():
         shutil.copy2(copyright_file, notices / (package.replace(':', '_') + '-copyright'))
 for package, version in sorted(source_packages):
-    run('apt-get', 'source', '--download-only', package + '=' + version, cwd=source_root)
+    try:
+        run('apt-get', 'source', '--download-only', package + '=' + version, cwd=source_root)
+    except subprocess.CalledProcessError:
+        run('pull-lp-source', '--download-only', package, version, cwd=source_root)
 run('git', 'archive', '--format=tar.gz', '--output=' + str(source_root / 'YARG-source.tar.gz'), 'HEAD', cwd=repo)
 run('git', 'archive', '--format=tar.gz', '--output=' + str(source_root / 'YARG.Core-source.tar.gz'), 'HEAD', cwd=repo / 'YARG.Core')
 source_manifest = {'binaryPackages': sorted(packages), 'sourcePackages': sorted(source_packages), 'tools': lock}
