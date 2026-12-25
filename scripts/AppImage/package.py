@@ -11,6 +11,7 @@ import shutil
 import subprocess
 import tarfile
 import urllib.request
+from verify_source import verify_source
 
 
 def run(*args, cwd=None, capture=False, env=None):
@@ -313,6 +314,7 @@ for package, version in sorted(source_packages):
         run('apt-get', 'source', '--download-only', package + '=' + version, cwd=source_root)
     except subprocess.CalledProcessError:
         run('pull-lp-source', '--download-only', package, version, cwd=source_root)
+    verify_source(source_root, package, version)
 run('git', 'archive', '--format=tar.gz', '--output=' + str(source_root / 'YARG-source.tar.gz'), 'HEAD', cwd=repo)
 run('git', 'archive', '--format=tar.gz', '--output=' + str(source_root / 'YARG.Core-source.tar.gz'), 'HEAD', cwd=repo / 'YARG.Core')
 source_manifest = {'binaryPackages': sorted(packages), 'sourcePackages': sorted(source_packages), 'tools': lock}

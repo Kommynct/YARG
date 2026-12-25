@@ -1,5 +1,19 @@
 name: Linux test AppImage
 on:
+  workflow_call:
+    inputs:
+      candidate:
+        type: string
+        required: true
+    secrets:
+      UNITY_LICENSE:
+        required: false
+      UNITY_EMAIL:
+        required: false
+      UNITY_PASSWORD:
+        required: false
+      UNITY_SERIAL:
+        required: false
   workflow_dispatch:
   push:
     branches: [remote-music-library]
@@ -43,6 +57,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
+          ref: ${{ inputs.candidate || github.sha }}
           lfs: true
           submodules: recursive
           persist-credentials: false
@@ -64,9 +79,20 @@ jobs:
           grep '^deb ' /etc/apt/sources.list | sed 's/^deb /deb-src /' | sudo tee /etc/apt/sources.list.d/yarg-sources.list > /dev/null
           sudo apt-get update
       - name: Verify services before attempting the player build
+        env:
+          DOTNET_TieredCompilation: '0'
         run: |
+          node --check Assets/StreamingAssets/ChartPlugins/Autochart/worker.cjs
+          node --test Tests/RemoteLibrary/test-autochart-{cache,options}.cjs
+          python3 Tests/RemoteLibrary/test-ci-auth.py
           dotnet build Tests/RemoteLibrary/Compatibility.csproj
           dotnet run --project Tests/RemoteLibrary/RemoteLibrary.Tests.csproj
+          if [[ -d Tests/Gameplay ]]; then
+            for project in Tests/Gameplay/*/*.Tests.csproj; do
+              dotnet run --configuration Release --project "$project"
+            done
+            dotnet test YARG.Core/YARG.Core.UnitTests/YARG.Core.UnitTests.csproj --configuration Release --filter FullyQualifiedName~YARG.Core.UnitTests.Engine
+          fi
       - name: Restore exact Unity NuGet package cache
         id: nuget-cache
         uses: actions/cache/restore@v4
@@ -94,7 +120,7 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: Library
-          key: Unity-Linux-6000.3.5f2-${{ hashFiles('Packages/*.json') }}-${{ github.sha }}
+          key: Unity-Linux-6000.3.5f2-${{ hashFiles('Packages/*.json') }}-${{ inputs.candidate || github.sha }}
           restore-keys: Unity-Linux-6000.3.5f2-
       - name: Prepare exact Unity editor with the project's native import tools
         run: docker build --tag yarg-unity-linux-ci:local --file scripts/AppImage/Unity.Dockerfile scripts/AppImage
@@ -133,10 +159,14 @@ jobs:
           chmod +x dist/*.AppImage
           APPIMAGE_EXTRACT_AND_RUN=1 dist/*.AppImage --yarg-package-check
           (cd dist && sha256sum --check SHA256SUMS)
+          if [[ -f .patches/manifest.json ]]; then
+            mv dist/YARG-RemoteLibrary-*-x86_64.AppImage dist/YARG-Gameplay-x86_64.AppImage
+            (cd dist && sha256sum BUILD-INFO.json 65-santroller-hidraw.rules *.AppImage *.tar.gz > SHA256SUMS)
+          fi
       - name: Upload test AppImage with notices and corresponding source
         uses: actions/upload-artifact@v4
         with:
-          name: YARG-Linux-test-AppImage-${{ github.sha }}
+          name: YARG-Linux-test-AppImage-${{ inputs.candidate || github.sha }}
           path: dist/
           if-no-files-found: error
           retention-days: 14
@@ -145,7 +175,7 @@ jobs:
         if: failure()
         uses: actions/upload-artifact@v4
         with:
-          name: Linux-Unity-build-diagnostics-${{ github.sha }}
+          name: Linux-Unity-build-diagnostics-${{ inputs.candidate || github.sha }}
           path: |
             artifacts/
             build/**/*.log

@@ -1,0 +1,26 @@
+name: Notify patch integration
+on:
+  push:
+    branches:
+      - feature/combined-native-keyboard-ux
+      - feature/configurable-menu-repeat
+      - feature/early-song-completion
+      - feature/guitar-note-themes
+      - feature/immediate-section-navigation
+      - feature/nofail-meter-notification
+      - feature/skip-intro-silence
+      - remote-music-library
+permissions: {}
+jobs:
+  notify:
+    if: >-
+      (github.repository == 'Kommynct/YARG-Gameplay' && startsWith(github.ref, 'refs/heads/feature/')) ||
+      (github.repository == 'Kommynct/YARG' && github.ref == 'refs/heads/remote-music-library')
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - name: Wake the reconciler on the default branch
+        env:
+          GH_TOKEN: ${{ github.repository == 'Kommynct/YARG' && secrets.PATCH_DISPATCH_TOKEN || github.token }}
+        run: gh api -X POST repos/Kommynct/YARG-Gameplay/dispatches -f event_type=patch-updated
