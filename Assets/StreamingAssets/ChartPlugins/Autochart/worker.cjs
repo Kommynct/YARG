@@ -436,6 +436,17 @@ function startBatchEngine(script, ffmpeg) {
     async abort() { try { child.kill('SIGKILL'); } catch {} return exited; },
   };
 }
+async function generationDirectories(outputDirectory, cacheDirectory) {
+  async function prepare(directory) {
+    await fsp.mkdir(directory, { recursive: true });
+    if (!(await fsp.lstat(directory)).isDirectory()) throw Error('Unsafe inference cache directory.');
+    return fsp.realpath(directory);
+  }
+  const workspace = await prepare(contained(outputDirectory, 'engine-work'));
+  const persistent = typeof cacheDirectory === 'string' && path.isAbsolute(cacheDirectory);
+  const cacheRoot = persistent ? await prepare(path.resolve(cacheDirectory)) : workspace;
+  return { workspace, cacheRoot };
+}
 async function generate(p) {
   let sourceChart = null;
   if (p.sourceChartPath != null) {
@@ -461,13 +472,8 @@ async function generate(p) {
   for (const difficulty of options.Difficulties) resolveGeneration(options, generator, difficulty);
   const all = new Map();
   const coverage = Object.create(null);
-  const workspace = contained(p.outputDirectory, 'engine-work');
-  await fsp.mkdir(workspace, { recursive: true });
+  const { workspace, cacheRoot } = await generationDirectories(p.outputDirectory, p.cacheDirectory);
   const digest = await hashFile(p.audioPath);
-  const persistent = typeof p.cacheDirectory === 'string' && path.isAbsolute(p.cacheDirectory);
-  const cacheRoot = persistent ? path.resolve(p.cacheDirectory) : workspace;
-  await fsp.mkdir(cacheRoot, { recursive: true });
-  if (!(await fsp.lstat(cacheRoot)).isDirectory()) throw Error('Unsafe inference cache directory.');
   const runtime = JSON.parse(await fsp.readFile(path.join(ROOT, 'node_modules', 'onnxruntime-node', 'package.json'), 'utf8')).version;
   // Scope by source bytes, exact model catalog, pinned engine, runtime and adapter implementation.
   // Timing and mel-table cache entries use upstream's own setting-specific keys within this scope.
@@ -611,4 +617,4 @@ async function main() {
   catch (error) { emit({ type: 'error', message: String(error.message || error), code: 'autochart_failure' }); }
 }
 if (require.main === module) main().catch(error => { process.stderr.write(error.message + '\n'); process.exitCode = 1; });
-module.exports = { contained, blocks, resolveGeneration, importedTiming, openPreprocessingCache, sealPreprocessingCache, readCachedChart, saveCachedChart, selectedComponentCatalog, supportedModel, requiredComponents, batchEnginePath };
+module.exports = { contained, generationDirectories, blocks, resolveGeneration, importedTiming, openPreprocessingCache, sealPreprocessingCache, readCachedChart, saveCachedChart, selectedComponentCatalog, supportedModel, requiredComponents, batchEnginePath };
