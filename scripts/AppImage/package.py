@@ -45,17 +45,10 @@ def is_elf(path):
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument('--player', required=True, type=pathlib.Path)
 parser.add_argument('--output', required=True, type=pathlib.Path)
-parser.add_argument('--vlc-runtime', required=True, type=pathlib.Path)
 args = parser.parse_args()
 repo = pathlib.Path(__file__).resolve().parents[2]
 player = args.player.resolve()
 output = args.output.resolve()
-vlc_runtime = args.vlc_runtime.resolve()
-vlc_info = json.loads((vlc_runtime / 'NATIVE-BUILD-INFO.json').read_text())
-if vlc_info.get('vlcCommit') != '169ec94fc4073b67171c5e7fc322cfa67331c5ee':
-    raise SystemExit('VLC runtime does not match the pinned SDK revision.')
-if not (vlc_runtime / 'lib/libvlc.so.12').is_file() or not (vlc_runtime / 'VLC-source.tar.gz').is_file():
-    raise SystemExit('The actual VLC 4 runtime and corresponding source are required.')
 executable = next((name for name in ['YARG', 'YARG.x86_64'] if is_elf(player / name)), None)
 if executable is None or not is_elf(player / 'UnityPlayer.so') or not (player / 'YARG_Data').is_dir():
     raise SystemExit('No real YARG Unity Linux player was built; refusing to create an AppImage.')
@@ -75,12 +68,9 @@ notices = appdir / 'usr/share/doc/yarg'
 for directory in [libdir, bindir, notices]:
     directory.mkdir(parents=True, exist_ok=True)
 shutil.copytree(player, libdir / 'yarg', symlinks=True)
-# Core.Initialize and OnLoad resolve the existing native video backend here.
-# Keep codec modules beside their matching VLC 4 core, not Ubuntu's VLC 3.
-vlc_destination = libdir / 'yarg/YARG_Data/Plugins'
-shutil.copytree(vlc_runtime / 'lib', vlc_destination, symlinks=True, dirs_exist_ok=True)
-for name in ['VLC-COPYING', 'VLC-COPYING.LIB', 'NATIVE-BUILD-INFO.json']:
-    shutil.copy2(vlc_runtime / name, notices / name)
+plugins = libdir / 'yarg/YARG_Data/Plugins'
+if (plugins / 'libVLCUnityPlugin.so').exists():
+    raise RuntimeError('The Linux player must exclude the native VLC plugin.')
 if executable != 'YARG':
     (libdir / 'yarg' / executable).rename(libdir / 'yarg/YARG')
 shutil.copy2(repo / 'LICENSE', notices / 'YARG-LICENSE')
@@ -144,12 +134,9 @@ def dependencies(path):
     if canonical in visited or not is_elf(canonical):
         return
     visited.add(canonical)
-    # Validate under the same loader paths exported by AppRun. Some codec
-    # modules live below category subdirectories (for example access/rtp).
-    # Their core/helper SONAMEs are supplied by the launcher's library paths.
     loader_environment = dict(os.environ)
     loader_environment['LD_LIBRARY_PATH'] = os.pathsep.join([
-        str(libdir), str(libdir / 'yarg'), str(vlc_destination), str(vlc_destination / 'vlc'),
+        str(libdir), str(libdir / 'yarg'), str(plugins),
         os.environ.get('LD_LIBRARY_PATH', '')]).rstrip(os.pathsep)
     result = subprocess.run(['ldd', str(canonical)], capture_output=True, text=True, env=loader_environment)
     text = result.stdout + result.stderr
@@ -164,7 +151,7 @@ def dependencies(path):
             bundle(dependency)
 
 
-# HIDrogen and LibVLCSharp load these through managed native imports. They
+# HIDrogen loads these through managed native imports. They
 # need explicit roots even when no staged ELF lists them in DT_NEEDED.
 loader_cache = run('ldconfig', '-p', capture=True).splitlines()
 for soname in ['libhidapi-hidraw.so.0', 'libusb-1.0.so.0']:
@@ -239,8 +226,7 @@ APPDIR="${APPDIR:-$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)}"
 export APPDIR
 export PATH="$APPDIR/usr/bin:$PATH"
 export YARG_APPIMAGE_HOST_LIBRARY_PATH="${LD_LIBRARY_PATH-}"
-export LD_LIBRARY_PATH="$APPDIR/usr/lib:$APPDIR/usr/lib/yarg:$APPDIR/usr/lib/yarg/YARG_Data/Plugins:$APPDIR/usr/lib/yarg/YARG_Data/Plugins/vlc${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
-export VLC_PLUGIN_PATH="$APPDIR/usr/lib/yarg/YARG_Data/Plugins/vlc/plugins"
+export LD_LIBRARY_PATH="$APPDIR/usr/lib:$APPDIR/usr/lib/yarg:$APPDIR/usr/lib/yarg/YARG_Data/Plugins${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 if [ "${1:-}" = "--yarg-package-check" ]; then
     for bundled_wayland in "$APPDIR"/usr/lib/libwayland-*.so*; do
         if [ -e "$bundled_wayland" ] || [ -L "$bundled_wayland" ]; then
@@ -252,9 +238,15 @@ if [ "${1:-}" = "--yarg-package-check" ]; then
     test -f "$APPDIR/usr/lib/yarg/UnityPlayer.so"
     test -f "$APPDIR/usr/lib/yarg/YARG_Data/StreamingAssets/ChartPlugins/Autochart/worker.cjs"
     test -f "$APPDIR/usr/lib/libhidapi-hidraw.so.0"
-    test -f "$APPDIR/usr/lib/yarg/YARG_Data/Plugins/libvlc.so.12"
+    test ! -e "$APPDIR/usr/lib/yarg/YARG_Data/Plugins/libVLCUnityPlugin.so"
+    ffmpeg -hide_banner -decoders | python3 -c '
+import sys
+video = {row[1] for row in map(str.split, sys.stdin) if len(row) > 1 and row[0].startswith("V")}
+if "vp9" not in video or not video.intersection({"libdav1d", "libaom-av1"}):
+    sys.exit("FFmpeg must support software decoding of VP9 and AV1.")
+'
     test -f "$APPDIR/usr/lib/libusb-1.0.so.0"
-    python3 -c 'import ctypes; ctypes.CDLL("libhidapi-hidraw.so.0"); ctypes.CDLL("libvlc.so.12"); ctypes.CDLL(__import__("os").environ["APPDIR"] + "/usr/lib/yarg/YARG_Data/Plugins/libVLCUnityPlugin.so"); usb = ctypes.CDLL("libusb-1.0.so.0"); usb.libusb_init; usb.libusb_set_log_cb'
+    python3 -c 'import ctypes; ctypes.CDLL("libhidapi-hidraw.so.0"); usb = ctypes.CDLL("libusb-1.0.so.0"); usb.libusb_init; usb.libusb_set_log_cb'
     node --version
     ffmpeg -version
     ffprobe -version
@@ -308,8 +300,6 @@ for name in ['vlc-unity-source', 'libvlcsharp-source']:
             raise RuntimeError('Unexpected upstream license size.')
         (notices / (name + '-LICENSE')).write_bytes(archive.extractfile(license_member).read())
 source_packages = set()
-shutil.copy2(vlc_runtime / 'VLC-source.tar.gz', source_root / 'VLC-source.tar.gz')
-shutil.copy2(vlc_runtime / 'NATIVE-BUILD-INFO.json', source_root / 'VLC-build-info.json')
 for package in sorted(packages):
     result = run('dpkg-query', '-W', '-f=${source:Package}\t${source:Version}', package, capture=True).strip().split('\t')
     if len(result) != 2:
@@ -322,7 +312,7 @@ for package, version in sorted(source_packages):
     run('apt-get', 'source', '--download-only', package + '=' + version, cwd=source_root)
 run('git', 'archive', '--format=tar.gz', '--output=' + str(source_root / 'YARG-source.tar.gz'), 'HEAD', cwd=repo)
 run('git', 'archive', '--format=tar.gz', '--output=' + str(source_root / 'YARG.Core-source.tar.gz'), 'HEAD', cwd=repo / 'YARG.Core')
-source_manifest = {'binaryPackages': sorted(packages), 'sourcePackages': sorted(source_packages), 'tools': lock, 'vlcRuntime': vlc_info}
+source_manifest = {'binaryPackages': sorted(packages), 'sourcePackages': sorted(source_packages), 'tools': lock}
 (source_root / 'manifest.json').write_text(json.dumps(source_manifest, indent=2) + '\n')
 (notices / 'SOURCE-ACCESS.txt').write_text('Matching VideoLAN, distro-library and YARG/Core source archives accompany this AppImage in the same Actions artifact.\nNode source is available at https://nodejs.org/dist/v' + lock['node']['version'] + '/node-v' + lock['node']['version'] + '.tar.xz\nyt-dlp source: https://github.com/yt-dlp/yt-dlp/tree/' + yt_version + '\nNo chart-model weights or Autochart runtime binaries are bundled.\n')
 commit = run('git', 'rev-parse', 'HEAD', cwd=repo, capture=True).strip()

@@ -77,7 +77,7 @@ namespace YARG.RemoteLibrary
             string input, Action<string> onLine, CancellationToken token, int timeoutSeconds = 7200,
             IDictionary<string, string> environment = null, bool background = false, bool limitCpu = false,
             Action<string> onErrorLine = null, bool mediaWorker = false, Action<byte[], int> onAudioFrames = null,
-            int audioFrameSize = 0)
+            int audioFrameSize = 0, Func<Stream, CancellationToken, Task<string>> readOutput = null)
         {
             if (onAudioFrames != null && (audioFrameSize <= 0 || audioFrameSize > PipeBufferSize))
                 throw new ArgumentOutOfRangeException(nameof(audioFrameSize));
@@ -124,7 +124,7 @@ namespace YARG.RemoteLibrary
                 RedirectStandardOutput = true,
                 RedirectStandardError = true
             };
-            // AppImage's bundled Unity/VLC libraries are incompatible with some host runtimes.
+            // AppImage's bundled libraries are incompatible with some host runtimes.
             // The bundled FFmpeg launcher adds its codec library path when invoked.
             RestoreHostEnvironment(info, "LD_LIBRARY_PATH", "YARG_APPIMAGE_HOST_LIBRARY_PATH");
             RestoreHostEnvironment(info, "LD_PRELOAD", "YARG_APPIMAGE_HOST_PRELOAD");
@@ -147,7 +147,9 @@ namespace YARG.RemoteLibrary
                 ? Task.Run(() => AdaptAffinity(process, mediaWorker, initialBudget, affinityCancellation.Token))
                 : Task.CompletedTask;
             var stderr = ReadLines(process.StandardError, onErrorLine, deadline.Token);
-            var stdout = onAudioFrames == null
+            var stdout = readOutput != null
+                ? readOutput(process.StandardOutput.BaseStream, deadline.Token)
+                : onAudioFrames == null
                 ? ReadLines(process.StandardOutput, onLine, deadline.Token)
                 : ReadAudioFrames(process.StandardOutput.BaseStream, audioFrameSize, onAudioFrames, deadline.Token);
             _ = stdout.ContinueWith(t => Kill(process, processGroup), CancellationToken.None, TaskContinuationOptions.OnlyOnFaulted, TaskScheduler.Default);
