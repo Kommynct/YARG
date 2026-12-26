@@ -179,6 +179,7 @@ namespace YARG.Menu.MusicLibrary
         private readonly SongSearching _searchContext = new();
         private string _currentSearchText = string.Empty;
         private bool _searchNavigationActive;
+        internal bool HasSearchScheme => _searchNavigationActive;
         private bool _readingWaylandClipboard;
         private static readonly bool NativeWayland = Application.platform == RuntimePlatform.LinuxPlayer &&
             Environment.GetCommandLineArgs().Contains("-force-wayland");
@@ -387,7 +388,39 @@ namespace YARG.Menu.MusicLibrary
             DisableSearchNavigation();
         }
 
-        private void OnSearchFieldSubmitted(string _) => ClearSearchFocus();
+        private int _submittedFrame = -1;
+        internal event Action RemoteSubmitted;
+
+        internal bool TrySubmitRemote()
+        {
+            if (!RemoteMode) return false;
+            // TMP and menu input can observe the same submit in either order.
+            if (_submittedFrame == Time.frameCount) return true;
+            var events = EventSystem.current;
+            if (!_searchField.isFocused && (events == null ||
+                events.currentSelectedGameObject != _searchField.gameObject)) return false;
+
+            SubmitRemote();
+            return true;
+        }
+
+        private void SubmitRemote()
+        {
+            if (_submittedFrame == Time.frameCount) return;
+            _submittedFrame = Time.frameCount;
+            _searchField.DeactivateInputField();
+            var events = EventSystem.current;
+            if (events != null && !events.alreadySelecting &&
+                events.currentSelectedGameObject == _searchField.gameObject)
+                events.SetSelectedGameObject(null);
+            RemoteSubmitted?.Invoke();
+        }
+
+        private void OnSearchFieldSubmitted(string _)
+        {
+            if (RemoteMode) SubmitRemote();
+            else ClearSearchFocus();
+        }
 
         private void OnSearchFieldValueChanged(string _)
         {
@@ -410,6 +443,8 @@ namespace YARG.Menu.MusicLibrary
 
             var scheme = new NavigationScheme(new()
             {
+                new NavigationScheme.Entry(MenuAction.Green, "Menu.Common.Confirm",
+                    () => TrySubmitRemote(), hide: true),
                 new NavigationScheme.Entry(MenuAction.Red, "Menu.MusicLibrary.ExitSearchHold",
                     handler: null, onHoldHandler: ClearSearchFocus, holdSeconds: 0.5f, hide: false),
             }, allowsMusicPlayer: null, popCallback: () => _searchNavigationActive = false);

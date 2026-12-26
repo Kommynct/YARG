@@ -110,7 +110,7 @@ namespace YARG.Menu.MusicLibrary
                 new NavigationScheme.Entry(MenuAction.Down, "Menu.Common.Down",
                     ctx => { SetWrapAroundState(!ctx.IsRepeat); SelectedIndex++; }),
                 new NavigationScheme.Entry(MenuAction.Green, "Menu.Common.Confirm",
-                    () => CurrentSelection?.PrimaryButtonClick(), hide: true),
+                    ConfirmRemoteSelection, hide: true),
                 new NavigationScheme.Entry(MenuAction.Red, "Menu.Common.Back", Back, hide: true),
                 new NavigationScheme.Entry(MenuAction.Yellow, _remoteQueueView ?
                     (string.IsNullOrWhiteSpace(_remoteQuery) ? "Menu.MusicLibrary.Search" : "Menu.MusicLibrary.VideoResults")
@@ -122,6 +122,31 @@ namespace YARG.Menu.MusicLibrary
                     OpenVideoOptions, hide: true),
                 new NavigationScheme.Entry(MenuAction.Search, "Menu.MusicLibrary.Search", _searchField.Focus, hide: true)
             }, false);
+        }
+
+        private void ConfirmRemoteSelection()
+        {
+            if (_searchField.TrySubmitRemote() || _selectFirstRemoteResult && !_remoteQueueView) return;
+            if (CurrentSelection is RemoteLibraryViewType row)
+                row.PrimaryButtonClick();
+        }
+
+        private void SubmitRemoteSearch()
+        {
+            if (!_remoteSource || MenuState != MenuState.Library) return;
+            // Value changes already schedule the debounced request. Only commit
+            // if TMP submitted text before its final change notification.
+            if (!_searchField.IsCurrentSearchInField) UpdateRemoteSearch(false);
+            if (_remoteQueueView)
+            {
+                _remoteQueueView = false;
+                _needsNavigationSchemeRefresh = true;
+            }
+            if (string.IsNullOrWhiteSpace(_remoteQuery))
+                _remoteMessage = "Enter a song, artist, or YouTube video link.";
+            RequestViewListUpdate();
+            _selectFirstRemoteResult = false;
+            SetIndexTo(item => item is RemoteLibraryViewType { Track: not null });
         }
 
         private void ToggleDownloads()
@@ -224,6 +249,7 @@ namespace YARG.Menu.MusicLibrary
                     _remoteQueueView = false;
                     _needsNavigationSchemeRefresh = true;
                 }
+                _selectFirstRemoteResult = false;
                 _remoteQuery = query;
                 _remoteTracks.Clear();
                 _remoteTrackIds.Clear();
@@ -678,6 +704,7 @@ namespace YARG.Menu.MusicLibrary
             });
             cancel.Text.text = initial.UpdateOptions == null ? "Cancel import" : "Cancel chart update";
             dialog.AddDialogButton("Menu.Common.Close", MenuData.Colors.BrightButton, () => manager.TryClearDialog(dialog));
+            dialog.FocusDismiss();
             WatchImportProgress(initial.Track, dialog, cancel).Forget();
         }
 
@@ -893,6 +920,7 @@ namespace YARG.Menu.MusicLibrary
                 cancellation.Cancel();
                 dialog.Message.text = "Cancelling generation…";
             });
+            dialog.FocusDismiss(cancellation.Cancel);
             var progress = new Progress<string>(message =>
             {
                 if (!cancellation.IsCancellationRequested && dialog != null && dialog.gameObject.activeInHierarchy)
@@ -1119,6 +1147,7 @@ namespace YARG.Menu.MusicLibrary
                 button.Text.text = label;
             }
             dialog.AddDialogButton("Menu.Common.Back", MenuData.Colors.CancelButton, manager.ClearDialog);
+            dialog.FocusDismiss();
         }
 
         private static void OpenChartingSettings()

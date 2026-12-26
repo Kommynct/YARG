@@ -103,6 +103,14 @@ namespace YARG.Menu.Dialogs
             _navigationGroup.ClearNavigatables();
         }
 
+        // Call after populating a dynamic prompt. The final action is the
+        // safe default (Cancel, Later or Close), even on a fresh dialog.
+        internal void FocusDismiss(Action dismiss = null)
+        {
+            BackAction = dismiss ?? (() => Persistent.DialogManager.Instance.TryClearDialog(this));
+            NavigationGroup.SelectLast(SelectionOrigin.Navigation);
+        }
+
         public virtual void Submit()
         {
         }
