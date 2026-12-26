@@ -121,7 +121,7 @@ namespace YARG.Menu.ProfileInfo.Overview
         {
             YargProfile profile = _profileInfoMenu.CurrentProfile;
             List<PlayerScoreWithChecksum> allScores =
-                ScoreContainer.GetAllScoresWithChecksumsByPlayerId(profile.Id);
+                ScoreContainer.GetScoresInCurrentLibraryByPlayerId(profile.Id) ?? new();
             List<PlayerScoreWithChecksum> scores = new(allScores.Count);
             double totalScore = 0;
             double totalStars = 0;
@@ -150,7 +150,7 @@ namespace YARG.Menu.ProfileInfo.Overview
             _totalFcs.text = totalFcs.ToString("N0");
 
             PopulateProfileSummary(profile.Name, scores);
-            PopulateInstrumentStats(ScoreContainer.GetScoresInCurrentLibraryByPlayerId(profile.Id));
+            PopulateInstrumentStats(scores);
             FocusProfileSummary(true);
 
             if (profile.Avatar == null) return;

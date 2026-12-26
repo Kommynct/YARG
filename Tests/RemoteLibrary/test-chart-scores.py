@@ -24,3 +24,17 @@ assert db.execute("SELECT Id FROM ChartScores WHERE SongChecksum='other'").fetch
 assert db.execute("SELECT COUNT(*) FROM GameRecords").fetchone() == (3,)
 assert db.execute("SELECT COUNT(*) FROM PlayerScores").fetchone() == (4,)
 print("Chart score links preserve unaffected players, band eligibility, history and repeat registrations.")
+
+db.executescript("""
+ALTER TABLE PlayerScores ADD COLUMN PlayerId INTEGER DEFAULT 10;
+ALTER TABLE PlayerScores ADD COLUMN IsReplay INTEGER DEFAULT 0;
+CREATE TEMP TABLE CurrentLibrarySongHashes(SongChecksum BLOB PRIMARY KEY);
+INSERT INTO CurrentLibrarySongHashes VALUES ('next'), ('other');
+""")
+overview = sql(r"SELECT ps\.\*, active\.SongChecksum")
+def plays():
+    return [(row[0], row[-1]) for row in db.execute(overview, (10,))]
+assert plays() == [(2, "next"), (3, "next"), (4, "other")]
+db.execute("INSERT INTO CurrentLibrarySongHashes VALUES ('old')")
+assert plays() == [(1, "old"), (2, "old"), (3, "old"), (4, "other")]
+print("Profile totals count each play once and prefer its original chart when present.")

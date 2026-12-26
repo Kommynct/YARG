@@ -392,14 +392,18 @@ namespace YARG.Scores
         {
             SetCurrentLibrarySongHashes(currentLibrarySongHashes, libraryRevision);
             return Query<PlayerScoreWithChecksum>(
-                @"SELECT ps.*, gr.SongChecksum
-                FROM CurrentLibrarySongHashes library
-                INNER JOIN GameRecords gr
-                    ON gr.SongChecksum = library.SongChecksum
-                INNER JOIN PlayerScores ps
-                    ON ps.GameRecordId = gr.Id
-                WHERE ps.PlayerId = ?
-                    AND ps.IsReplay = 0",
+                @"SELECT ps.*, active.SongChecksum
+                FROM PlayerScores ps
+                INNER JOIN (
+                    SELECT cs.Id, COALESCE(MAX(CASE WHEN cs.SongChecksum = gr.SongChecksum
+                        THEN cs.SongChecksum END), MIN(cs.SongChecksum)) AS SongChecksum
+                    FROM ChartScores cs
+                    INNER JOIN CurrentLibrarySongHashes library ON library.SongChecksum = cs.SongChecksum
+                    INNER JOIN GameRecords gr ON gr.Id = cs.GameRecordId
+                    WHERE cs.PlayerId = ? AND cs.IsReplay = 0
+                    GROUP BY cs.Id
+                ) active ON active.Id = ps.Id
+                ORDER BY ps.Id",
                 playerId
             );
         }
