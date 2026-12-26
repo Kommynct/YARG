@@ -31,41 +31,120 @@ namespace YARG.Menu.MusicLibrary
             }
         }
 
-        private TextMeshProUGUI _sourceLabel;
+        private Action<bool> _updateSourceTabs;
+        private static Sprite _libraryIcon, _playIcon;
 
-        internal void InstallSourceButton(Action switchSource)
+        internal void InstallSourceTabs(Action switchSource)
         {
-            // Reserve a fraction of the field so typed text never runs under the source button.
-            var viewport = _searchField.textViewport;
-            viewport.anchorMax = new Vector2(0.74f, viewport.anchorMax.y);
-            var root = new GameObject("Library source", typeof(RectTransform), typeof(Image), typeof(Button));
-            var rect = (RectTransform) root.transform;
-            rect.SetParent(_searchField.transform, false);
-            rect.anchorMin = new Vector2(0.74f, 0);
-            rect.anchorMax = Vector2.one;
-            rect.offsetMin = new Vector2(0, 4);
-            rect.offsetMax = new Vector2(-4, -4);
-            var button = root.GetComponent<Button>();
-            button.targetGraphic = root.GetComponent<Image>();
-            button.targetGraphic.color = new Color(0.22f, 0.29f, 0.37f, 1f);
-            button.navigation = new UnityEngine.UI.Navigation { mode = UnityEngine.UI.Navigation.Mode.None };
-            button.onClick.AddListener(() => switchSource());
+            if (_updateSourceTabs != null) return;
 
-            _sourceLabel = new GameObject("Label", typeof(RectTransform), typeof(TextMeshProUGUI))
-                .GetComponent<TextMeshProUGUI>();
-            var labelRect = _sourceLabel.rectTransform;
-            labelRect.SetParent(rect, false);
-            labelRect.anchorMin = Vector2.zero;
-            labelRect.anchorMax = Vector2.one;
-            labelRect.offsetMin = new Vector2(6, 0);
-            labelRect.offsetMax = new Vector2(-6, 0);
-            _sourceLabel.font = _searchPlaceholderText.font;
-            _sourceLabel.alignment = TextAlignmentOptions.Center;
-            _sourceLabel.enableAutoSizing = true;
-            _sourceLabel.fontSizeMin = 10;
-            _sourceLabel.fontSizeMax = 22;
-            _sourceLabel.raycastTarget = false;
-            _sourceLabel.text = "YouTube Music";
+            // Both tabs stay in place when changing sources. Reserve their width in
+            // canvas units so that the text mask also clips the caret and selection.
+            const float localWidth = 96, musicWidth = 172;
+            var viewport = _searchField.textViewport;
+            viewport.offsetMax -= new Vector2(localWidth + musicWidth + 12, 0);
+            var divider = Decoration("Divider", _searchField.transform, new Color32(211, 218, 225, 255));
+            var line = divider.rectTransform;
+            line.anchorMin = line.anchorMax = new Vector2(1, .5f);
+            line.anchoredPosition = new Vector2(-localWidth - musicWidth, 0);
+            line.sizeDelta = new Vector2(1, 26);
+
+            AddTab("Local", false, localWidth, musicWidth, new Color32(24, 108, 158, 255));
+            AddTab("YouTube Music", true, musicWidth, 0, new Color32(215, 32, 61, 255));
+            _updateSourceTabs(RemoteMode);
+
+            void AddTab(string title, bool remote, float width, float right, Color accent)
+            {
+                var background = Decoration(title, _searchField.transform, Color.white);
+                background.raycastTarget = true;
+                var rect = background.rectTransform;
+                rect.anchorMin = new Vector2(1, 0);
+                rect.anchorMax = Vector2.one;
+                rect.offsetMin = new Vector2(-right - width + 1, 0);
+                rect.offsetMax = new Vector2(-right, 0);
+
+                var button = background.gameObject.AddComponent<Button>();
+                button.targetGraphic = background;
+                button.navigation = new UnityEngine.UI.Navigation { mode = UnityEngine.UI.Navigation.Mode.None };
+                button.onClick.AddListener(() => { if (RemoteMode != remote) switchSource(); });
+                var colors = button.colors;
+                colors.normalColor = colors.selectedColor = Color.clear;
+                colors.disabledColor = Color.white;
+                colors.highlightedColor = new Color(accent.r, accent.g, accent.b, .09f);
+                colors.pressedColor = new Color(accent.r, accent.g, accent.b, .16f);
+                colors.fadeDuration = .1f;
+                button.colors = colors;
+
+                var label = new GameObject("Label", typeof(RectTransform), typeof(TextMeshProUGUI))
+                    .GetComponent<TextMeshProUGUI>();
+                label.rectTransform.SetParent(rect, false);
+                label.font = _searchField.textComponent.font;
+                label.fontSize = 19;
+                label.text = title;
+                label.alignment = TextAlignmentOptions.MidlineLeft;
+                label.raycastTarget = false;
+                float textWidth = Mathf.Ceil(label.GetPreferredValues(title).x);
+                float inset = (width - textWidth - 30) * .5f;
+                label.rectTransform.anchorMin = Vector2.zero;
+                label.rectTransform.anchorMax = Vector2.one;
+                label.rectTransform.offsetMin = new Vector2(inset + 30, 0);
+                label.rectTransform.offsetMax = new Vector2(-4, 0);
+
+                var icon = Decoration("Source icon", rect, accent);
+                icon.sprite = SourceIcon(remote);
+                icon.rectTransform.anchorMin = icon.rectTransform.anchorMax = new Vector2(0, .5f);
+                icon.rectTransform.sizeDelta = new Vector2(22, 22);
+                icon.rectTransform.anchoredPosition = new Vector2(inset + 11, 0);
+
+                var underline = Decoration("Active source", rect, accent);
+                underline.rectTransform.anchorMin = Vector2.zero;
+                underline.rectTransform.anchorMax = Vector2.right;
+                underline.rectTransform.offsetMin = new Vector2(inset, 0);
+                underline.rectTransform.offsetMax = new Vector2(-inset, 3);
+                _updateSourceTabs += isRemote =>
+                {
+                    bool active = isRemote == remote;
+                    underline.enabled = active;
+                    label.color = active ? accent : new Color32(78, 88, 101, 255);
+                    background.color = active ? new Color(accent.r, accent.g, accent.b, .06f) : Color.white;
+                    button.interactable = !active;
+                };
+            }
+        }
+
+        private static Image Decoration(string name, Transform parent, Color color)
+        {
+            var image = new GameObject(name, typeof(RectTransform), typeof(Image)).GetComponent<Image>();
+            image.rectTransform.SetParent(parent, false);
+            image.raycastTarget = false;
+            image.color = color;
+            return image;
+        }
+
+        private static Sprite SourceIcon(bool remote)
+        {
+            var cached = remote ? _playIcon : _libraryIcon;
+            if (cached != null) return cached;
+
+            // Monochrome masks for a play disc and three record sleeves.
+            const int size = 64;
+            var pixels = new Color32[size * size];
+            for (int i = 0; i < pixels.Length; i++)
+            {
+                float x = i % size - 31.5f, y = i / size - 31.5f;
+                bool ink = remote
+                    ? x * x + y * y <= 31 * 31 && !(x >= -8 && x + 1.65f * Mathf.Abs(y) <= 15)
+                    : Mathf.Abs(y) <= 23 && (Mathf.Abs(x + 21) <= 4 || Mathf.Abs(x + 6) <= 4 ||
+                        Mathf.Abs(x + .27f * y - 14) <= 5);
+                if (ink) pixels[i] = new Color32(255, 255, 255, 255);
+            }
+            var texture = new Texture2D(size, size, TextureFormat.RGBA32, true) { wrapMode = TextureWrapMode.Clamp };
+            texture.SetPixels32(pixels);
+            texture.Apply(true, true);
+            var icon = Sprite.Create(texture, new Rect(0, 0, size, size), new Vector2(.5f, .5f));
+            if (remote) _playIcon = icon;
+            else _libraryIcon = icon;
+            return icon;
         }
 
         [SerializeField]
@@ -90,7 +169,7 @@ namespace YARG.Menu.MusicLibrary
             set
             {
                 _remoteMode = value;
-                if (_sourceLabel != null) _sourceLabel.text = value ? "Local songs" : "YouTube Music";
+                _updateSourceTabs?.Invoke(value);
                 _searchField.SetTextWithoutNotify(_fullSearchQuery);
                 UpdateSearchText();
             }

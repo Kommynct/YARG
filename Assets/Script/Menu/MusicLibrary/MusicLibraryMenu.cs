@@ -197,7 +197,7 @@ namespace YARG.Menu.MusicLibrary
 
             // Initialize sidebar
             _sidebar.Initialize(this, _searchField);
-            if (SearchAllowed) _searchField.InstallSourceButton(SwitchLibrarySource);
+            if (SearchAllowed) _searchField.InstallSourceTabs(SwitchLibrarySource);
 
             // Fill in sort information
             UpdateSortInformationHeader();
