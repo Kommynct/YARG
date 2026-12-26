@@ -1187,7 +1187,7 @@ namespace YARG.Menu.MusicLibrary
         {
             if (_remoteSource && _remoteQueueView)
             {
-                ToggleDownloads();
+                CloseRemoteLibrary();
                 return;
             }
             if (_searchField.IsSearching)

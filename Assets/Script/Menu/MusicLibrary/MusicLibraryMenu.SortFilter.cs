@@ -399,7 +399,7 @@ namespace YARG.Menu.MusicLibrary
 
             if (remoteHeader)
             {
-                _sortInfoHeaderPrimaryText.text = TextColorer.StyleString(_remoteQueueView ? "DOWNLOADS" : "YOUTUBE MUSIC",
+                _sortInfoHeaderPrimaryText.text = TextColorer.StyleString(_remoteQueueView ? "YOUTUBE MUSIC" : "SEARCH RESULTS",
                     MenuData.Colors.HeaderSecondary, 700);
                 _sortInfoHeaderSongCountText.text = _remoteQueueView ? "" : _remoteTracks.Count switch
                 {
