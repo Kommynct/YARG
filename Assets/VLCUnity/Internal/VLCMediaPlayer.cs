@@ -454,6 +454,9 @@ namespace LibVLCSharp
             args.AddRange(libVLCArguments?.Where(arg => !string.IsNullOrWhiteSpace(arg)) ?? Array.Empty<string>());
 
 #if UNITY_STANDALONE_LINUX || UNITY_EDITOR_LINUX
+            // YARG owns the song mix. VLC only supplies the background texture.
+            args.Add("--no-audio");
+            args.Add("--no-video-title-show");
             // VLC only supports the nvdec GL interop on its own GLX output, not on the external
             // context we render into, so the video would freeze on its first frame.
             if (SystemInfo.graphicsDeviceVendor.IndexOf("NVIDIA", StringComparison.OrdinalIgnoreCase) >= 0)

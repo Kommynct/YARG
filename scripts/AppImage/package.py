@@ -78,7 +78,15 @@ shutil.copytree(player, libdir / 'yarg', symlinks=True)
 # Core.Initialize and OnLoad resolve the existing native video backend here.
 # Keep codec modules beside their matching VLC 4 core, not Ubuntu's VLC 3.
 vlc_destination = libdir / 'yarg/YARG_Data/Plugins'
-shutil.copytree(vlc_runtime / 'lib', vlc_destination, symlinks=True, dirs_exist_ok=True)
+# Keep the Unity callback window (wextern) and rendering modules. If the
+# callback cannot attach, VLC must not fall back to a desktop window or KMS.
+window_providers = ('libxcb_window_plugin.so', 'libwl_shell_plugin.so',
+                    'libxdg_shell_plugin.so', 'libkms_plugin.so')
+shutil.copytree(vlc_runtime / 'lib', vlc_destination, symlinks=True, dirs_exist_ok=True,
+                ignore=shutil.ignore_patterns(*window_providers, 'plugins.dat'))
+outputs = vlc_destination / 'vlc/plugins/video_output'
+if not (outputs / 'libwextern_plugin.so').is_file() or any((outputs / name).exists() for name in window_providers):
+    raise SystemExit('VLC must use the Unity callback window exclusively.')
 for name in ['VLC-COPYING', 'VLC-COPYING.LIB', 'NATIVE-BUILD-INFO.json']:
     shutil.copy2(vlc_runtime / name, notices / name)
 if executable != 'YARG':
