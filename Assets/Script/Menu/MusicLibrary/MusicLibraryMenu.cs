@@ -252,6 +252,7 @@ namespace YARG.Menu.MusicLibrary
             {
                 _searchField.Restore();
                 _searchField.OnSearchQueryUpdated += UpdateSearch;
+                _searchField.RemoteSubmitted += SubmitRemoteSearch;
             }
             else
             {
@@ -1107,7 +1108,7 @@ namespace YARG.Menu.MusicLibrary
         protected void Update()
         {
             UpdateRemoteLibrary();
-            if (_needsNavigationSchemeRefresh && !IsNavigationSchemeBlocked())
+            if (_needsNavigationSchemeRefresh && !_searchField.HasSearchScheme && !IsNavigationSchemeBlocked())
             {
                 _needsNavigationSchemeRefresh = false;
                 SetNavigationScheme();
@@ -1173,6 +1174,7 @@ namespace YARG.Menu.MusicLibrary
             // Unsubscribe before the early-out below, or the static player events keep calling into a
             // destroyed menu when the Navigator is already gone at shutdown.
             _searchField.OnSearchQueryUpdated -= UpdateSearch;
+            _searchField.RemoteSubmitted -= SubmitRemoteSearch;
             PlayerContainer.PlayerAdded -= OnPlayersChanged;
             PlayerContainer.PlayerRemoved -= OnPlayersChanged;
 

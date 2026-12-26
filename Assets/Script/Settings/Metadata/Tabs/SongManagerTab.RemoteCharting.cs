@@ -209,7 +209,7 @@ namespace YARG.Settings.Metadata
         internal static IEnumerable<ChartModel> ImportModels(PluginManifest plugin) =>
             plugin.Models.Where(model => model.InputFormats.Contains("audio/ogg"));
 
-        private void ManageChartPlugins(RemoteLibraryRuntime runtime)
+        private void ManageChartPlugins(RemoteLibraryRuntime runtime, int focus = 0)
         {
             var manager = DialogManager.Instance;
             var dialog = manager.ShowList("Charting plugins");
@@ -224,7 +224,7 @@ namespace YARG.Settings.Metadata
                 }
                 catch (Exception ex) { ShowChartStatus(ex.Message); }
             });
-            dialog.AddNavigatableListButton("Rescan plugins", () => { manager.ClearDialog(); ManageChartPlugins(runtime); });
+            dialog.AddNavigatableListButton("Rescan plugins", () => { manager.ClearDialog(); ManageChartPlugins(runtime, dialog.ListIndex); });
             foreach (var plugin in runtime.Plugins.Discover())
             {
                 bool enabled = runtime.Plugins.IsTrusted(plugin);
@@ -232,6 +232,7 @@ namespace YARG.Settings.Metadata
                 label = (label == "" ? plugin.Id : label + " (" + plugin.Id + ")") + " · " + plugin.Version;
                 dialog.AddNavigatableListButton((enabled ? "Disable " : "Enable ") + PlainText(label), () =>
                 {
+                    focus = dialog.ListIndex;
                     manager.ClearDialog();
                     if (enabled)
                     {
@@ -249,12 +250,17 @@ namespace YARG.Settings.Metadata
                             Finish();
                         });
                         confirm.Text.text = "Enable";
-                        warning.AddDialogButton("Menu.Common.Cancel", MenuData.Colors.CancelButton, manager.ClearDialog);
+                        void ReturnToPlugins()
+                        {
+                            if (manager.TryClearDialog(warning)) ManageChartPlugins(runtime, focus);
+                        }
+                        warning.AddDialogButton("Menu.Common.Cancel", MenuData.Colors.CancelButton, ReturnToPlugins);
+                        warning.FocusDismiss(ReturnToPlugins);
                     }
                 });
             }
             dialog.AddNavigatableListButton("Back", () => dialog.BackAction());
-            dialog.SelectFirstListButton();
+            dialog.SelectFirstListButton(focus);
             void Finish()
             {
                 var settings = runtime.Settings;
@@ -266,7 +272,7 @@ namespace YARG.Settings.Metadata
                 }
                 runtime.Save();
                 SettingsMenu.Instance.RefreshSettingsKeepPosition();
-                ManageChartPlugins(runtime);
+                ManageChartPlugins(runtime, focus);
             }
         }
 
@@ -285,6 +291,7 @@ namespace YARG.Settings.Metadata
             });
             confirm.Text.text = "Update charts";
             dialog.AddDialogButton("Menu.Common.Cancel", MenuData.Colors.CancelButton, manager.ClearDialog).Text.text = "Later";
+            dialog.FocusDismiss();
         }
 
         private void InstallChartModel(RemoteLibraryRuntime runtime, PluginManifest plugin, ChartModel model)
@@ -307,6 +314,7 @@ namespace YARG.Settings.Metadata
             });
             confirm.Text.text = "Agree and install";
             dialog.AddDialogButton("Menu.Common.Cancel", MenuData.Colors.CancelButton, manager.ClearDialog);
+            dialog.FocusDismiss();
         }
 
         private async UniTaskVoid RunChartOperation(RemoteLibraryRuntime runtime, PluginManifest plugin, ChartModel model)
@@ -403,8 +411,48 @@ namespace YARG.Settings.Metadata
             dialog.SelectFirstListButton();
         }
 
-        private static void EnterValue(string title, Func<string, bool> accept, Action back)
+        private static void EnterDigits(string title, bool fraction, Func<string, bool> accept, Action back)
         {
+            var manager = DialogManager.Instance;
+            var dialog = manager.ShowList(title);
+            dialog.ClearButtons();
+            string value = "";
+            void UpdateValue(string text)
+            {
+                value = text;
+                dialog.Title.text = title + "  " + value + "_";
+            }
+            dialog.BackAction = () => { if (manager.TryClearDialog(dialog)) back(); };
+            dialog.AddNavigatableListButton("Confirm", () =>
+            {
+                if (accept(value)) dialog.BackAction();
+                else dialog.Title.text = title + " — invalid value: " + value;
+            });
+            foreach (char digit in fraction ? "0123456789." : "0123456789")
+            {
+                dialog.AddNavigatableListButton(digit.ToString(), () =>
+                {
+                    if (value.Length < (fraction ? 18 : 10) && (digit != '.' || !value.Contains(".")))
+                        UpdateValue(value + digit);
+                });
+            }
+            dialog.AddNavigatableListButton("Delete last digit", () =>
+            {
+                if (value.Length > 0) UpdateValue(value[..^1]);
+            });
+            dialog.AddNavigatableListButton("Cancel", () => dialog.BackAction());
+            UpdateValue("");
+            dialog.SelectFirstListButton(1);
+        }
+
+        private static void EnterValue(string title, Func<string, bool> accept, Action back,
+            bool controller, bool fraction = false)
+        {
+            if (controller)
+            {
+                EnterDigits(title, fraction, accept, back);
+                return;
+            }
             var manager = DialogManager.Instance;
             var dialog = manager.ShowRenameDialog(title, _ => { });
             dialog.RenameAction = value =>
@@ -424,16 +472,16 @@ namespace YARG.Settings.Metadata
 
         internal static void EditSeed(GenerationOptions options, Action changed, Action back)
         {
-            Choose("Chart seed: " + options.SeedLabel, new[] { "Enter fixed seed", "Generate new fixed seed", "Random for each generation" }, index =>
+            Choose("Chart seed: " + options.SeedLabel, new[] { "Enter fixed seed", "Generate new fixed seed", "Random for each generation", "Enter fixed seed with controller" }, index =>
             {
-                if (index == 0)
+                if (index is 0 or 3)
                 {
                     EnterValue("Seed (0–2147483646)", value =>
                     {
                         if (!int.TryParse(value, out int seed) || seed < 0 || seed >= int.MaxValue) return false;
                         options.Seed = seed;
                         return true;
-                    }, () => { changed(); back(); });
+                    }, () => { changed(); back(); }, controller: index == 3);
                     return;
                 }
                 options.Seed = index == 1 ? new System.Random().Next(1, int.MaxValue) : -1;
@@ -472,7 +520,7 @@ namespace YARG.Settings.Metadata
             void Number(string caption, double? value, double[] choices, Action<AutochartGenerationOptions, double?> set, bool auto = false)
             {
                 Button(caption + ": " + (value.HasValue ? Format(value.Value) : "Auto"), () =>
-                    Choose(caption, (auto ? new[] { "Auto" } : Array.Empty<string>()).Concat(choices.Select(Format)).Append("Enter custom value").ToArray(), index =>
+                    Choose(caption, (auto ? new[] { "Auto" } : Array.Empty<string>()).Concat(choices.Select(Format)).Append("Enter custom value").Append("Enter custom value with controller").ToArray(), index =>
                     {
                         if (auto && index-- == 0) { Apply(next => set(next, null)); return; }
                         if (index < choices.Length) { Apply(next => set(next, choices[index])); return; }
@@ -494,7 +542,7 @@ namespace YARG.Settings.Metadata
                                 changed();
                             }
                             Reopen();
-                        });
+                        }, controller: index > choices.Length, fraction: true);
                     }, Reopen));
             }
             Button("Sampling preset (Tight / Standard / Wild)", () =>
