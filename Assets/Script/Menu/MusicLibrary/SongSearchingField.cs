@@ -178,8 +178,8 @@ namespace YARG.Menu.MusicLibrary
         private TextMeshProUGUI _searchPlaceholderText;
         private readonly SongSearching _searchContext = new();
         private string _currentSearchText = string.Empty;
-        private bool _searchNavigationActive;
-        internal bool HasSearchScheme => _searchNavigationActive;
+        private NavigationScheme _searchScheme;
+        internal bool HasSearchScheme => _searchScheme != null;
         private bool _readingWaylandClipboard;
         private static readonly bool NativeWayland = Application.platform == RuntimePlatform.LinuxPlayer &&
             Environment.GetCommandLineArgs().Contains("-force-wayland");
@@ -436,7 +436,7 @@ namespace YARG.Menu.MusicLibrary
                 _focusBackground.enabled = true;
             }
 
-            if (_searchNavigationActive)
+            if (HasSearchScheme)
             {
                 return;
             }
@@ -447,9 +447,9 @@ namespace YARG.Menu.MusicLibrary
                     () => TrySubmitRemote(), hide: true),
                 new NavigationScheme.Entry(MenuAction.Red, "Menu.MusicLibrary.ExitSearchHold",
                     handler: null, onHoldHandler: ClearSearchFocus, holdSeconds: 0.5f, hide: false),
-            }, allowsMusicPlayer: null, popCallback: () => _searchNavigationActive = false);
+            }, allowsMusicPlayer: null, popCallback: () => _searchScheme = null);
 
-            _searchNavigationActive = true;
+            _searchScheme = scheme;
             Navigator.Instance.PushTextInputScheme(scheme);
         }
 
@@ -472,7 +472,7 @@ namespace YARG.Menu.MusicLibrary
 
         private void DisableSearchNavigation()
         {
-            if (!_searchNavigationActive)
+            if (!HasSearchScheme)
             {
                 return;
             }
@@ -480,10 +480,10 @@ namespace YARG.Menu.MusicLibrary
             // The Navigator is already destroyed when this runs from OnDisable at shutdown.
             if (Navigator.Instance != null)
             {
-                Navigator.Instance.PopScheme();
+                Navigator.Instance.RemoveScheme(_searchScheme);
             }
 
-            _searchNavigationActive = false;
+            _searchScheme = null;
         }
 
         public bool HasInstrumentFilter(Instrument instrument)
