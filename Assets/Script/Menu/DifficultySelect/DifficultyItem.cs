@@ -69,7 +69,7 @@ namespace YARG.Menu.DifficultySelect
                 text.fontSize = 14f;
                 text.fontStyle = FontStyles.Bold;
                 text.alignment = alignment;
-                text.enableWordWrapping = false;
+                text.textWrappingMode = TextWrappingModes.NoWrap;
                 text.raycastTarget = false;
                 text.text = value;
                 return text;
