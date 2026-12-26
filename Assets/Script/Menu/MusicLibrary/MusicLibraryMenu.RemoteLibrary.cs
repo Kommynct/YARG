@@ -113,18 +113,24 @@ namespace YARG.Menu.MusicLibrary
                     () => CurrentSelection?.PrimaryButtonClick(), hide: true),
                 new NavigationScheme.Entry(MenuAction.Red, "Menu.Common.Back", Back, hide: true),
                 new NavigationScheme.Entry(MenuAction.Yellow, _remoteQueueView ?
-                    "Menu.MusicLibrary.VideoResults" : "Menu.MusicLibrary.Downloads", ToggleDownloads),
+                    (string.IsNullOrWhiteSpace(_remoteQuery) ? "Menu.MusicLibrary.Search" : "Menu.MusicLibrary.VideoResults")
+                    : "Menu.MusicLibrary.Downloads", ToggleDownloads),
                 new NavigationScheme.Entry(MenuAction.Blue, "Menu.MusicLibrary.VideoOptions", OpenVideoOptions),
                 new NavigationScheme.Entry(MenuAction.Orange, "Menu.MusicLibrary.MoreOptions",
                     () => CurrentSelection?.SecondaryTextClick()),
                 new NavigationScheme.Entry(MenuAction.Select, "Menu.MusicLibrary.MoreOptions",
-                    () => CurrentSelection?.SecondaryTextClick(), hide: true),
+                    OpenVideoOptions, hide: true),
                 new NavigationScheme.Entry(MenuAction.Search, "Menu.MusicLibrary.Search", _searchField.Focus, hide: true)
             }, false);
         }
 
         private void ToggleDownloads()
         {
+            if (_remoteQueueView && string.IsNullOrWhiteSpace(_remoteQuery))
+            {
+                _searchField.Focus();
+                return;
+            }
             StopRemotePreview();
             if (!_remoteQueueView) _resultsSelection = CurrentSelection?.StableId;
             _remoteQueueView = !_remoteQueueView;
@@ -144,7 +150,8 @@ namespace YARG.Menu.MusicLibrary
             {
                 if (manager.TryClearDialog(dialog)) action();
             });
-            Add(_remoteQueueView ? "Search results" : "Downloads", ToggleDownloads);
+            Add(_remoteQueueView ? (string.IsNullOrWhiteSpace(_remoteQuery) ? "Search" : "Search results")
+                : "Downloads", ToggleDownloads);
             Add(_remote.Queue.ImportsPaused ? "Resume downloads" : "Pause downloads", () =>
             {
                 if (_remote.Queue.ImportsPaused) _remote.Queue.ResumeImports();
@@ -170,9 +177,10 @@ namespace YARG.Menu.MusicLibrary
                 _remote.Queue.Changed += RemoteChanged;
                 _localSelection = CaptureSelectionSnapshot();
                 ClearPreview();
-                _remoteQueueView = false;
+                _remoteQueueView = true;
                 _remoteSource = true;
                 _searchField.RemoteMode = true;
+                _searchField.RestoreRemoteQuery(string.Empty);
                 _remote.ActivateImports();
                 _needsNavigationSchemeRefresh = true;
                 UpdateSearch(true);
@@ -187,6 +195,25 @@ namespace YARG.Menu.MusicLibrary
             if (!_remoteSource || MenuState != MenuState.Library) return false;
             _searchField.CommitRemoteQuery();
             var query = _searchField.FullSearchQuery;
+            // An empty search browses saved songs and active imports without a network request.
+            if (string.IsNullOrWhiteSpace(query))
+            {
+                _remoteSearchCancellation?.Cancel();
+                _remoteQuery = string.Empty;
+                _remoteContinuation = null;
+                _remoteMessage = string.Empty;
+                _remoteTracks.Clear();
+                _remoteTrackIds.Clear();
+                _selectFirstRemoteResult = false;
+                if (!_remoteQueueView)
+                {
+                    StopRemotePreview();
+                    _remoteQueueView = true;
+                    _needsNavigationSchemeRefresh = true;
+                }
+                RequestViewListUpdate();
+                return true;
+            }
             if (query != _remoteQuery || force && _remoteTracks.Count == 0)
             {
                 StopRemotePreview();
@@ -313,7 +340,7 @@ namespace YARG.Menu.MusicLibrary
                 if (recovering)
                     list.Add(new RemoteLibraryViewType("recovery", "Checking saved downloads…", ""));
                 else if (jobs.Length == 0)
-                    list.Add(new RemoteLibraryViewType("empty", "No downloads yet", ""));
+                    list.Add(new RemoteLibraryViewType("empty", "No downloads yet", "Search for a song, artist or YouTube link", _searchField.Focus));
                 return list;
             }
 
