@@ -162,7 +162,7 @@ namespace YARG.Settings.Metadata
                     Save();
                 });
 
-            Dropdown("Video preparation", new[] { "Compatible VP8 (default)", "Native VP9 / AV1 (experimental)",
+            Dropdown("Video preparation", new[] { "Compatible VP8 (default)", "Native VP9 / AV1 (VLC, experimental)",
                 "Native + hardware H.264 (Linux VA-API, experimental)" }, (int)settings.VideoMode >= 0 && (int)settings.VideoMode <= 2 ? (int)settings.VideoMode : 0, index =>
                 {
                     settings.VideoMode = (VideoPreparationMode)index;

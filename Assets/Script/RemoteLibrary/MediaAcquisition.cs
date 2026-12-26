@@ -485,7 +485,8 @@ namespace YARG.RemoteLibrary
                     audioReady == null ? 0 : 0.15, audioReady == null ? 0.90 : 0.75),
                 token, 7200, background: true, limitCpu: true, mediaWorker: true);
 
-            // Native modes can retain VP9/AV1. The default keeps WebM compatible with Unity VideoPlayer.
+            // VLC can retain VP9/AV1 in WebM; the Unity fallback is guaranteed only for the
+            // conservative VP8 path. Native modes are explicit opt-ins until live player validation.
             string codec = (string)videoStream["codec_name"];
             string pixelFormat = (string)videoStream["pix_fmt"];
             var copyVideo = (codec == "vp8" || native && codec is "vp9" or "av1") &&

@@ -43,9 +43,7 @@ namespace LibVLCSharp
             Linear = 1,
         }
 
-#if !UNITY_EDITOR_LINUX && (!UNITY_STANDALONE_LINUX || UNITY_EDITOR)
         [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.BeforeSceneLoad)]
-#endif
         static void OnBeforeSceneLoadRuntimeMethod()
         {
             OnQuit();
