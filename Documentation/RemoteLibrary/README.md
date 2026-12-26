@@ -78,7 +78,7 @@ Before submitting the PR, run a licensed Unity player build and check the follow
 - Navigate local tracks, remote results, and Downloads with the keyboard and a controller. Scroll through several result pages while thumbnails load and check that selected long titles keep scrolling.
 - Move across several results while a preview starts. Check that selecting another row, closing the library, or leaving the game window stops the old audio.
 - Import an authorized video using yt-dlp. Cancel and retry, restart during an import, and check that recovery registers the finished song. Play it and return to the same library selection.
-- Exercise Unity and VLC video playback with 4:3, 16:9, and portrait sources. Check positive and negative offsets, pause and resume, seeking, practice restart, 50%, 100%, and 150% speed, and synchronization over a full song.
+- Play VP8, VP9 and AV1 videos in windowed mode with 4:3, 16:9, and portrait sources. Verify that the background moves inside YARG and no other window opens. Check positive and negative offsets, pause and resume, seeking, practice restart, 50%, 100%, and 150% speed, and synchronization over a full song.
 - Test charting on the GPU and check what happens when gameplay begins during chart generation.
 
 See [Architecture.md](Architecture.md) for the prior source audit and [Protocol.md](Protocol.md) for third-party plugin development.

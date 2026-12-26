@@ -91,6 +91,10 @@ namespace LibVLCSharp
         #region unity
         private void Awake()
         {
+#if UNITY_EDITOR_LINUX || (UNITY_STANDALONE_LINUX && !UNITY_EDITOR)
+            // Unity calls Awake even on the disabled component in the shared gameplay scene.
+            if (!enabled) return;
+#endif
             try
             {
                 if (LibVLC == null)

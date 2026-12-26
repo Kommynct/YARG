@@ -56,11 +56,13 @@ This is a conservative 60 FPS feedback target, not a hardware-independent FPS gu
 
 ## Experimental native media paths
 
-Charting settings now include Compatible VP8 (default), Native VP9/AV1, and Native + hardware H.264. The latter two preserve a compatible original WebM video stream rather than encoding it again. They require successful VLC playback; Unity's Linux fallback is not guaranteed to support VP9/AV1 or H.264. A stream-copy is allowed only with compatible dimensions, pixel format, rotation and timestamps, and is decode-validated. Native mode falls back to VP8 when the original needs a conversion.
+Charting settings now include Compatible VP8 (default), Native VP9/AV1, and Native + hardware H.264. The latter two preserve a compatible original WebM video stream rather than encoding it again. A stream-copy is allowed only with compatible dimensions, pixel format, rotation and timestamps, and is decode-validated. Native mode falls back to VP8 when the original needs a conversion.
 
 Hardware mode attempts H.264 VA-API on Linux render devices (AMD first) when conversion is necessary and gameplay is inactive. It emits an actual MP4, checks stream format/timing, and falls back to the existing CPU VP8 path if the device or codec fails. No AMD AV1 or VP9 encoding capability is assumed. New jobs snapshot the selected mode; old media checkpoints and VP8 manifests remain valid. File manifests explicitly allow only video.webm or video.mp4.
 
-Host fixture checks establish original-frame parity for native remux, not player playback or actual AMD performance. Retain Compatible VP8 for unverified devices.
+On Linux, Unity VideoPlayer plays VP8 WebM. For VP9, AV1 and H.264, FFprobe identifies the local video stream and FFmpeg decodes it directly into buffers for Unity's background texture. This keeps the original file intact and leaves audio playback to YARG. The Linux AppImage includes both tools and does not use VLC. Other Linux installations need FFmpeg and FFprobe on PATH or configured in the remote library settings.
+
+The decoder outputs up to 1920×1080 at 30 frames per second of source time, with three reusable RGBA buffers. Software decoding and texture uploads add CPU and memory bandwidth costs. Host tests check remux parity, frame delivery, seeking and cancellation. Use the windowed playback checks in the [test guide](README.md) to assess synchronization and performance on the target device.
 
 ## Encoder context and local regeneration
 
