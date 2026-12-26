@@ -45,7 +45,7 @@ internal static class MenuInteractionProbe
         Tap(MenuAction.Green);
     }
 
-    public static async UniTask Run()
+    public static async UniTask Run(Func<UniTask> pressEnter = null)
     {
         var menu = SettingsMenu.Instance;
         menu.gameObject.SetActive(true);
@@ -118,10 +118,10 @@ internal static class MenuInteractionProbe
         MenuManager.Instance.PushMenu(MenuManager.Menu.MusicLibrary);
         await UniTask.Delay(500);
         var library = UnityEngine.Object.FindFirstObjectByType<MusicLibraryMenu>();
-        await Search(library);
+        await Search(library, pressEnter);
     }
 
-    private static async UniTask Search(MusicLibraryMenu library)
+    private static async UniTask Search(MusicLibraryMenu library, Func<UniTask> pressEnter)
     {
         FieldInfo Field(string name) => typeof(MusicLibraryMenu).GetField(name,
             BindingFlags.NonPublic | BindingFlags.Instance);
@@ -143,6 +143,18 @@ internal static class MenuInteractionProbe
         input.text = "fixture";
         Results();
         await UniTask.NextFrame();
+        if (pressEnter != null)
+        {
+            library.SelectedIndex = 1;
+            await pressEnter();
+            Check(!Dialog && !input.isFocused && library.SelectedIndex == 0, "Enter submits");
+            await pressEnter();
+            Check(Dialog, "second Enter activates");
+            DialogManager.Instance.ClearDialog();
+            await UniTask.NextFrame();
+            search.Focus();
+            await UniTask.NextFrame();
+        }
         library.SelectedIndex = 1;
         Tap(MenuAction.Green);
         input.onSubmit.Invoke(input.text);
