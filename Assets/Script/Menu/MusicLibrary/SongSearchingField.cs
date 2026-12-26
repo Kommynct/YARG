@@ -3,6 +3,7 @@ using System.ComponentModel;
 using System.IO;
 using System.Linq;
 using Cysharp.Threading.Tasks;
+using Nobi.UiRoundedCorners;
 using TMPro;
 using UnityEngine;
 using UnityEngine.EventSystems;
@@ -40,7 +41,9 @@ namespace YARG.Menu.MusicLibrary
 
             // Both tabs stay in place when changing sources. Reserve their width in
             // canvas units so that the text mask also clips the caret and selection.
-            const float localWidth = 96, musicWidth = 172;
+            const float localWidth = 96, musicWidth = 184;
+            float radius = _searchField.TryGetComponent<ImageWithRoundedCorners>(out var corners)
+                ? corners.radius : 0f;
             var viewport = _searchField.textViewport;
             viewport.offsetMax -= new Vector2(localWidth + musicWidth + 12, 0);
             var divider = Decoration("Divider", _searchField.transform, new Color32(211, 218, 225, 255));
@@ -63,7 +66,25 @@ namespace YARG.Menu.MusicLibrary
                 rect.offsetMin = new Vector2(-right - width + 1, 0);
                 rect.offsetMax = new Vector2(-right, 0);
 
-                var button = background.gameObject.AddComponent<Button>();
+                if (remote && radius > 0)
+                {
+                    // Clip off the fill's left cap at the tab boundary. Its right cap
+                    // shares the field's height and radius in every button state.
+                    background.raycastTarget = false;
+                    background.color = Color.clear;
+                    background.gameObject.AddComponent<RectMask2D>();
+                    background = Decoration("Rounded fill", rect, Color.white);
+                    background.raycastTarget = true;
+                    background.rectTransform.anchorMin = Vector2.zero;
+                    background.rectTransform.anchorMax = Vector2.one;
+                    background.rectTransform.offsetMin = new Vector2(-radius, 0);
+                    background.rectTransform.offsetMax = Vector2.zero;
+                    background.gameObject.SetActive(false);
+                    background.gameObject.AddComponent<ImageWithRoundedCorners>().radius = radius;
+                    background.gameObject.SetActive(true);
+                }
+
+                var button = rect.gameObject.AddComponent<Button>();
                 button.targetGraphic = background;
                 button.navigation = new UnityEngine.UI.Navigation { mode = UnityEngine.UI.Navigation.Mode.None };
                 button.onClick.AddListener(() => { if (RemoteMode != remote) switchSource(); });
@@ -84,7 +105,7 @@ namespace YARG.Menu.MusicLibrary
                 label.alignment = TextAlignmentOptions.MidlineLeft;
                 label.raycastTarget = false;
                 float textWidth = Mathf.Ceil(label.GetPreferredValues(title).x);
-                float inset = (width - textWidth - 30) * .5f;
+                float inset = (width - textWidth - 30) * .5f - (remote ? radius * .2f : 0f);
                 label.rectTransform.anchorMin = Vector2.zero;
                 label.rectTransform.anchorMax = Vector2.one;
                 label.rectTransform.offsetMin = new Vector2(inset + 30, 0);
@@ -100,7 +121,7 @@ namespace YARG.Menu.MusicLibrary
                 underline.rectTransform.anchorMin = Vector2.zero;
                 underline.rectTransform.anchorMax = Vector2.right;
                 underline.rectTransform.offsetMin = new Vector2(inset, 0);
-                underline.rectTransform.offsetMax = new Vector2(-inset, 3);
+                underline.rectTransform.offsetMax = new Vector2(remote ? -Mathf.Max(radius, inset) : -inset, 3);
                 _updateSourceTabs += isRemote =>
                 {
                     bool active = isRemote == remote;
