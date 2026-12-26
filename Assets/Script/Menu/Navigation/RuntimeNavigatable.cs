@@ -312,7 +312,7 @@ namespace YARG.Menu.Navigation
             // A native mouse click and a row-level click forwarder can both arrive
             // on the frame after TMP opens the list. Only attach one search/nav
             // handler to a given list instance.
-            if (list.TryGetComponent<DropdownTypeaheadSearch>(out _))
+            if (list.TryGetComponent<DropdownListCloseWatcher>(out _))
             {
                 return;
             }
@@ -384,15 +384,13 @@ namespace YARG.Menu.Navigation
 
             Highlight();
 
-            bool popped = false;
+            NavigationScheme scheme = null;
             void PopOnce()
             {
                 // Navigator can already be gone if the list dies during teardown
-                if (!popped && Navigator.Instance != null)
-                {
-                    popped = true;
-                    Navigator.Instance.PopScheme();
-                }
+                if (scheme != null && Navigator.Instance != null)
+                    Navigator.Instance.RemoveScheme(scheme);
+                scheme = null;
             }
 
             void ConfirmSelection()
@@ -434,7 +432,7 @@ namespace YARG.Menu.Navigation
 
             if (Navigator.Instance == null) return;
 
-            _ = Navigator.Instance.PushScheme(new NavigationScheme(new()
+            scheme = new NavigationScheme(new()
             {
                 new NavigationScheme.Entry(MenuAction.Up, "Menu.Common.Previous", () =>
                 {
@@ -450,13 +448,14 @@ namespace YARG.Menu.Navigation
                 }),
                 new NavigationScheme.Entry(MenuAction.Green, "Menu.Common.Confirm", ConfirmSelection),
                 new NavigationScheme.Entry(MenuAction.Red, "Menu.Common.Cancel", CancelSelection),
-            }, null));
+            }, null);
+            // The list already exists. Never queue a push that can outlive it.
+            Navigator.Instance.PushSchemeImmediate(scheme);
         }
     }
 
     /// <summary>
-    /// Opt-in marker placed on dropdowns whose open list supports keyboard text filtering.
-    /// The current query is shown in the closed dropdown's caption while its list is open.
+    /// One navigation owner per TMP list, including lists without typeahead.
     /// </summary>
     public class DropdownListCloseWatcher : MonoBehaviour
     {
