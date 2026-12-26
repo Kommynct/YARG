@@ -671,6 +671,8 @@ send({type:'error',message:'unsupported'});
 
     private static async Task TestAuthenticationFailure()
     {
+        if (OperatingSystem.IsWindows()) return; // The downloader fixture uses a POSIX shell and executable bits.
+
         // Recorded failure from actual GitHub-hosted Crab Rave acquisition.
         // This tests error handling, not successful media acquisition.
         var downloader = Path.Combine(Root, "authentication-required");
