@@ -71,8 +71,7 @@ namespace YARG.Settings.Metadata
                     ApplyDropdownSelection(() => action(Array.IndexOf(labels, label))).Forget();
                 }, localizable: false);
                 foreach (var label in labels) setting.Add(label);
-                visual.AssignPresetSetting("RemoteCharting", false, setting);
-                visual.SettingLabel.text = caption;
+                visual.AssignPresetSetting("RemoteCharting", false, setting, caption);
                 navigation.AddNavigatable(RuntimeNavigatable.Attach(row,
                     () => RuntimeNavigatable.OpenDropdownList(row.GetComponentInChildren<TMP_Dropdown>())));
             }
