@@ -14,6 +14,12 @@ git -C "$source_dir" init --quiet
 git -C "$source_dir" fetch --depth 1 https://github.com/videolan/vlc.git "$commit"
 git -C "$source_dir" checkout --detach FETCH_HEAD
 [[ "$(git -C "$source_dir" rev-parse HEAD)" == "$commit" ]]
+# On Jammy FFmpeg copies reordered_opaque when sending the packet. Keep
+# the metadata in that exact slot. Archive the staged source before bootstrap.
+patch=$(realpath "$(dirname "$0")/vlc-frame-info.patch")
+git -C "$source_dir" apply --index "$patch"
+source_tree=$(git -C "$source_dir" write-tree)
+git -C "$source_dir" archive --format=tar.gz --output="$runtime/VLC-source.tar.gz" "$source_tree"
 flags=(--disable-vlc --disable-qt --disable-skins2 --disable-ncurses --disable-lua --disable-dbus
     --disable-sout --disable-vlm --disable-avahi --disable-mtp --disable-notify --disable-chromecast
     --disable-live555 --disable-mad --disable-a52 --disable-dca --disable-dvdread --disable-dvdnav
@@ -32,11 +38,10 @@ find "$runtime/lib" -type f \( -name '*.a' -o -name '*.la' \) -delete
 find "$runtime/lib" -maxdepth 1 -type f -name '*.so*' -exec patchelf --set-rpath '$ORIGIN:$ORIGIN/vlc' {} +
 find "$runtime/lib/vlc" -maxdepth 1 -type f -name '*.so*' -exec patchelf --set-rpath '$ORIGIN:$ORIGIN/..' {} +
 find "$runtime/lib/vlc/plugins" -type f -name '*.so' -exec patchelf --set-rpath '$ORIGIN/../..:$ORIGIN/../../..' {} +
-git -C "$source_dir" archive --format=tar.gz --output="$runtime/VLC-source.tar.gz" HEAD
 cp "$source_dir/COPYING" "$runtime/VLC-COPYING"
 cp "$source_dir/COPYING.LIB" "$runtime/VLC-COPYING.LIB"
 export LD_LIBRARY_PATH="$runtime/lib:$runtime/lib/vlc${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
-python3 - "$runtime" "$commit" "${flags[@]}" <<'PY'
+python3 - "$runtime" "$commit" "$source_tree" "$(sha256sum "$patch" | cut -d " " -f1)" "${flags[@]}" <<'PY'
 import json,pathlib,re,subprocess,sys
 root=pathlib.Path(sys.argv[1]); packages=set()
 for path in (root/'lib').rglob('*'):
@@ -58,5 +63,5 @@ for path in (root/'lib').rglob('*'):
                 break
         else: raise RuntimeError('Cannot determine VLC runtime package owner: '+dependency)
 (root/'runtime-packages.txt').write_text('\n'.join(sorted(packages))+'\n')
-(root/'NATIVE-BUILD-INFO.json').write_text(json.dumps({'vlcCommit':sys.argv[2],'configureFlags':sys.argv[3:],'platform':'ubuntu-22.04-x86_64','runtimePackages':sorted(packages)},indent=2)+'\n')
+(root/'NATIVE-BUILD-INFO.json').write_text(json.dumps({'vlcCommit':sys.argv[2],'sourceTree':sys.argv[3],'framePatchSHA256':sys.argv[4],'configureFlags':sys.argv[5:],'platform':'ubuntu-22.04-x86_64','runtimePackages':sorted(packages)},indent=2)+'\n')
 PY

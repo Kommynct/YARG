@@ -54,6 +54,9 @@ vlc_runtime = args.vlc_runtime.resolve()
 vlc_info = json.loads((vlc_runtime / 'NATIVE-BUILD-INFO.json').read_text())
 if vlc_info.get('vlcCommit') != '169ec94fc4073b67171c5e7fc322cfa67331c5ee':
     raise SystemExit('VLC runtime does not match the pinned SDK revision.')
+frame_patch = repo / 'scripts/AppImage/vlc-frame-info.patch'
+if vlc_info.get('framePatchSHA256') != hashlib.sha256(frame_patch.read_bytes()).hexdigest():
+    raise SystemExit('VLC frame metadata correction missing or out of date.')
 if not (vlc_runtime / 'lib/libvlc.so.12').is_file() or not (vlc_runtime / 'VLC-source.tar.gz').is_file():
     raise SystemExit('The actual VLC 4 runtime and corresponding source are required.')
 executable = next((name for name in ['YARG', 'YARG.x86_64'] if is_elf(player / name)), None)

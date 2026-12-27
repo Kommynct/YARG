@@ -210,3 +210,17 @@ To reproduce it, check out the LibVLCSharp revision in BUILT_WITH, then run
 the LibVLCSharp build command from build.sh with the UNITY and DESKTOP
 constants for netstandard2.1. Keep scripts/AppImage/tools.lock.json and its
 source checksum in sync when updating a bundled dependency.
+
+### Jammy frame metadata
+
+The pinned VLC decoder uses a 64-entry ring on older FFmpeg. It stored the
+display flag at N, then passed N+1 to FFmpeg. A non-reordered stream could
+lose the first 63 frames and repeat that delay on seek. The one-line patch
+increments before indexing. The newer FFmpeg opaque-ref path is unchanged.
+
+The Linux build applies the patch to the exact checkout, archives that tree
+before bootstrap and records its tree ID and patch checksum. Both packaging
+and the cache key depend on the patch. The short H.264 regression in
+Tests/VlcCallbacks/pictures.c counts presented frames via memory output.
+Remove the patch on an upstream fix or when the supported build switches
+to opaque refs, retaining the picture test.
