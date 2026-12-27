@@ -45,30 +45,30 @@ jobs:
     runs-on: ubuntu-22.04
     timeout-minutes: 90
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
         with:
           lfs: true
           submodules: recursive
           persist-credentials: false
       - name: Free space on this disposable GitHub runner
         run: sudo rm -rf /usr/local/lib/android /usr/share/swift /opt/ghc
-      - uses: actions/setup-dotnet@v4
+      - uses: actions/setup-dotnet@v5
         with:
           dotnet-version: '10.0.x'
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v6
         with:
           node-version: '24'
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v6
         with:
           python-version: '3.12'
       - name: Install packaging and Linux playback dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y ffmpeg libhidapi-hidraw0 libusb-1.0-0 libegl1 desktop-file-utils zstd python3
+          sudo apt-get install -y ffmpeg libhidapi-hidraw0 libusb-1.0-0 libegl1 desktop-file-utils appstream zstd python3
           grep '^deb ' /etc/apt/sources.list | sed 's/^deb /deb-src /' | sudo tee /etc/apt/sources.list.d/yarg-sources.list > /dev/null
           sudo apt-get update
       - name: Download the actual pinned VLC 4 runtime
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v7
         with:
           name: pinned-linux-vlc4-runtime
           path: work/native-vlc
@@ -86,12 +86,14 @@ jobs:
           for package in "${packages[@]}"; do [[ "$package" =~ ^[a-z0-9][a-z0-9+.:_-]*$ ]]; done
           sudo apt-get install -y "${packages[@]}"
       - name: Verify services before attempting the player build
+        env:
+          DOTNET_TieredCompilation: '0'
         run: |
           dotnet build Tests/RemoteLibrary/Compatibility.csproj
           dotnet run --project Tests/RemoteLibrary/RemoteLibrary.Tests.csproj
       - name: Restore exact Unity NuGet package cache
         id: nuget-cache
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@v5
         with:
           path: Assets/Packages
           key: nuget-unity-v1-${{ runner.os }}-${{ hashFiles('Assets/packages.config', 'Assets/NuGet.config') }}
@@ -107,22 +109,24 @@ jobs:
           DOTNET_ROLL_FORWARD: Major
       - name: Save verified Unity NuGet packages independently of the player build
         if: steps.nuget-cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@v5
         with:
           path: Assets/Packages
           key: ${{ steps.nuget-cache.outputs.cache-primary-key }}
       - name: Restore Unity import and shader cache
         id: library-cache
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@v5
         with:
           path: Library
           key: Unity-Linux-6000.3.5f2-${{ hashFiles('Packages/*.json') }}-${{ github.sha }}
           restore-keys: Unity-Linux-6000.3.5f2-
       - name: Prepare exact Unity editor with the project's native import tools
         run: docker build --tag yarg-unity-linux-ci:local --file scripts/AppImage/Unity.Dockerfile scripts/AppImage
+      - name: Skip MIDI device discovery in the headless build editor
+        run: bash scripts/AppImage/prepare-minis.sh
       - name: Compile the real YARG Linux player
         id: unity
-        uses: game-ci/unity-builder@v4
+        uses: game-ci/unity-builder@v5
         env:
           UNITY_LICENSE: ${{ secrets.UNITY_LICENSE }}
           UNITY_EMAIL: ${{ secrets.UNITY_EMAIL }}
@@ -133,6 +137,7 @@ jobs:
           customImage: yarg-unity-linux-ci:local
           targetPlatform: StandaloneLinux64
           buildName: YARG
+          linux64RemoveExecutableExtension: true
           buildsPath: build
           versioning: None
           allowDirtyBuild: true
@@ -142,7 +147,7 @@ jobs:
         run: sudo chown -R "$(id -u):$(id -g)" Library build
       - name: Save successful Unity compilation even if packaging later fails
         if: always() && steps.unity.outcome == 'success' && steps.library-cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@v5
         with:
           path: Library
           key: ${{ steps.library-cache.outputs.cache-primary-key }}
@@ -156,7 +161,7 @@ jobs:
           APPIMAGE_EXTRACT_AND_RUN=1 dist/*.AppImage --yarg-package-check
           (cd dist && sha256sum --check SHA256SUMS)
       - name: Upload test AppImage with notices and corresponding source
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: YARG-Linux-test-AppImage-${{ github.sha }}
           path: dist/
@@ -165,7 +170,7 @@ jobs:
           compression-level: 0
       - name: Preserve actual Unity build diagnostics on failure
         if: failure()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: Linux-Unity-build-diagnostics-${{ github.sha }}
           path: |
