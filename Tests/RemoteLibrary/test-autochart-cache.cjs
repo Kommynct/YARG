@@ -69,3 +69,54 @@ test(async function symlinkedHome(t) {
   await fs.symlink(real, path.join(other, 'engine-work'), 'junction');
   await assert.rejects(generationDirectories(other, cache), /Symbolic link refused/);
 });
+
+test('Auto retries a persisted WebGPU timing failure once in a fresh CPU process', async t => {
+  const { runIsolated } = require('../../Assets/StreamingAssets/ChartPlugins/Autochart/worker.cjs');
+  const outputDir = await fs.mkdtemp(path.join(os.tmpdir(), 'yarg-retry-'));
+  t.after(() => fs.rm(outputDir, { recursive: true, force: true }));
+  const jobPath = path.join(outputDir, 'job.json');
+  const resultPath = path.join(outputDir, 'result.json');
+  const job = { jobId: 'test-medium', outputDir, hardwareMode: 'auto', generation: { resolved: { seed: 42 } } };
+  await fs.writeFile(jobPath, JSON.stringify(job));
+  const attempts = [];
+  let notifications = 0;
+  const result = await runIsolated(job, jobPath, async () => {
+    const current = JSON.parse(await fs.readFile(jobPath, 'utf8'));
+    attempts.push(current.hardwareMode);
+    if (attempts.length === 1) {
+      await fs.writeFile(resultPath, JSON.stringify({ jobId: job.jobId, status: 'failed', failedStage: 'timing',
+        error: 'WebGPU validation failed. [Invalid Buffer (unlabeled)] is invalid' }));
+      throw Error('Process failed (1)');
+    }
+    await assert.rejects(fs.stat(resultPath), { code: 'ENOENT' });
+    assert.equal(current.requestedHardwareMode, 'auto');
+    assert.equal(current.generation.resolved.seed, 42);
+    await fs.writeFile(resultPath, JSON.stringify({ jobId: job.jobId, status: 'completed' }));
+  }, () => notifications++);
+  assert.deepEqual(attempts, ['auto', 'cpu']);
+  assert.equal(notifications, 1);
+  assert.equal(result.status, 'completed');
+});
+
+test('CPU retries are bounded and respect explicit devices and unrelated errors', async t => {
+  const { runIsolated } = require('../../Assets/StreamingAssets/ChartPlugins/Autochart/worker.cjs');
+  const outputDir = await fs.mkdtemp(path.join(os.tmpdir(), 'yarg-devices-'));
+  t.after(() => fs.rm(outputDir, { recursive: true, force: true }));
+  const jobPath = path.join(outputDir, 'job.json');
+  for (const [hardwareMode, jobId, error, expected] of [
+    ['auto', 'test', 'WebGPU validation failed', 2],
+    ['cpu', 'test', 'WebGPU validation failed', 1],
+    ['webgpu', 'test', 'WebGPU validation failed', 1],
+    ['cuda', 'test', 'WebGPU validation failed', 1],
+    ['auto', 'other', 'WebGPU validation failed', 1],
+    ['auto', 'test', 'Input audio missing', 1]
+  ]) {
+    let attempts = 0;
+    const result = await runIsolated({ jobId: 'test', hardwareMode, outputDir }, jobPath, async () => {
+      if (++attempts > expected) throw Error('unexpected retry');
+      await fs.writeFile(path.join(outputDir, 'result.json'), JSON.stringify({ jobId, status: 'failed', error }));
+    }, () => {});
+    assert.equal(attempts, expected);
+    assert.equal(result.error, error);
+  }
+});
