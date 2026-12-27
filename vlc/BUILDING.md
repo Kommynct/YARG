@@ -294,3 +294,23 @@ Setting `LD_LIBRARY_PATH` to the nightly alone isn't enough. `libvlccore`
 needs `libidn.so.12` from the gap folder, and without it `libVLCUnityPlugin.so`
 fails to load (`Player.log`: `Couldn't open ... libVLCUnityPlugin.so, error:
 libidn.so.12`), so YARG falls back to Unity's player.
+
+## Linux AppImage
+
+Use the Linux VLC revision in `BUILT_WITH` and the corresponding LibVLCSharp
+source in `scripts/AppImage/tools.lock.json`. Run `Tests/VlcCallbacks` against
+the native headers before packaging to verify the callback table layout.
+
+### Jammy frame metadata
+
+The pinned VLC decoder uses a 64-entry ring on older FFmpeg. It stored the
+display flag at N, then passed N+1 to FFmpeg. A non-reordered stream could
+lose the first 63 frames and repeat that delay on seek. The one-line patch
+increments before indexing. The newer FFmpeg opaque-ref path is unchanged.
+
+The Linux build applies the patch to the exact checkout, archives that tree
+before bootstrap and records its tree ID and patch checksum. Both packaging
+and the cache key depend on the patch. The short H.264 regression in
+Tests/VlcCallbacks/pictures.c counts presented frames via memory output.
+Remove the patch on an upstream fix or when the supported build switches
+to opaque refs, retaining the picture test.
