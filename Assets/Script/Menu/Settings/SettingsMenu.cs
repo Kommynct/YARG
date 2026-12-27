@@ -626,7 +626,7 @@ namespace YARG.Menu.Settings
 
             // Some preset names carry manual line breaks for the narrow editor
             // column labels; the sidebar header is one auto-sized line.
-            _settingName.text = Localize.Key(baseKey, unlocalized, "Name").Replace('\n', ' ');
+            _settingName.text = settingVisual.SettingLabel.text.Replace('\n', ' ');
             _settingDescription.text = settingVisual.HasDescription
                 ? Localize.Key(baseKey, unlocalized, "Description")
                 : string.Empty;
