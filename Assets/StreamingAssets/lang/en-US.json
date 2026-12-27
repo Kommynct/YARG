@@ -523,6 +523,10 @@
             "VideoResults": "Search Results",
             "Downloads": "Downloads",
             "VideoOptions": "YouTube Options",
+            "ImportSong": "Import song",
+            "ViewImportError": "View import error",
+            "RetryImport": "Retry import",
+            "ImportDetails": "Import details",
             "AllSongs": "ALL SONGS",
             "RecommendedSongs": {
                 "Singular": "RECOMMENDED SONG",

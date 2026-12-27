@@ -55,6 +55,10 @@ internal static class MenuInteractionProbe
         var rows = Group;
         Check(rows.Count == 18, "fresh Autochart settings");
         for (int i = 0; i < rows.Count; i++) Move(i);
+        Move(6);
+        var heading = (TMP_Text)typeof(SettingsMenu).GetField("_settingName",
+            BindingFlags.Instance | BindingFlags.NonPublic).GetValue(menu);
+        Check(heading.text == "Inference device", "runtime dropdown caption in sidebar");
         for (int i = 0; i < 10; i++)
         {
             Pick(0);
@@ -179,6 +183,9 @@ internal static class MenuInteractionProbe
         Results();
         await UniTask.NextFrame();
         Check(library.CurrentSelection is RemoteLibraryViewType { Track: { Title: "First" } }, "first async result");
+        var row = (RemoteLibraryViewType) library.CurrentSelection;
+        Check(YARG.Localization.Localize.Key(row.ActionLabel) == "Import song" && row.ActionLabel != "Import song",
+            "remote action uses the localized navigation label");
         search.Focus();
         input.text = "";
         Tap(MenuAction.Green);
