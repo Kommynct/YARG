@@ -447,6 +447,33 @@ async function generationDirectories(outputDirectory, cacheDirectory) {
   const cacheRoot = persistent ? await prepare(path.resolve(cacheDirectory)) : workspace;
   return { workspace, cacheRoot };
 }
+// The CLI can persist a failure and exit nonzero before its runtime fallback fires.
+async function runIsolated(job, jobPath, launch, onFallback) {
+  for (;;) {
+    const failure = await launch().then(() => null, error => error);
+    let result;
+    try {
+      result = JSON.parse(await fsp.readFile(contained(job.outputDir, 'result.json'), 'utf8'));
+    } catch (error) {
+      throw failure || error;
+    }
+    const message = result.error?.message || result.error;
+    if (job.hardwareMode !== 'auto' || result.jobId !== job.jobId ||
+        result.status !== 'failed' || !/\bWebGPU\b/i.test(message)) {
+      if (failure && result.status !== 'failed') throw failure;
+      return result;
+    }
+
+    // Start a fresh process without the invalid GPU device. Keep the original seed,
+    // source chart and preprocessing, but never accept the previous attempt's result.
+    onFallback();
+    job.hardwareMode = 'cpu';
+    job.requestedHardwareMode = 'auto';
+    await fsp.rm(contained(job.outputDir, 'result.json'));
+    await fsp.writeFile(jobPath, JSON.stringify(job));
+  }
+}
+
 async function generate(p) {
   let sourceChart = null;
   if (p.sourceChartPath != null) {
@@ -488,6 +515,7 @@ async function generate(p) {
   const demucsSafety = require(path.join(UPSTREAM, 'electron/demucsWorkspace.cjs'));
   const demucsWorkspace = await demucsSafety.resolveDemucsWorkspace(cacheDir, digest, generator.separation?.stemSet || 'demucs_default');
   const timingWorkspace = await demucsSafety.resolveTimingWorkspace(cacheDir, digest);
+  let hardwareMode = options.Device;
   let batch = null;
   const tryBatch = options.Device === 'cpu' && options.Difficulties.length > 1 && process.env.YARG_AUTOCHART_BATCH !== '0';
   try {
@@ -504,7 +532,7 @@ async function generate(p) {
       originalAudioSha256: digest, outputDir: out, cacheDir,
       demucsWorkspace, timingWorkspace, title: p.track.Title,
       metadata: { title: p.track.Title, artist: p.track.Artist, charter: 'Autochart' }, difficulty,
-      hardwareMode: options.Device, sourceTransform: { kind: 'original', leadInSilenceSeconds: 0 },
+      hardwareMode, sourceTransform: { kind: 'original', leadInSilenceSeconds: 0 },
       generation: { resolved },
       engine: { modelsFolder: p.modelRoot }, createdAt: Date.now() };
     if (sourceChart) {
@@ -547,10 +575,15 @@ async function generate(p) {
         progress('Batch engine unavailable; using isolated engine');
       }
     }
-    if (!batch) await run(process.execPath, [path.join(UPSTREAM, 'engine/bin/autochart-engine.cjs'), 'generate', '--job', jobPath], UPSTREAM,
-      onLine, { AUTOCHART_FFMPEG_PATH: p.ffmpegPath || 'ffmpeg' });
-    const result = JSON.parse(await fsp.readFile(contained(out, 'result.json'), 'utf8'));
-    if (result.status !== 'completed') throw Error(result.error?.message || 'Autochart did not complete.');
+    const result = batch
+      ? JSON.parse(await fsp.readFile(contained(out, 'result.json'), 'utf8'))
+      : await runIsolated(job, jobPath, () => run(process.execPath,
+          [path.join(UPSTREAM, 'engine/bin/autochart-engine.cjs'), 'generate', '--job', jobPath], UPSTREAM,
+          onLine, { AUTOCHART_FFMPEG_PATH: p.ffmpegPath || 'ffmpeg' }), () => {
+          hardwareMode = 'cpu';
+          progress(difficulty + ': WebGPU failed, retrying on CPU', index / options.Difficulties.length);
+        });
+    if (result.status !== 'completed') throw Error(result.error?.message || result.error || 'Autochart did not complete.');
     const metrics = result.metrics || {};
     coverage[difficulty] = {
       audioSeconds: metrics.timing?.audioDuration ?? null,
@@ -617,4 +650,4 @@ async function main() {
   catch (error) { emit({ type: 'error', message: String(error.message || error), code: 'autochart_failure' }); }
 }
 if (require.main === module) main().catch(error => { process.stderr.write(error.message + '\n'); process.exitCode = 1; });
-module.exports = { contained, generationDirectories, blocks, resolveGeneration, importedTiming, openPreprocessingCache, sealPreprocessingCache, readCachedChart, saveCachedChart, selectedComponentCatalog, supportedModel, requiredComponents, batchEnginePath };
+module.exports = { runIsolated, contained, generationDirectories, blocks, resolveGeneration, importedTiming, openPreprocessingCache, sealPreprocessingCache, readCachedChart, saveCachedChart, selectedComponentCatalog, supportedModel, requiredComponents, batchEnginePath };
