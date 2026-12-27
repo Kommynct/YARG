@@ -76,6 +76,10 @@ jobs:
         run: |
           mkdir -p work/native-vlc/runtime
           tar -xzf work/native-vlc/runtime.tar.gz -C work/native-vlc/runtime
+      - name: Check Unity VLC callback layout against the shipped SDK
+        run: |
+          cc -Iwork/native-vlc/runtime/include Tests/VlcCallbacks/layout.c -o work/native-vlc/layout
+          work/native-vlc/layout | dotnet run --project Tests/VlcCallbacks -c Release
       - name: Install the runtime's exact discovered system dependencies
         run: |
           mapfile -t packages < work/native-vlc/runtime/runtime-packages.txt
