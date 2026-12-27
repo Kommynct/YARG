@@ -1,0 +1,9 @@
+diff --git a/modules/codec/avcodec/video.c b/modules/codec/avcodec/video.c
+index 53f3bd0..5c84ac3 100644
+--- a/modules/codec/avcodec/video.c
++++ b/modules/codec/avcodec/video.c
+@@ -218,3 +218,3 @@ static struct frame_info_s * FrameInfoAdd( decoder_sys_t *p_sys, AVPacket *pkt )
+     AVCodecContext *p_context = p_sys->p_context;
+-    return &p_sys->frame_info[p_context->reordered_opaque++ % FRAME_INFO_DEPTH];
++    return &p_sys->frame_info[++p_context->reordered_opaque % FRAME_INFO_DEPTH];
+ #endif

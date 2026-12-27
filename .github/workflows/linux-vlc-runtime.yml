@@ -14,7 +14,7 @@ jobs:
       - name: Install native runtime build dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y build-essential autoconf automake libtool pkg-config gettext autopoint flex bison nasm patchelf \
+          sudo apt-get install -y ffmpeg build-essential autoconf automake libtool pkg-config gettext autopoint flex bison nasm patchelf \
             libavcodec-dev libavformat-dev libavutil-dev libswscale-dev libswresample-dev \
             libvpx-dev libmatroska-dev libebml-dev libogg-dev libvorbis-dev libopus-dev \
             libplacebo-dev libgl-dev libegl-dev libgles2-mesa-dev libgbm-dev libdrm-dev libvulkan-dev \
@@ -25,7 +25,7 @@ jobs:
         id: runtime-cache
         with:
           path: work/native-vlc/runtime
-          key: VLC4-Jammy-${{ hashFiles('scripts/AppImage/build-vlc-runtime.sh', '.github/workflows/linux-vlc-runtime.yml') }}
+          key: VLC4-Jammy-${{ hashFiles('scripts/AppImage/build-vlc-runtime.sh', 'scripts/AppImage/vlc-frame-info.patch', '.github/workflows/linux-vlc-runtime.yml') }}
       - name: Build VLC at the revision matching YARG's SDK provenance
         if: steps.runtime-cache.outputs.cache-hit != 'true'
         run: bash scripts/AppImage/build-vlc-runtime.sh work/native-vlc
@@ -41,6 +41,14 @@ jobs:
           for symbol in ['libvlc_media_player_stop_async', 'libvlc_video_set_output_callbacks']:
               getattr(vlc, symbol)
           PY
+      - name: Check short video picture delivery with the shipped decoder
+        run: |
+          runtime="$PWD/work/native-vlc/runtime"
+          export LD_LIBRARY_PATH="$runtime/lib:$runtime/lib/vlc"
+          export VLC_PLUGIN_PATH="$runtime/lib/vlc/plugins"
+          cc -Wall -Wextra -I"$runtime/include" Tests/VlcCallbacks/pictures.c -L"$runtime/lib" -lvlc -o work/native-vlc/pictures
+          ffmpeg -nostdin -loglevel error -f lavfi -i testsrc2=size=96x64:rate=30 -frames:v 30 -c:v libx264 -bf 0 -threads 1 work/native-vlc/short.mkv
+          timeout 15 work/native-vlc/pictures "$PWD/work/native-vlc/short.mkv"
       - name: Preserve native SONAME symlinks in the runtime artifact
         run: tar -czf work/native-vlc/runtime.tar.gz -C work/native-vlc/runtime .
       - uses: actions/upload-artifact@v6
