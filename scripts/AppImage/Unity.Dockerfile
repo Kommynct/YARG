@@ -22,3 +22,8 @@ RUN curl --fail --location --retry 3 \
  && ln -s /opt/blender/blender /usr/local/bin/blender \
  && blender --background --factory-startup --version \
  && rm /tmp/blender.tar.xz
+
+# GameCI mounts the runner-owned checkout here. Unity reads its revision
+# and the Core gitlink from inside this disposable root-owned image.
+RUN git config --system --add safe.directory /github/workspace \
+ && git config --system --add safe.directory /github/workspace/YARG.Core
