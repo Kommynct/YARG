@@ -612,6 +612,19 @@ send({type:'error',message:'unsupported'});
             ["contents"] = new JArray(new JObject { ["musicResponsiveListItemRenderer"] = alternate },
                 new JObject { ["continuationCommand"] = new JObject { ["token"] = "command-page" } })
         });
+        var mixed = new JObject { ["contents"] = new JArray(
+            new JObject { ["continuationCommand"] = new JObject { ["token"] = "other" } }, shelf) };
+        Check(YouTubeMusicProvider.Parse(mixed).Continuation == "next-page",
+            "shelf pagination takes precedence over an earlier command");
+        foreach (var invalid in new[] { "3:60", "1:60:00" })
+        {
+            alternate["flexColumns"][1]["musicResponsiveListItemFlexColumnRenderer"]["text"]["runs"][2]["text"] = invalid;
+            var fallback = YouTubeMusicProvider.Parse(new JObject
+            {
+                ["contents"] = new JObject { ["musicResponsiveListItemRenderer"] = alternate }
+            });
+            Check(fallback.Tracks.Single().DurationSeconds == 3723, "invalid time falls back to fixed columns: " + invalid);
+        }
         var parsed = alternatePage.Tracks.Single();
         Check(parsed.VideoId == "zyxwvutsrqp" && parsed.DurationSeconds == 3723 && parsed.ArtworkUrl == "wide.jpg" &&
             alternatePage.Continuation == "command-page", "search supports nested video identities, fixed-column durations and the widest artwork");

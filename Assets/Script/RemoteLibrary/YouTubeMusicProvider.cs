@@ -130,11 +130,18 @@ namespace YARG.RemoteLibrary
             var root = response["continuationContents"]?["musicShelfContinuation"] ?? response["contents"];
             if (root is not JContainer container) return page;
             var seen = new HashSet<string>(StringComparer.Ordinal);
-            foreach (var renderer in FindProperties(container, "musicResponsiveListItemRenderer"))
+            string next = null, command = null;
+            foreach (var property in Properties(container, "musicResponsiveListItemRenderer", includeCursors: true))
             {
-                if (renderer is not JObject row) continue;
+                // Both continuation formats can appear. Prefer the shelf cursor
+                // regardless of document order, without rescanning the whole page.
+                if (property.Name == "nextContinuationData")
+                    next ??= (string)(property.Value as JObject)?["continuation"];
+                else if (property.Name == "continuationCommand")
+                    command ??= (string)(property.Value as JObject)?["token"];
+                if (property.Name != "musicResponsiveListItemRenderer" || property.Value is not JObject row) continue;
                 var id = (string)row["playlistItemData"]?["videoId"] ?? (string)row["navigationEndpoint"]?["watchEndpoint"]?["videoId"];
-                id ??= FindProperties(row, "watchEndpoint").Select(endpoint => (string)endpoint["videoId"]).FirstOrDefault(value => value != null);
+                id ??= Properties(row, "watchEndpoint").Select(endpoint => (string)endpoint.Value["videoId"]).FirstOrDefault(value => value != null);
                 if (!RemoteTrack.IsVideoId(id) || seen.Contains(id)) continue;
                 var columns = row["flexColumns"] as JArray;
                 var title = Text(columns?.First?["musicResponsiveListItemFlexColumnRenderer"]?["text"]);
@@ -163,9 +170,9 @@ namespace YARG.RemoteLibrary
                 }
                 if (!hasDuration)
                 {
-                    foreach (var fixedColumns in FindProperties(row, "fixedColumns"))
+                    foreach (var fixedColumns in Properties(row, "fixedColumns"))
                     {
-                        foreach (var run in FindArrayItems(fixedColumns, "runs"))
+                        foreach (var run in FindArrayItems(fixedColumns.Value, "runs"))
                         {
                             if (TryParseDuration((string)run["text"], out duration))
                             {
@@ -192,23 +199,20 @@ namespace YARG.RemoteLibrary
                     DurationSeconds = duration, ArtworkUrl = (string)widest?["url"] ?? ""
                 });
             }
-            if (page.Tracks.Count > 0)
-            {
-                page.Continuation = (string)FindProperties(container, "nextContinuationData").FirstOrDefault(item => item["continuation"] != null)?["continuation"]
-                    ?? (string)FindProperties(container, "continuationCommand").FirstOrDefault(item => item["token"] != null)?["token"];
-            }
+            if (page.Tracks.Count > 0) page.Continuation = next ?? command;
             return page;
         }
 
-        private static IEnumerable<JToken> FindProperties(JToken node, string name)
+        private static IEnumerable<JProperty> Properties(JToken node, string name, bool includeCursors = false)
         {
             if (node is not JContainer container) yield break;
             // Walk the linked tokens directly so nested objects do not allocate enumerators.
             var current = container.First;
             while (current != null)
             {
-                if (current is JProperty property && property.Name == name)
-                    yield return property.Value;
+                if (current is JProperty property && (property.Name == name ||
+                    includeCursors && property.Name is "nextContinuationData" or "continuationCommand"))
+                    yield return property;
                 if (current is JContainer child && child.First != null)
                 {
                     current = child.First;
@@ -223,16 +227,20 @@ namespace YARG.RemoteLibrary
 
         private static IEnumerable<JToken> FindArrayItems(JToken node, string name)
         {
-            foreach (var token in FindProperties(node, name))
+            foreach (var property in Properties(node, name))
             {
-                if (token is not JArray array) continue;
+                if (property.Value is not JArray array) continue;
                 foreach (var item in array)
                     yield return item;
             }
         }
 
-        private static string Text(JToken text) => text?["runs"] is JArray runs
-            ? string.Concat(runs.Select(run => (string)run["text"])) : (string)text?["simpleText"] ?? "";
+        private static string Text(JToken text)
+        {
+            if (text?["runs"] is not JArray runs) return (string)text?["simpleText"] ?? "";
+            if (runs.Count == 1) return (string)runs[0]["text"];
+            return string.Concat(runs.Select(run => (string)run["text"]));
+        }
 
         private static bool TryParseDuration(string text, out int seconds)
         {
@@ -250,6 +258,7 @@ namespace YARG.RemoteLibrary
             {
                 if (i == firstSeparator || (rest == 5 && i == firstSeparator + 3))
                 {
+                    if (i != firstSeparator && part >= 60) return false;
                     total = total * 60 + part;
                     part = 0;
                 }
@@ -260,6 +269,7 @@ namespace YARG.RemoteLibrary
                     part = part * 10 + digit;
                 }
             }
+            if (part >= 60) return false;
             seconds = total * 60 + part;
             return true;
         }
