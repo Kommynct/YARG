@@ -556,23 +556,18 @@ float GetCurrentExposureMultiplier()
 
 half3 GetWorldSpaceNormalizeViewDir(float3 positionWS)
 {
+    // Orthographic views use a constant direction unless a highway supplies its own camera.
+    half3 direction = half3(-GetViewForwardDir());
     if (_YargHighwaysN > 0)
     {
-        float3 V = YargWorldSpaceCameraPos(positionWS).xyz - positionWS;
-        return half3(normalize(V));
+        direction = half3(normalize(YargWorldSpaceCameraPos(positionWS) - positionWS));
+    }
+    else if (IsPerspectiveProjection())
+    {
+        direction = half3(normalize(GetCurrentViewPosition() - positionWS));
     }
 
-    if (IsPerspectiveProjection())
-    {
-        // Perspective
-        float3 V = GetCurrentViewPosition() - positionWS;
-        return half3(normalize(V));
-    }
-    else
-    {
-        // Orthographic
-        return half3(-GetViewForwardDir());
-    }
+    return direction;
 }
 
 #endif // UNITY_SHADER_VARIABLES_FUNCTIONS_INCLUDED
