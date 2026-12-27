@@ -32,11 +32,14 @@ namespace YARG.Menu.Dialogs
         protected NavigationGroup NavigationGroup => _navigationGroup;
         protected Transform DialogButtonContainer => _dialogButtonContainer;
 
+        private NavigationScheme _ownedScheme;
+
         private void OnEnable()
         {
             // The dialog owns this scheme and must register it before input can
             // reach the underlying menu.
-            Navigator.Instance.PushSchemeImmediate(GetNavigationScheme());
+            _ownedScheme = GetNavigationScheme();
+            Navigator.Instance.PushSchemeImmediate(_ownedScheme);
             OnOpen();
         }
 
@@ -56,7 +59,11 @@ namespace YARG.Menu.Dialogs
 
         private void OnDisable()
         {
-            Navigator.Instance.PopScheme();
+            // A dropdown can still be above us until TMP destroys its list.
+            var scheme = _ownedScheme;
+            _ownedScheme = null;
+            if (scheme != null && Navigator.Instance != null)
+                Navigator.Instance.RemoveScheme(scheme);
         }
 
         public virtual void Initialize()

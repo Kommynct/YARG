@@ -209,6 +209,7 @@ namespace YARG.Menu.MusicLibrary
                 _searchField.RestoreRemoteQuery(string.Empty);
                 _remote.ActivateImports();
                 _needsNavigationSchemeRefresh = true;
+                RefreshPendingNavigation();
                 UpdateSearch(true);
                 SelectedIndex = 0;
                 UpdateSortInformationHeader();
@@ -643,6 +644,7 @@ namespace YARG.Menu.MusicLibrary
             _remotePlaybackView = null;
             _remoteQueueView = false;
             _needsNavigationSchemeRefresh = true;
+            RefreshPendingNavigation();
             _remoteSearchCancellation?.Cancel();
             UpdateSearch(true);
             if (_localSelection is { } selection) RestoreSelectionSnapshot(selection);
