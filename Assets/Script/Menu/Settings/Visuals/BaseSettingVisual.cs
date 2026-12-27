@@ -45,13 +45,14 @@ namespace YARG.Menu.Settings.Visuals
             OnSettingInit();
         }
 
-        public void AssignPresetSetting(string unlocalizedName, bool hasDescription, ISettingType reference)
+        public void AssignPresetSetting(string unlocalizedName, bool hasDescription, ISettingType reference,
+            string displayName = null)
         {
             IsPresetSetting = true;
             HasDescription = hasDescription;
             UnlocalizedName = unlocalizedName;
 
-            _settingLabel.text = Localize.Key("Settings.PresetSetting", unlocalizedName, "Name");
+            _settingLabel.text = displayName ?? Localize.Key("Settings.PresetSetting", unlocalizedName, "Name");
 
             AssignSettingFromVariable(reference);
 
