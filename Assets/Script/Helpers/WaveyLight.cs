@@ -5,18 +5,18 @@ namespace YARG.Helpers
     [RequireComponent(typeof(Light))]
     public class WaveyLight : MonoBehaviour
     {
-        private new Light light;
+        private Light lightComponent;
         private float startIntensity = 0f;
 
         private void Awake()
         {
-            light = GetComponent<Light>();
-            startIntensity = light.intensity;
+            lightComponent = GetComponent<Light>();
+            startIntensity = lightComponent.intensity;
         }
 
         private void Update()
         {
-            light.intensity = startIntensity +
+            lightComponent.intensity = startIntensity +
                 Mathf.Sin(Time.time * 30f) * 0.075f +
                 Mathf.Sin(Time.time * 40f) * 0.075f;
         }
