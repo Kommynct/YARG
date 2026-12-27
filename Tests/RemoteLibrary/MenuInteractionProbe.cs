@@ -140,7 +140,12 @@ internal static class MenuInteractionProbe
             Field("_remoteDirty").SetValue(library, 1);
         }
         search.Focus();
+        input.text = "discarded";
+        var first = (CancellationTokenSource) Field("_remoteSearchCancellation").GetValue(library);
         input.text = "fixture";
+        var current = (CancellationTokenSource) Field("_remoteSearchCancellation").GetValue(library);
+        Check(first.IsCancellationRequested && current != first && !current.IsCancellationRequested,
+            "only the newest query owns the debounce");
         Results();
         await UniTask.NextFrame();
         if (pressEnter != null)
@@ -180,5 +185,6 @@ internal static class MenuInteractionProbe
         await UniTask.NextFrame();
         Tap(MenuAction.Green);
         Check(!Dialog && !input.isFocused && tracks.Count == 0, "empty submission");
+        Check(Field("_remoteSearchCancellation").GetValue(library) == null, "no search retained after clearing");
     }
 }

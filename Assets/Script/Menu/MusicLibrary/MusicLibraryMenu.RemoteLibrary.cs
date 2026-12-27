@@ -56,12 +56,13 @@ namespace YARG.Menu.MusicLibrary
 
     public partial class MusicLibraryMenu
     {
-        private bool _remoteSource, _remoteSearching, _remotePageFailed, _remoteRegistering, _remoteQueueView;
+        private bool _remoteSource, _remotePageFailed, _remoteRegistering, _remoteQueueView;
         private string _remoteQuery = "", _remoteContinuation, _remoteMessage = "";
         private int _remoteDirty;
         private bool _remoteArtworkDirty;
         private float _remoteRegistrationRetryAt;
         private CancellationTokenSource _remoteSearchCancellation;
+        private bool RemoteSearching => _remoteSearchCancellation is { IsCancellationRequested: false };
         private readonly List<RemoteTrack> _remoteTracks = new List<RemoteTrack>();
         private readonly HashSet<string> _remoteTrackIds = new HashSet<string>(StringComparer.Ordinal);
         private readonly Dictionary<string, Sprite> _remoteArtwork = new Dictionary<string, Sprite>();
@@ -239,7 +240,7 @@ namespace YARG.Menu.MusicLibrary
                 RequestViewListUpdate();
                 return true;
             }
-            if (query != _remoteQuery || force && _remoteTracks.Count == 0)
+            if (query != _remoteQuery || force && !RemoteSearching && _remoteTracks.Count == 0)
             {
                 StopRemotePreview();
                 _remotePreviewWarmup?.Cancel();
@@ -262,17 +263,19 @@ namespace YARG.Menu.MusicLibrary
         }
         private async UniTaskVoid SearchRemote(bool continuation)
         {
-            if (continuation && (_remoteSearching || string.IsNullOrEmpty(_remoteContinuation))) return;
-            _remoteSearchCancellation?.Cancel(); _remoteSearchCancellation?.Dispose();
-            var cancel = _remoteSearchCancellation = new CancellationTokenSource();
+            if (continuation && (RemoteSearching || string.IsNullOrEmpty(_remoteContinuation))) return;
+            // The previous request owns its source until its last await completes.
+            _remoteSearchCancellation?.Cancel();
+            using var cancel = _remoteSearchCancellation = new CancellationTokenSource();
+            var query = _remoteQuery;
             var previousContinuation = continuation ? _remoteContinuation : null;
             _remotePageFailed = false;
-            _remoteSearching = true; _remoteMessage = "Searching YouTube Music…";
+            _remoteMessage = "Searching YouTube Music…";
             RemoteChanged();
             try
             {
                 if (!continuation) await UniTask.Delay(400, cancellationToken: cancel.Token);
-                var page = await _remote.Search.Search(_remoteQuery, previousContinuation, cancel.Token);
+                var page = await _remote.Search.Search(query, previousContinuation, cancel.Token);
                 cancel.Token.ThrowIfCancellationRequested();
                 foreach (var track in page.Tracks)
                 {
@@ -290,7 +293,14 @@ namespace YARG.Menu.MusicLibrary
                 _remotePageFailed = continuation;
                 _remoteMessage = "Search failed: " + ex.Message;
             }
-            finally { if (_remoteSearchCancellation == cancel) { _remoteSearching = false; RemoteChanged(); } }
+            finally
+            {
+                if (_remoteSearchCancellation == cancel)
+                {
+                    _remoteSearchCancellation = null;
+                    RemoteChanged();
+                }
+            }
         }
         private Sprite GetRemoteArtwork(RemoteTrack track)
         {
@@ -378,13 +388,13 @@ namespace YARG.Menu.MusicLibrary
             }
             if (!string.IsNullOrEmpty(_remoteMessage))
             {
-                bool searchFailed = !_remoteSearching && _remoteTracks.Count == 0 &&
+                bool searchFailed = !RemoteSearching && _remoteTracks.Count == 0 &&
                     _remoteMessage.StartsWith("Search failed", StringComparison.Ordinal);
                 list.Add(new RemoteLibraryViewType("status", _remoteMessage, searchFailed ? "Select to retry" : "",
                     searchFailed ? () => SearchRemote(false).Forget() : null));
             }
             if (!string.IsNullOrEmpty(_remoteContinuation))
-                list.Add(new RemoteLibraryViewType("more", _remoteSearching ? "Loading…" : "More videos",
+                list.Add(new RemoteLibraryViewType("more", RemoteSearching ? "Loading…" : "More videos",
                     _remotePageFailed ? "Select to retry this page" : "", () => SearchRemote(true).Forget()));
             return list;
         }
@@ -1178,7 +1188,7 @@ namespace YARG.Menu.MusicLibrary
                 RefreshVisibleIcons();
             }
             UpdateRemoteSelectionPreview();
-            if (_remoteSource && !_remoteQueueView && !_remoteSearching && !_remotePageFailed && CurrentSelection is RemoteLibraryViewType row && row.StableId == "Remote:more")
+            if (_remoteSource && !_remoteQueueView && !RemoteSearching && !_remotePageFailed && CurrentSelection is RemoteLibraryViewType row && row.StableId == "Remote:more")
                 SearchRemote(true).Forget();
             if (!_remoteRegistering && _remote.Queue.Recovery.IsCompleted && Time.unscaledTime >= _remoteRegistrationRetryAt)
             {
