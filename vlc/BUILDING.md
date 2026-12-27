@@ -195,3 +195,18 @@ The script does not build libVLC itself. On Linux it links against the libvlc
 4.x dev files available to pkg-config; on macOS and Windows it links against
 the downloaded SDKs. Runtime still needs libvlc 4 next to the plugin (or on
 the system library path).
+
+### Callback compatibility with the September SDK
+
+LibVLC 169ec94f added a rate slot before capabilities in its player callback
+table. The previous binding lacked that slot, so a length notification could
+be handled as a pointer to a track ID. Version and symbol checks alone miss
+this change. The Linux workflow checks native offsets against the actual
+Unity assembly. A graphics device is still needed to test playback.
+
+The managed-only refresh uses the first VideoLAN commit with the rate slot,
+0fc6504003a2da11e7028e196f64e3bf3be457a7. The renderer and SDK are unchanged.
+To reproduce it, check out the LibVLCSharp revision in BUILT_WITH, then run
+the LibVLCSharp build command from build.sh with the UNITY and DESKTOP
+constants for netstandard2.1. Keep scripts/AppImage/tools.lock.json and its
+source checksum in sync when updating a bundled dependency.

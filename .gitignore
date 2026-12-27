@@ -161,6 +161,9 @@ __pycache__/
 /Assets/StreamingAssets/ChartPlugins/*/runtime/
 
 !/Tests/RemoteLibrary/Compatibility.csproj
+!/Tests/VlcCallbacks/VlcCallbacks.csproj
+/Tests/VlcCallbacks/bin/
+/Tests/VlcCallbacks/obj/
 
 # GitHub AppImage packaging scratch and artifacts
 /appimage-staging/

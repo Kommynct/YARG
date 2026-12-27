@@ -25,8 +25,8 @@
     "sha256": "6f4986bfd6f8cc7bbbd4b0320fd8f57ca1d08b293ac7127062c633026228fa81"
   },
   "libvlcsharp-source": {
-    "version": "333a98a54095c94c966c4fca117cd11cffeee919",
-    "url": "https://codeload.github.com/videolan/libvlcsharp/tar.gz/333a98a54095c94c966c4fca117cd11cffeee919",
-    "sha256": "7c1a5e65ab3f56246aad141985973fd65b9dd634266e1f37dfaff419b72d5a0f"
+    "version": "0fc6504003a2da11e7028e196f64e3bf3be457a7",
+    "url": "https://codeload.github.com/videolan/libvlcsharp/tar.gz/0fc6504003a2da11e7028e196f64e3bf3be457a7",
+    "sha256": "b51e4435c353c03f8319662a1ce9503fba55687ab6025c19564168ab4a48ac50"
   }
 }
