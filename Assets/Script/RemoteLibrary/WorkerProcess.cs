@@ -146,9 +146,9 @@ namespace YARG.RemoteLibrary
             var affinity = adaptiveAffinity && processGroup
                 ? Task.Run(() => AdaptAffinity(process, mediaWorker, initialBudget, affinityCancellation.Token))
                 : Task.CompletedTask;
-            var stderr = ReadLines(process.StandardError, onErrorLine, deadline.Token);
+            var stderr = ReadLines(process.StandardError.BaseStream, onErrorLine, deadline.Token);
             var stdout = onAudioFrames == null
-                ? ReadLines(process.StandardOutput, onLine, deadline.Token)
+                ? ReadLines(process.StandardOutput.BaseStream, onLine, deadline.Token)
                 : ReadAudioFrames(process.StandardOutput.BaseStream, audioFrameSize, onAudioFrames, deadline.Token);
             _ = stdout.ContinueWith(t => Kill(process, processGroup), CancellationToken.None, TaskContinuationOptions.OnlyOnFaulted, TaskScheduler.Default);
             _ = stderr.ContinueWith(t => Kill(process, processGroup), CancellationToken.None, TaskContinuationOptions.OnlyOnFaulted, TaskScheduler.Default);
@@ -204,17 +204,18 @@ namespace YARG.RemoteLibrary
             return "";
         }
 
-        private static async Task<string> ReadLines(StreamReader reader, Action<string> onLine, CancellationToken token)
+        internal static async Task<string> ReadLines(Stream stream, Action<string> onLine, CancellationToken token)
         {
             var tail = new StringBuilder();
             var line = new StringBuilder();
             var bytes = new byte[4096];
-            var buffer = new char[4096];
+            var buffer = new char[Encoding.UTF8.GetMaxCharCount(bytes.Length)];
             var decoder = Encoding.UTF8.GetDecoder();
             int byteCount;
-            while ((byteCount = await reader.BaseStream.ReadAsync(bytes, 0, bytes.Length, token)) != 0)
+            do
             {
-                int count = decoder.GetChars(bytes, 0, byteCount, buffer, 0);
+                byteCount = await stream.ReadAsync(bytes, 0, bytes.Length, token);
+                int count = decoder.GetChars(bytes, 0, byteCount, buffer, 0, flush: byteCount == 0);
                 token.ThrowIfCancellationRequested();
                 int start = 0;
                 while (start < count)
@@ -236,7 +237,7 @@ namespace YARG.RemoteLibrary
                     line.Clear();
                     start = newline + 1;
                 }
-            }
+            } while (byteCount != 0);
             if (line.Length > 0) { onLine?.Invoke(line.ToString()); tail.Append(line); }
             return tail.ToString();
         }

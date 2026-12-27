@@ -452,6 +452,17 @@ send({type:'error',message:'unsupported'});
         var values = new[] { "spaces and 'quotes'", "double\"quote", "trailing\\", "$(touch nope)", "`noop`", "\\\"" };
         var output = await WorkerProcess.Run(Node, new[] { echo }.Concat(values), Root, null, null, Token, 10);
         Check(JArray.Parse(output).Select(t => (string)t).SequenceEqual(values), "process arguments remain literal, including shell syntax and quotes");
+        // The first read ends three bytes into a four-byte scalar. The next
+        // 4096 bytes produce 4097 UTF-16 units including the surrogate pair.
+        string boundary = new string('a', 4093) + "🎸" + new string('b', 4095);
+        using (var pipe = new MemoryStream(System.Text.Encoding.UTF8.GetBytes(boundary)))
+        {
+            string delivered = null;
+            var tail = await WorkerProcess.ReadLines(pipe, line => delivered = line, Token);
+            Check(delivered == boundary && tail == boundary, "worker UTF-8 survives a full buffer after a partial scalar");
+        }
+        using (var pipe = new MemoryStream(new byte[] { 65, 0xf0, 0x9f }))
+            Check(await WorkerProcess.ReadLines(pipe, null, Token) == "A\uFFFD", "truncated UTF-8 is not silently dropped");
         double progress = 0;
         await WorkerProcess.Run(Node, new[] { "-e", "console.error('yarg-download|vp9|none|1024|4096|NA');" },
             Root, null, null, Token, onErrorLine: line =>
