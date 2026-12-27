@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>io.github.Kommynct.YARG</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>LGPL-3.0-or-later</project_license>
+  <name>YARG Remote Library (Test)</name>
+  <summary>Play a rhythm game with guitar, drums, keys or vocals</summary>
+  <description>
+    <p>Yet Another Rhythm Game lets you play along with songs from your own library.
+    This build includes remote library support and controller navigation.</p>
+  </description>
+  <launchable type="desktop-id">io.github.Kommynct.YARG.desktop</launchable>
+  <url type="homepage">https://github.com/Kommynct/YARG-Gameplay</url>
+  <categories><category>Game</category></categories>
+</component>

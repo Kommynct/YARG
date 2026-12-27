@@ -8,7 +8,7 @@ jobs:
     runs-on: ubuntu-22.04
     timeout-minutes: 60
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
         with:
           lfs: false
       - name: Install native runtime build dependencies
@@ -21,7 +21,7 @@ jobs:
             libx11-dev libx11-xcb-dev libxcb1-dev libxcb-shm0-dev libxcb-composite0-dev libxcb-xv0-dev \
             libxcb-randr0-dev libxcb-xfixes0-dev libxcb-xkb-dev libxcb-keysyms1-dev libxext-dev libxfixes-dev libxrandr-dev \
             libpulse-dev libasound2-dev libudev-dev libfreetype6-dev libfontconfig1-dev libfribidi-dev libharfbuzz-dev
-      - uses: actions/cache@v4
+      - uses: actions/cache@v5
         id: runtime-cache
         with:
           path: work/native-vlc/runtime
@@ -43,7 +43,7 @@ jobs:
           PY
       - name: Preserve native SONAME symlinks in the runtime artifact
         run: tar -czf work/native-vlc/runtime.tar.gz -C work/native-vlc/runtime .
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v6
         with:
           name: pinned-linux-vlc4-runtime
           path: work/native-vlc/runtime.tar.gz
@@ -51,7 +51,7 @@ jobs:
           retention-days: 7
       - name: Preserve native build diagnostics
         if: failure()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: VLC4-build-diagnostics
           path: |

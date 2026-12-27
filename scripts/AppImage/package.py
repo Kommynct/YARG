@@ -94,8 +94,17 @@ if executable != 'YARG':
 shutil.copy2(repo / 'LICENSE', notices / 'YARG-LICENSE')
 shutil.copytree(repo / 'Documentation/RemoteLibrary', notices / 'remote-library')
 shutil.copy2(repo / 'Assets/Art/UI/Icon_Stable.png', appdir / 'yarg.png')
-(appdir / 'yarg.desktop').write_text('[Desktop Entry]\nType=Application\nName=YARG Remote Library (Test)\nExec=YARG\nIcon=yarg\nCategories=Game;\nTerminal=false\n')
-run('desktop-file-validate', str(appdir / 'yarg.desktop'))
+# AppStream validates the installed tree. AppImage also needs a launcher at the root.
+component = 'io.github.Kommynct.YARG'
+desktop = appdir / 'usr/share/applications' / f'{component}.desktop'
+desktop.parent.mkdir(parents=True, exist_ok=True)
+desktop.write_text('[Desktop Entry]\nType=Application\nName=YARG Remote Library (Test)\nExec=YARG\nIcon=yarg\nCategories=Game;\nTerminal=false\n')
+run('desktop-file-validate', str(desktop))
+(appdir / desktop.name).symlink_to(desktop.relative_to(appdir))
+metainfo = appdir / 'usr/share/metainfo' / f'{component}.appdata.xml'
+metainfo.parent.mkdir(parents=True, exist_ok=True)
+shutil.copy2(repo / "scripts/AppImage/yarg.appdata.xml", metainfo)
+run('appstreamcli', 'validate-tree', '--no-net', str(appdir))
 lock = json.loads((repo / 'scripts/AppImage/tools.lock.json').read_text())
 provenance = dict(line.split("=", 1) for line in (repo / "vlc/BUILT_WITH").read_text().splitlines() if line and not line.startswith("#"))
 for name in ("libvlcsharp", "vlc-unity"):
@@ -264,6 +273,9 @@ if [ "${1:-}" = "--yarg-package-check" ]; then
     test -f "$APPDIR/usr/lib/yarg/UnityPlayer.so"
     test -f "$APPDIR/usr/lib/yarg/YARG_Data/StreamingAssets/ChartPlugins/Autochart/worker.cjs"
     test -f "$APPDIR/usr/lib/libhidapi-hidraw.so.0"
+    test -s "$APPDIR/usr/lib/yarg/YARG_Data/Managed/Minis.dll"
+    test -s "$APPDIR/usr/lib/yarg/YARG_Data/Managed/Minis.Backend.dll"
+    test -s "$APPDIR/usr/lib/yarg/YARG_Data/Plugins/libRtMidi.so"
     test -f "$APPDIR/usr/lib/yarg/YARG_Data/Plugins/libvlc.so.12"
     test -f "$APPDIR/usr/lib/libusb-1.0.so.0"
     python3 -c 'import ctypes; ctypes.CDLL("libhidapi-hidraw.so.0"); ctypes.CDLL("libvlc.so.12"); ctypes.CDLL(__import__("os").environ["APPDIR"] + "/usr/lib/yarg/YARG_Data/Plugins/libVLCUnityPlugin.so"); usb = ctypes.CDLL("libusb-1.0.so.0"); usb.libusb_init; usb.libusb_set_log_cb'
@@ -348,7 +360,9 @@ urllib.request.urlretrieve('https://raw.githubusercontent.com/AppImage/type2-run
 environment = dict(os.environ, ARCH='x86_64', APPIMAGE_EXTRACT_AND_RUN='1')
 run(str(tool), '--runtime-file', str(runtime), str(appdir), str(appimage), env=environment)
 source_archive = output / ('YARG-RemoteLibrary-' + commit[:8] + '-Corresponding-Source.tar.gz')
-with tarfile.open(source_archive, 'w:gz') as archive:
+# The enclosed sources are already compressed. Keep the gzip container
+# without spending another deflate pass on hundreds of MiB of archives.
+with tarfile.open(source_archive, 'w:gz', compresslevel=0) as archive:
     archive.add(source_root, arcname='corresponding-source')
 shutil.copy2(repo / 'scripts/AppImage/65-santroller-hidraw.rules', output)
 # Basenames allow verification after extracting the downloaded artifact.
