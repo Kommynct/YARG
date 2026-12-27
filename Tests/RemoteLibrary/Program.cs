@@ -509,22 +509,23 @@ send({type:'error',message:'unsupported'});
             {
                 WorkerProcess.ResolveExecutable("nice");
                 WorkerProcess.ResolveExecutable("taskset");
-                var foreground = await WorkerProcess.Run(Node, new[] { "-p", "require('node:os').getPriority()" },
-                    Root, null, null, Token, 10);
-                int foregroundPriority = int.Parse(foreground, CultureInfo.InvariantCulture);
+                // Niceness is per-thread on Linux. A different Node process may
+                // have been launched by a different thread or reprioritized by the desktop.
+                var stat = File.ReadAllText("/proc/thread-self/stat");
+                int inherited = int.Parse(stat.Substring(stat.LastIndexOf(')') + 2).Split(' ')[16], CultureInfo.InvariantCulture);
+                var priority = await WorkerProcess.Run("nice", Array.Empty<string>(), Root, null, null, Token, 10, background: true);
+                int backgroundPriority = int.Parse(priority, CultureInfo.InvariantCulture);
+                Check(backgroundPriority >= Math.Min(inherited + 12, 19),
+                    $"Linux worker reduces priority from its launching thread (nice {inherited} to {backgroundPriority})");
+
                 WorkerProcess.FrameBudget.SetGameplay(true);
                 try
                 {
-                var scheduling = await WorkerProcess.Run(Node, new[]
-                {
-                    "-e", "console.log(JSON.stringify([require('node:os').getPriority(),require('node:os').availableParallelism()]));"
-                }, Root, null, null, Token, 10, background: true, limitCpu: true);
-                var result = JArray.Parse(scheduling);
-                int backgroundPriority = (int)result[0];
-                int allowedCpus = (int)result[1];
-                // Linux nice adds to the inherited niceness and caps the result at 19.
-                Check(backgroundPriority >= Math.Min(foregroundPriority + 12, 19) && allowedCpus <= 4,
-                    $"Linux chart worker has reduced priority and a bounded gameplay CPU set (nice {foregroundPriority} to {backgroundPriority}, {allowedCpus} CPUs)");
+                    var scheduling = await WorkerProcess.Run(Node, new[] { "-p", "require('node:os').availableParallelism()" },
+                        Root, null, null, Token, 10, background: true, limitCpu: true);
+                    int allowedCpus = int.Parse(scheduling, CultureInfo.InvariantCulture);
+                    Check(allowedCpus is > 0 and <= 4,
+                        $"Linux chart worker has a bounded gameplay CPU set ({allowedCpus} CPUs)");
                 }
                 finally { WorkerProcess.FrameBudget.SetGameplay(false); }
             }
