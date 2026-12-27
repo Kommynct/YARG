@@ -97,6 +97,10 @@ shutil.copy2(repo / 'Assets/Art/UI/Icon_Stable.png', appdir / 'yarg.png')
 (appdir / 'yarg.desktop').write_text('[Desktop Entry]\nType=Application\nName=YARG Remote Library (Test)\nExec=YARG\nIcon=yarg\nCategories=Game;\nTerminal=false\n')
 run('desktop-file-validate', str(appdir / 'yarg.desktop'))
 lock = json.loads((repo / 'scripts/AppImage/tools.lock.json').read_text())
+provenance = dict(line.split("=", 1) for line in (repo / "vlc/BUILT_WITH").read_text().splitlines() if line and not line.startswith("#"))
+for name in ("libvlcsharp", "vlc-unity"):
+    if lock[name + "-source"]["version"] != provenance[name]:
+        raise SystemExit("Source archive revision does not match vlc/BUILT_WITH for " + name)
 node_archive = download(lock['node'], staging / 'node.tar.xz')
 node_root = libdir / 'node'
 node_root.mkdir()
