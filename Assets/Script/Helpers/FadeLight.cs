@@ -8,27 +8,27 @@ namespace YARG.Helpers
         [SerializeField]
         private float fadeOutRate = 2f;
 
-        private new Light light;
+        private Light lightComponent;
         private float startIntensity = 0f;
 
         private void Awake()
         {
-            light = GetComponent<Light>();
-            startIntensity = light.intensity;
-            light.intensity = 0f;
+            lightComponent = GetComponent<Light>();
+            startIntensity = lightComponent.intensity;
+            lightComponent.intensity = 0f;
         }
 
         private void Update()
         {
-            if (light.intensity > 0f)
+            if (lightComponent.intensity > 0f)
             {
-                light.intensity -= Time.deltaTime * fadeOutRate;
+                lightComponent.intensity -= Time.deltaTime * fadeOutRate;
             }
         }
 
         public void Play()
         {
-            light.intensity = startIntensity;
+            lightComponent.intensity = startIntensity;
         }
     }
 }
