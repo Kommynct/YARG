@@ -64,7 +64,8 @@ jobs:
       - name: Install packaging and Linux playback dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y ffmpeg libhidapi-hidraw0 libusb-1.0-0 libegl1 desktop-file-utils zstd python3
+          sudo apt-get install -y ffmpeg libhidapi-hidraw0 libusb-1.0-0 libegl1 desktop-file-utils zstd python3 \
+            g++ meson ninja-build pkg-config libgl-dev libegl-dev libx11-dev libgbm-dev libdrm-dev libvulkan-dev
           grep '^deb ' /etc/apt/sources.list | sed 's/^deb /deb-src /' | sudo tee /etc/apt/sources.list.d/yarg-sources.list > /dev/null
           sudo apt-get update
       - name: Download the actual pinned VLC 4 runtime

@@ -42,6 +42,33 @@ def is_elf(path):
         return False
 
 
+def build_vlc_renderer(archive, runtime, staging, plugin):
+    # The release plugin requires GLIBC_ABI_GNU2_TLS, missing on Ubuntu 22.04.
+    # Build the same source against the packaged SDK and the runner's glibc.
+    if not is_elf(plugin) or plugin.is_symlink():
+        raise RuntimeError('Expected a native Unity VLC renderer in the Linux player.')
+    source = staging / 'vlc-unity'
+    source.mkdir()
+    run('tar', '-xzf', archive, '--strip-components=1', '-C', source)
+
+    # This pkg-config file records the absolute prefix from the VLC build job.
+    pc = (runtime / 'lib/pkgconfig/libvlc.pc').read_text()
+    (source / 'libvlc.pc').write_text(re.sub(r'^prefix=.*$', lambda _: 'prefix=' + str(runtime),
+                                             pc, count=1, flags=re.MULTILINE))
+    env = dict(os.environ, PKG_CONFIG_PATH=str(source))
+    build = staging / 'vlc-unity-build'
+    install = staging / 'vlc-unity-install'
+    run('meson', 'setup', build, source, '--buildtype=release', '--prefix=/usr', '--libdir=lib',
+        '-Dfatal_warnings=false', '-Dwatermark=false', '-Dlinux_vulkan=enabled', '-Dstrip=true', env=env)
+    run('ninja', '-C', build, 'PluginSource/libVLCUnityPlugin.so', env=env)
+    run('meson', 'install', '-C', build, '--no-rebuild', '--destdir', install, env=env)
+    renderer = install / 'usr/lib/libVLCUnityPlugin.so'
+    dynamic = run('readelf', '-d', renderer, capture=True)
+    if not is_elf(renderer) or not re.search(r'\(RUNPATH\).*\[\$ORIGIN\]', dynamic):
+        raise RuntimeError('Expected the installed Linux VLC renderer with RUNPATH $ORIGIN.')
+    shutil.copy2(renderer, plugin)
+
+
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument('--player', required=True, type=pathlib.Path)
 parser.add_argument('--output', required=True, type=pathlib.Path)
@@ -89,6 +116,14 @@ shutil.copy2(repo / 'Assets/Art/UI/Icon_Stable.png', appdir / 'yarg.png')
 (appdir / 'yarg.desktop').write_text('[Desktop Entry]\nType=Application\nName=YARG Remote Library (Test)\nExec=YARG\nIcon=yarg\nCategories=Game;\nTerminal=false\n')
 run('desktop-file-validate', str(appdir / 'yarg.desktop'))
 lock = json.loads((repo / 'scripts/AppImage/tools.lock.json').read_text())
+provenance = dict(line.split('=', 1) for line in (repo / 'vlc/BUILT_WITH').read_text().splitlines()
+                  if line and not line.startswith('#'))
+if lock['vlc-unity-source']['version'] != provenance['vlc-unity']:
+    raise SystemExit('Renderer source revision does not match vlc/BUILT_WITH.')
+
+renderer_archive = download(lock['vlc-unity-source'], staging / 'vlc-unity-source.tar.gz')
+build_vlc_renderer(renderer_archive, vlc_runtime, staging, vlc_destination / 'libVLCUnityPlugin.so')
+
 node_archive = download(lock['node'], staging / 'node.tar.xz')
 node_root = libdir / 'node'
 node_root.mkdir()
@@ -300,7 +335,11 @@ exec ./YARG "$@"
 source_root = staging / 'corresponding-source'
 source_root.mkdir()
 for name in ['vlc-unity-source', 'libvlcsharp-source']:
-    source_file = download(lock[name], source_root / (name + '.tar.gz'))
+    source_file = source_root / (name + '.tar.gz')
+    if name == 'vlc-unity-source':
+        shutil.move(renderer_archive, source_file)
+    else:
+        download(lock[name], source_file)
     with tarfile.open(source_file) as archive:
         root_name = archive.getnames()[0].split('/')[0]
         license_member = archive.getmember(root_name + '/LICENSE')
