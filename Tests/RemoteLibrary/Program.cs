@@ -73,7 +73,7 @@ internal static class Program
         TestSearch();
         await TestSearchResponseBounds();
         await TestLinkedVideo();
-        await TestAuthenticationFailure();
+        await TestYouTubeRejections();
         await TestPreviewFallback();
         await TestSharedPreviewCancellation();
         var settings = CreatePlugin();
@@ -751,28 +751,102 @@ send({type:'error',message:'unsupported'});
         }
     }
 
-    private static async Task TestAuthenticationFailure()
+    private static async Task TestYouTubeRejections()
     {
-        if (OperatingSystem.IsWindows()) return; // The downloader fixture uses a POSIX shell and executable bits.
-
-        // Recorded failure from actual GitHub-hosted Crab Rave acquisition.
-        // This tests error handling, not successful media acquisition.
-        var downloader = Path.Combine(Root, "authentication-required");
-        File.WriteAllText(downloader, "#!/bin/sh\nprintf '%s\\n' 'ERROR: [youtube] LDU_Txk06tM: Sign in to confirm you are not a bot.' >&2\nexit 1\n");
-        File.SetUnixFileMode(downloader, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        if (OperatingSystem.IsWindows()) return;
+        var root = Directory.CreateDirectory(Path.Combine(Root, "youtube-rejections")).FullName;
+        var downloader = Path.Combine(root, "downloader");
+        var attempts = Path.Combine(root, "requests");
+        var track = new RemoteTrack { VideoId = "abcdefghijk", Title = "Fixture" };
         var settings = new RemoteLibrarySettings { YtDlpPath = downloader, NodePath = Node, DownloadPermissionConfirmed = true };
+        const string challenge = "echo 'ERROR: [youtube] Sign in to confirm you are not a bot.' >&2\nexit 1\n";
+        const string limited = "echo 'WARNING: [youtube] Unable to download webpage: HTTP Error 429: Too Many Requests' >&2\n" + challenge;
+        void Fixture(string script)
+        {
+            File.Delete(attempts);
+            File.WriteAllText(downloader, "#!/bin/sh\n" +
+                "echo started >> requests\n" +
+                "case \" $* \" in *' --no-warnings '*|*' --cookies '*|*' --cookies-from-browser '*) exit 9;; esac\n" +
+                "case \"$*\" in *'watch?v=abcdefghijk') ;; *) exit 8;; esac\n" + script);
+            File.SetUnixFileMode(downloader, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        }
+        int Requests() => File.ReadAllLines(attempts).Length;
+        TimeSpan elapsed = TimeSpan.Zero;
+        YouTubeBackoff Clock() => new YouTubeBackoff(() => elapsed, (wait, token) =>
+        {
+            token.ThrowIfCancellationRequested();
+            elapsed += wait;
+            return Task.CompletedTask;
+        });
+        async Task ExpectError(Func<Task> run, string part)
+        {
+            try { await run(); throw new Exception("Expected YouTube failure: " + part); }
+            catch (InvalidOperationException ex)
+            {
+                Check(ex.Message.Contains(part) && !ex.Message.Contains("cookies") && !ex.Message.Contains("://"),
+                    "YouTube rejection distinguishes " + part + " without leaking downloader output");
+            }
+        }
+
+        Fixture(challenge);
+        var media = new AuthorizedVideoAcquisition(settings, Clock());
+        await ExpectError(() => media.Acquire(track, root, null, Token), "verification");
+        await ExpectError(() => media.WarmPreview(track, root, Token), "paused");
+        Check(Requests() == 1 && elapsed == TimeSpan.Zero, "bot check stops requests without an automatic retry");
+        Fixture("echo 'ERROR: [youtube] Sign in to confirm your age' >&2\nexit 1\n");
+        media = new AuthorizedVideoAcquisition(settings, Clock());
+        await ExpectError(() => media.Acquire(track, root, null, Token), "sign-in");
+        Check(Requests() == 1 && elapsed == TimeSpan.Zero, "access restriction has no automatic retry");
+
+        Fixture(limited);
+        media = new AuthorizedVideoAcquisition(settings, Clock());
+        await ExpectError(() => media.Acquire(track, root, null, Token), "HTTP 429");
+        Check(Requests() == 2 && elapsed == TimeSpan.FromMinutes(2) && !File.Exists(Path.Combine(root, "source.mkv")),
+            "HTTP 429 warning before a bot prompt gets exactly one delayed retry and no package");
+        using var stopped = new CancellationTokenSource();
         try
         {
-            await new AuthorizedVideoAcquisition(settings).Acquire(new RemoteTrack { VideoId = "LDU_Txk06tM", Title = "Crab Rave" }, Root, null, Token);
-            throw new Exception("Authentication-required acquisition unexpectedly succeeded.");
+            await media.Acquire(track, root, (message, _) => stopped.Cancel(), stopped.Token);
+            throw new Exception("Cancelled rate limit wait completed");
         }
-        catch (InvalidOperationException ex)
+        catch (OperationCanceledException)
         {
-            Check(ex.InnerException is IOException && ex.Message.Contains("Optional YouTube authentication file"),
-                "actual YouTube authentication rejection provides native recovery instructions");
-            Check(!File.Exists(Path.Combine(Root, "source.mkv")), "authentication failure does not create a completed media file");
+            Check(Requests() == 2, "cancelling the shared cooldown starts no downloader");
         }
+
+        elapsed = TimeSpan.Zero;
+        Fixture("echo 'yarg-download|none|opus|7|100|NA'\n" + limited);
+        media = new AuthorizedVideoAcquisition(settings, Clock());
+        await ExpectError(() => media.Acquire(track, root, null, Token), "HTTP 429");
+        Check(Requests() == 1 && elapsed == TimeSpan.Zero, "no blind restart after a transfer begins");
+
+        elapsed = TimeSpan.Zero;
+        Fixture("if [ -f seen ]; then\n" +
+            "  case \" $* \" in *' --concurrent-fragments 1 '*) ;; *) exit 7;; esac\n" +
+            "  echo media >source.mkv; echo abcdefghijk; exit 0; fi\n" +
+            "touch seen\necho 'Retry-After: 150' >&2\n" + limited);
+        var backoff = Clock();
+        media = new AuthorizedVideoAcquisition(settings, backoff);
+        await ExpectError(() => media.WarmPreview(track, root, Token), "HTTP 429");
+        await ExpectError(() => media.StreamPreview(track, root, (_, _) => {}, Token), "paused");
+        Check(Requests() == 1, "blocked previews skip the fallback and further stream lookups");
+        var messages = new List<string>();
+        var path = await media.Acquire(track, root, (message, _) => messages.Add(message), Token);
+        Check(Requests() == 2 && elapsed == TimeSpan.FromSeconds(150) && messages[0].Contains("150s") &&
+            File.ReadAllText(path).Trim() == "media", "import honors the preview's Retry-After and preserves the selected identity");
+        await backoff.WaitForDownload(null, Token);
+        Check(elapsed == TimeSpan.FromSeconds(155), "queued imports restart separately after rate limiting");
+        await media.Acquire(track, root, null, Token);
+        Check(Requests() == 2 && elapsed == TimeSpan.FromSeconds(155), "cached original can be reused while remote requests are paused");
+
+        var retry = Directory.CreateDirectory(Path.Combine(root, "retry")).FullName;
+        elapsed = TimeSpan.Zero;
+        media = new AuthorizedVideoAcquisition(settings, Clock());
+        path = await media.Acquire(track, retry, null, Token);
+        Check(elapsed == TimeSpan.FromSeconds(150) && File.ReadAllLines(Path.Combine(retry, "requests")).Length == 2 &&
+            File.ReadAllText(path).Trim() == "media", "fresh download automatically recovers once after a temporary 429");
     }
+
     private static async Task TestPreviewFallback()
     {
         if (!OperatingSystem.IsLinux()) return;

@@ -10,9 +10,9 @@
     "sha256": "617aa77314d57c8b8e4fae9c3f0b35af7b30d5529cb69e98f64f92510ed98a46"
   },
   "yt-dlp": {
-    "version": "2026.11.23",
-    "url": "https://github.com/yt-dlp/yt-dlp/releases/download/2026.11.23/yt-dlp",
-    "sha256": "e8665ed64d6b9172773e812f891fb707a0cb1ee8d9ef4fc1acb00cabee4c5256"
+    "version": "2026.12.12",
+    "url": "https://github.com/yt-dlp/yt-dlp/releases/download/2026.12.12/yt-dlp",
+    "sha256": "64dc23fcd1838b1c085d20b4e60c63add7d8847f93348f58f28dc91ddf9a07cf"
   },
   "node": {
     "version": "24.12.0",

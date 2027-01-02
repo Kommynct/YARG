@@ -1731,6 +1731,12 @@ namespace YARG.RemoteLibrary
                             job.ResumeOnOpen = false;
                         }
                     }
+                    else if (job.Stage == ImportStage.Failed &&
+                        job.Error?.StartsWith("YouTube requires authentication for this download.", StringComparison.Ordinal) == true)
+                    {
+                        // Older versions discarded the HTTP status. Don't infer a cause or start a new request.
+                        job.Error = "YouTube declined the previous request. Choose Retry to check this video again.";
+                    }
                     else if (job.ResumeOnOpen) { job.Stage = ImportStage.Interrupted; job.Error = ""; }
                     else if (IsActive(job.Stage) || job.Stage == ImportStage.Queued || job.Stage == ImportStage.Completed)
                     { job.Stage = ImportStage.Interrupted; job.Error = "Interrupted import: retry to resume download and restart generation."; }

@@ -14,6 +14,95 @@ namespace YARG.RemoteLibrary
         Task<string> Acquire(RemoteTrack track, string workspace, Action<string, double> progress, CancellationToken token, int maxHeight = 0);
     }
 
+    // Previews and imports share one instance. Keep normal downloads parallel,
+    // but stagger their restarts after YouTube asks us to slow down.
+    internal sealed class YouTubeBackoff
+    {
+        private readonly object _gate = new();
+        private readonly Func<TimeSpan> _now;
+        private readonly Func<TimeSpan, CancellationToken, Task> _delay;
+        private TimeSpan _resume, _previewResume;
+        private int _waitMinutes;
+
+        internal YouTubeBackoff(Func<TimeSpan> now = null, Func<TimeSpan, CancellationToken, Task> delay = null)
+        {
+            var clock = System.Diagnostics.Stopwatch.StartNew();
+            _now = now ?? (() => clock.Elapsed);
+            _delay = delay ?? Task.Delay;
+        }
+
+        internal bool PreviewsPaused { get { lock (_gate) return _now() < _previewResume; } }
+
+        internal static bool IsLimited(string error) =>
+            error.IndexOf("HTTP Error 429", StringComparison.OrdinalIgnoreCase) >= 0 ||
+            error.IndexOf("429 Too Many Requests", StringComparison.OrdinalIgnoreCase) >= 0 ||
+            error.IndexOf("429: Too Many Requests", StringComparison.OrdinalIgnoreCase) >= 0;
+
+        internal static bool IsChallenge(string error) =>
+            error.IndexOf("not a bot", StringComparison.OrdinalIgnoreCase) >= 0 ||
+            error.IndexOf("confirm you're human", StringComparison.OrdinalIgnoreCase) >= 0;
+
+        internal void PausePreviews()
+        {
+            lock (_gate) _previewResume = Later(_previewResume, _now() + TimeSpan.FromMinutes(5));
+        }
+
+        private static TimeSpan Later(TimeSpan a, TimeSpan b) => a > b ? a : b;
+
+        internal void Limited(string error)
+        {
+            var requested = TimeSpan.Zero;
+            foreach (var line in error.Split('\n'))
+            {
+                var header = line.IndexOf("Retry-After:", StringComparison.OrdinalIgnoreCase);
+                if (header < 0) continue;
+                string value = line.Substring(header + "Retry-After:".Length).Trim();
+                if (int.TryParse(value, NumberStyles.None, CultureInfo.InvariantCulture, out var seconds))
+                    requested = Later(requested, TimeSpan.FromSeconds(seconds));
+                else if (DateTimeOffset.TryParseExact(value, "r", CultureInfo.InvariantCulture,
+                    DateTimeStyles.AssumeUniversal, out var until))
+                    requested = Later(requested, until - DateTimeOffset.UtcNow);
+            }
+            lock (_gate)
+            {
+                var now = _now();
+                if (now >= _previewResume) _waitMinutes = 0;
+                // Concurrent failures in the same window count as a single incident.
+                if (now >= _resume - TimeSpan.FromSeconds(5))
+                    _waitMinutes = Math.Clamp(2 * _waitMinutes, 2, 16);
+                var wait = TimeSpan.FromMinutes(_waitMinutes);
+                _resume = Later(_resume, now + Later(wait, requested));
+                _previewResume = Later(_previewResume, _resume + TimeSpan.FromMinutes(1));
+            }
+        }
+
+        internal async Task WaitForDownload(Action<string, double> progress, CancellationToken token)
+        {
+            while (true)
+            {
+                token.ThrowIfCancellationRequested();
+                TimeSpan remaining;
+                lock (_gate)
+                {
+                    var now = _now();
+                    remaining = _resume - now;
+                    if (remaining <= TimeSpan.Zero)
+                    {
+                        if (now >= _previewResume) _waitMinutes = 0;
+                        if (_waitMinutes > 0) _resume = now + TimeSpan.FromSeconds(5);
+                        return;
+                    }
+                }
+                if (remaining > TimeSpan.FromMinutes(10)) throw new InvalidOperationException(LimitMessage);
+                progress?.Invoke("YouTube rate limit · retry in " + (int)Math.Ceiling(remaining.TotalSeconds) + "s", 0);
+                await _delay(remaining > TimeSpan.FromSeconds(5) ? TimeSpan.FromSeconds(5) : remaining, token);
+            }
+        }
+
+        internal const string LimitMessage = "YouTube is limiting requests (HTTP 429). Previews are paused. " +
+            "Wait before choosing Retry in Downloads. The selected video has not changed.";
+    }
+
     public sealed class AuthorizedVideoAcquisition : IMediaAcquisition
     {
         public const int PreviewSampleRate = 44100;
@@ -21,7 +110,15 @@ namespace YARG.RemoteLibrary
         private const int PreviewSeconds = 12;
         internal const string Merging = "Combining audio and video";
         private readonly RemoteLibrarySettings _settings;
-        public AuthorizedVideoAcquisition(RemoteLibrarySettings settings) { _settings = settings; }
+        private readonly YouTubeBackoff _backoff;
+        public AuthorizedVideoAcquisition(RemoteLibrarySettings settings) : this(settings, new YouTubeBackoff()) { }
+        internal AuthorizedVideoAcquisition(RemoteLibrarySettings settings, YouTubeBackoff backoff)
+        {
+            _settings = settings;
+            _backoff = backoff;
+        }
+
+        internal bool RemotePreviewsPaused => _backoff.PreviewsPaused;
 
         private const int PreviewCacheCapacity = 64;
         private readonly object _previewResolverGate = new();
@@ -116,6 +213,7 @@ namespace YARG.RemoteLibrary
                     if (_previewUrls.TryGetValue(key, out var cached) && ReferenceEquals(cached.Url, url))
                         _previewUrls.Remove(key);
                 }
+                if (ex is IOException) CheckPreviewRejection(ex.Message);
                 // FFmpeg can include the signed media URL in its error output.
                 throw new IOException("The preview audio stream could not be opened or decoded.");
             }
@@ -137,6 +235,7 @@ namespace YARG.RemoteLibrary
         {
             var key = (track.VideoId, fast);
             token.ThrowIfCancellationRequested();
+            if (_backoff.PreviewsPaused) throw new InvalidOperationException("YouTube previews are paused. Try again later.");
 
             PreviewLookup lookup;
             lock (_previewResolverGate)
@@ -213,11 +312,32 @@ namespace YARG.RemoteLibrary
             _previewUrls[key] = (url, DateTime.UtcNow.AddMinutes(5));
         }
 
+        private void CheckPreviewRejection(string error)
+        {
+            // InvalidOperationException prevents an immediate second lookup via the fallback.
+            if (YouTubeBackoff.IsLimited(error))
+            {
+                _backoff.Limited(error);
+                throw new InvalidOperationException(YouTubeBackoff.LimitMessage);
+            }
+            if (YouTubeBackoff.IsChallenge(error))
+            {
+                _backoff.PausePreviews();
+                throw new InvalidOperationException("YouTube requested verification. Previews are paused.");
+            }
+            if (NeedsSignIn(error)) throw new InvalidOperationException("YouTube restricted this preview.");
+        }
+
+        private static bool NeedsSignIn(string error) =>
+            error.IndexOf("Sign in to confirm", StringComparison.OrdinalIgnoreCase) >= 0 ||
+            error.IndexOf("Sign in to verify", StringComparison.OrdinalIgnoreCase) >= 0 ||
+            error.IndexOf("Sign in if", StringComparison.OrdinalIgnoreCase) >= 0;
+
         private async Task<Uri> FetchPreviewUrl(RemoteTrack track, string directory, bool fast, CancellationToken token)
         {
             var arguments = new List<string>
             {
-                "--ignore-config", "--no-playlist", "--no-warnings", "--skip-download", "--socket-timeout", "8",
+                "--ignore-config", "--no-playlist", "--skip-download", "--socket-timeout", "8",
                 "--retries", "0", "--format", "bestaudio[protocol=https]",
                 "--js-runtimes", "node:" + _settings.NodePath, "--print", "%(id)s %(url)s"
             };
@@ -236,8 +356,9 @@ namespace YARG.RemoteLibrary
                 output = await WorkerProcess.Run(_settings.YtDlpPath, arguments, directory, null, null, token, fast ? 6 : 20,
                     background: true, limitCpu: true, mediaWorker: true);
             }
-            catch (IOException)
+            catch (IOException ex)
             {
+                CheckPreviewRejection(ex.Message);
                 throw new IOException("YouTube did not provide an audio stream for this preview.");
             }
             var parts = output.Trim().Split(new[] { ' ' }, 2);
@@ -294,7 +415,7 @@ namespace YARG.RemoteLibrary
             string resolvedId = null;
             var arguments = new List<string>
             {
-                "--ignore-config", "--no-playlist", "--progress", "--newline", "--no-warnings", "--no-simulate",
+                "--ignore-config", "--no-playlist", "--progress", "--newline", "--no-simulate",
                 "--progress-delta", "0.25",
                 "--progress-template", "download:yarg-download|%(info.vcodec)s|%(info.acodec)s|%(progress.downloaded_bytes)s|%(progress.total_bytes)s|%(progress.total_bytes_estimate)s" +
                     "|%(progress.status)s|%(info.id)s|%(info.format_id)s|%(info.ext)s",
@@ -311,38 +432,66 @@ namespace YARG.RemoteLibrary
             };
             AddCookies(arguments);
             arguments.Add("--"); arguments.Add("https://www.youtube.com/watch?v=" + track.VideoId);
-            try
+            for (int attempt = 0; ; attempt++)
             {
-                var tracker = new DownloadProgress();
-                bool announced = false;
-                void ReadProgress(string line)
+                await _backoff.WaitForDownload(progress, token);
+                // During recovery, keep the same streams but reduce parallel requests.
+                if (_backoff.PreviewsPaused) arguments[arguments.IndexOf("--concurrent-fragments") + 1] = "1";
+                resolvedId = null;
+                bool started = false;
+                try
                 {
-                    if (!TryReadDownloadProgress(line, out var detail, out var fraction)) return;
-                    // yt-dlp can report on both stdout and stderr concurrently.
-                    lock (tracker)
+                    var tracker = new DownloadProgress();
+                    bool announced = false;
+                    void ReadProgress(string line)
                     {
-                        if (!announced && audioAvailable != null && TryAudioFile(line, track.VideoId, out var file))
+                        if (!TryReadDownloadProgress(line, out var detail, out var fraction)) return;
+                        // yt-dlp can report on both stdout and stderr concurrently.
+                        lock (tracker)
                         {
-                            announced = true;
-                            audioAvailable(SafePath.Child(workspace, file));
+                            started = true;
+                            if (!announced && audioAvailable != null && TryAudioFile(line, track.VideoId, out var file))
+                            {
+                                announced = true;
+                                audioAvailable(SafePath.Child(workspace, file));
+                            }
+                            double estimate = tracker.Update(detail, fraction);
+                            progress?.Invoke(detail == Merging ? detail : "Downloading " + detail.ToLowerInvariant(), estimate);
                         }
-                        double estimate = tracker.Update(detail, fraction);
-                        progress?.Invoke(detail == Merging ? detail : "Downloading " + detail.ToLowerInvariant(), estimate);
                     }
+                    await WorkerProcess.Run(_settings.YtDlpPath, arguments,
+                        workspace, null, line =>
+                        {
+                            if (line.Trim() == track.VideoId) resolvedId = track.VideoId;
+                            ReadProgress(line);
+                        }, token, 3600, background: true, limitCpu: true, onErrorLine: ReadProgress, mediaWorker: true);
                 }
-                await WorkerProcess.Run(_settings.YtDlpPath, arguments,
-                    workspace, null, line =>
+                catch (IOException ex)
+                {
+                    // yt-dlp often reports the actual HTTP 429 as a warning before
+                    // a generic bot check. Keep warnings for classification only.
+                    if (NeedsSignIn(ex.Message) && !YouTubeBackoff.IsChallenge(ex.Message))
+                        throw new InvalidOperationException("YouTube asked for sign-in to verify access to this video. " +
+                            "Check its availability on YouTube before retrying.");
+                    if (YouTubeBackoff.IsLimited(ex.Message))
                     {
-                        if (line.Trim() == track.VideoId) resolvedId = track.VideoId;
-                        ReadProgress(line);
-                    }, token, 3600, background: true, limitCpu: true, onErrorLine: ReadProgress, mediaWorker: true);
-            }
-            catch (IOException ex) when (ex.Message.IndexOf("Sign in to confirm", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                ex.Message.IndexOf("Sign in to verify", StringComparison.OrdinalIgnoreCase) >= 0)
-            {
-                throw new InvalidOperationException("YouTube requires authentication for this download. " +
-                    "Open Chart plugins and import settings, configure Optional YouTube authentication file with " +
-                    "an authorized Netscape cookie export, then retry this import. The selected video was not replaced.", ex);
+                        _backoff.Limited(ex.Message);
+                        if (!started && attempt == 0 && !File.Exists(source)) continue;
+                        throw new InvalidOperationException(YouTubeBackoff.LimitMessage);
+                    }
+                    if (YouTubeBackoff.IsChallenge(ex.Message))
+                    {
+                        _backoff.PausePreviews();
+                        throw new InvalidOperationException("YouTube requested verification for this connection. " +
+                            "Previews are paused. Try the same video later from Downloads.");
+                    }
+                    // Do not persist signed media URLs or the warning stream in the job journal.
+                    var message = ex.Message.Split('\n').LastOrDefault(line => line.StartsWith("ERROR:", StringComparison.Ordinal));
+                    if (message == null && !ex.Message.Contains("WARNING:")) message = ex.Message;
+                    throw new IOException(message == null || message.Contains("://") ?
+                        "The downloader could not retrieve the selected video. Check its availability and retry." : message.Trim());
+                }
+                break;
             }
             if (resolvedId != track.VideoId) throw new InvalidDataException("Acquired media identity was not confirmed by yt-dlp.");
             if (!File.Exists(source) || new FileInfo(source).Length == 0)

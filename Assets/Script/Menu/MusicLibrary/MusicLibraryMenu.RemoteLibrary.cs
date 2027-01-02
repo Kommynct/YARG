@@ -74,7 +74,6 @@ namespace YARG.Menu.MusicLibrary
         private long _remoteArtworkClock;
         private RemoteLibraryRuntime _remote;
         private CancellationTokenSource _remotePreview;
-        private CancellationTokenSource _remotePreviewWarmup;
         private string _remotePreviewTrack;
         private string _remotePreviewSuppressed;
         private bool _remotePreviewPlaying, _remotePreviewFailed;
@@ -245,7 +244,6 @@ namespace YARG.Menu.MusicLibrary
             if (query != _remoteQuery || force && !RemoteSearching && _remoteTracks.Count == 0)
             {
                 StopRemotePreview();
-                _remotePreviewWarmup?.Cancel();
                 _lastRemotePreviewSelection = null;
                 if (query != _remoteQuery && _remoteQueueView)
                 {
@@ -432,7 +430,7 @@ namespace YARG.Menu.MusicLibrary
             if (cancellable) status = job.DiscardOnCancel ? "Cancelling…" : status + " · Cancel";
             if (job?.ShowsProgress == true) status = $"~{job.OverallPercent}% · {status}";
             if (job == null && _remotePreviewFailed && _remotePreviewSuppressed == track.Identity)
-                status = "Preview unavailable · Retry";
+                status = _remote.Media.RemotePreviewsPaused ? "YouTube previews paused" : "Preview unavailable · Retry";
             var duration = track.DurationSeconds > 0 ? TimeSpan.FromSeconds(track.DurationSeconds).ToString(@"m\:ss") : "";
             string metadata = string.IsNullOrWhiteSpace(track.Artist) ? "" : track.Artist;
             if (!string.IsNullOrWhiteSpace(track.Album) && track.Album != track.Artist)
@@ -519,30 +517,6 @@ namespace YARG.Menu.MusicLibrary
             var cancellation = _remotePreview = new CancellationTokenSource();
             RemoteChanged();
             PlayRemotePreview(track, job, delay, cancellation).Forget();
-            if (_remotePreviewWarmup == null && !_remoteQueueView)
-            {
-                for (int i = SelectedIndex + 1; i < ViewList.Count; i++)
-                {
-                    if (ViewList[i] is not RemoteLibraryViewType { Track: not null, Job: null } row) continue;
-                    WarmRemotePreview(row.Track).Forget();
-                    break;
-                }
-            }
-        }
-
-        private async UniTaskVoid WarmRemotePreview(RemoteTrack track)
-        {
-            var warmup = _remotePreviewWarmup = new CancellationTokenSource();
-            try
-            {
-                await _remote.Media.WarmPreview(track, PathHelper.PersistentDataPath, warmup.Token);
-            }
-            catch (Exception) { /* A selected result still has its own playback error handling. */ }
-            finally
-            {
-                if (_remotePreviewWarmup == warmup) _remotePreviewWarmup = null;
-                warmup.Dispose();
-            }
         }
 
         private async UniTaskVoid PlayRemotePreview(RemoteTrack track, ImportJob job, bool delay, CancellationTokenSource cancellation)
@@ -550,7 +524,15 @@ namespace YARG.Menu.MusicLibrary
             var token = cancellation.Token;
             try
             {
-                if (delay) await UniTask.Delay(175, ignoreTimeScale: true, cancellationToken: token);
+                if (delay)
+                {
+                    // Only look up a settled selection. In particular, highlighting a failed
+                    // import to retry it must not make another request before the retry.
+                    bool local = job?.Stage == ImportStage.Completed || _remote.Settings.LocalVideos.ContainsKey(track.Identity);
+                    if (!local && job != null) return;
+                    await UniTask.Delay(local ? 175 : 400, ignoreTimeScale: true, cancellationToken: token);
+                    if (!local && _remote.Queue.ActiveJobs != 0) return;
+                }
                 if (!_remote.Queue.CanPreview(track)) return;
                 var song = job?.Stage == ImportStage.Completed
                     ? FindRemoteSong(job.SongDirectory) : null;
@@ -646,7 +628,6 @@ namespace YARG.Menu.MusicLibrary
             StopRemotePreview();
             _remoteSource = false;
             _searchField.RemoteMode = false;
-            _remotePreviewWarmup?.Cancel();
             _remotePlaybackView = null;
             _remoteQueueView = false;
             _needsNavigationSchemeRefresh = true;
@@ -1292,7 +1273,6 @@ namespace YARG.Menu.MusicLibrary
         private void DisableRemoteLibrary()
         {
             StopRemotePreview();
-            _remotePreviewWarmup?.Cancel();
             _remoteSearchCancellation?.Cancel();
             _remoteArtworkCancellation?.Cancel();
             if (_remote != null)

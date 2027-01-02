@@ -11,6 +11,14 @@ This branch extends YARG's existing Music Library list and search field. It is n
 
 The optional `LocalVideos` setting maps `youtube-music:<exactVideoId>` to an authorized local original video. This is an alternate acquisition implementation and the deterministic Linux integration-test path, not a title search or video replacement. Both audio and video must be present. FFmpeg derives gameplay audio and silent video from that same source.
 
+## When YouTube limits requests
+
+Automatic previews wait 400 ms for the selection to settle. YARG skips unselected rows, failed imports and automatic remote previews while an import is active. A manual preview can still start immediately under normal conditions.
+
+If the downloader reports **HTTP 429**, YouTube is limiting requests. YARG pauses remote previews and shows a countdown in Downloads. If the transfer has not started, YARG can retry the same selection once after two minutes or a longer reported Retry-After interval. Queued downloads restart at least five seconds apart with one fragment at a time during recovery. Further limits increase the delay. A wait longer than ten minutes returns control to the player. Choose **Retry** later. Cached originals and local videos do not need to wait.
+
+A verification challenge alone stops the request. A video-specific sign-in requirement is reported separately. YARG does not read browser sessions automatically or substitute another upload. A new release cannot lift a limit imposed by YouTube.
+
 ## Storage and control
 
 Defaults below YARG's persistent data:
