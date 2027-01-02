@@ -61,6 +61,7 @@ namespace YARG.Menu.MusicLibrary
         private int _remoteDirty;
         private bool _remoteArtworkDirty;
         private float _remoteRegistrationRetryAt;
+        private int _remoteRegistrationRevision;
         private CancellationTokenSource _remoteSearchCancellation;
         private bool RemoteSearching => _remoteSearchCancellation is { IsCancellationRequested: false };
         private readonly List<RemoteTrack> _remoteTracks = new List<RemoteTrack>();
@@ -1197,8 +1198,13 @@ namespace YARG.Menu.MusicLibrary
             UpdateRemoteSelectionPreview();
             if (_remoteSource && !_remoteQueueView && !RemoteSearching && !_remotePageFailed && CurrentSelection is RemoteLibraryViewType row && row.StableId == "Remote:more")
                 SearchRemote(true).Forget();
-            if (!_remoteRegistering && _remote.Queue.Recovery.IsCompleted && Time.unscaledTime >= _remoteRegistrationRetryAt)
+            // A newly published package can register on the next frame. Keep the
+            // periodic check for recovered jobs and the retry delay after a failed scan.
+            int revision = _remote.Queue.RegistrationRevision;
+            if (!_remoteRegistering && _remote.Queue.Recovery.IsCompleted &&
+                (revision != _remoteRegistrationRevision || Time.unscaledTime >= _remoteRegistrationRetryAt))
             {
+                _remoteRegistrationRevision = revision;
                 _remoteRegistrationRetryAt = Time.unscaledTime + 1f;
                 var waiting = _remote.Queue.PendingRegistration();
                 if (waiting.Length > 0)

@@ -85,6 +85,7 @@ internal static class Program
         await TestLocalFretformerIntegration(settings);
         await TestCompatiblePluginUpgrade(settings);
         await TestImportCheckpoints(settings);
+        await TestDownloadOverlap(settings);
         await TestParallelAcquisition(settings);
         await TestPauseAndResumeImports(settings);
         await TestGpuSwitch(settings);
@@ -1225,6 +1226,97 @@ send({type:'error',message:'unsupported'});
         queue.MarkRegistered(job.Id);
     }
 
+    private static async Task TestDownloadOverlap(RemoteLibrarySettings settings)
+    {
+        const string line = "yarg-download|none|opus|123|123|NA|finished|abcdefghijk|251|webm";
+        Check(AuthorizedVideoAcquisition.TryAudioFile(line, "abcdefghijk", out var file) && file == "source.f251.webm" &&
+            AuthorizedVideoAcquisition.TryReadDownloadProgress(line, out var detail, out var fraction) && detail == "Audio" && fraction == 1,
+            "finished split audio is tied to the selected video and regular progress");
+        Check(new[] { line.Replace("finished", "downloading"), line.Replace("251", "../escape"), line.Replace("webm", "mkv"),
+            line.Replace("abcdefghijk", "wrongsource"), line.Replace("none", "vp9"), line + "|untrusted" }
+            .All(value => !AuthorizedVideoAcquisition.TryAudioFile(value, "abcdefghijk", out _)),
+            "partial, wrong-ID, mixed and unsafe progress records cannot start charting");
+        if (OperatingSystem.IsWindows() || Environment.ProcessorCount < 4) return;
+
+        var root = Directory.CreateDirectory(Path.Combine(Root, "early-download")).FullName;
+        var isolated = new RemoteLibrarySettings { PluginRoot = Path.Combine(root, "plugins"), ModelRoot = root,
+            StorageRoot = Path.Combine(root, "jobs"), NodePath = Node, DownloadPermissionConfirmed = true,
+            YtDlpPath = Path.Combine(root, "downloader") };
+        var folder = Directory.CreateDirectory(Path.Combine(isolated.PluginRoot, "fixture")).FullName;
+        var fixture = new ChartPlugins(settings).Discover().Single();
+        var worker = File.ReadAllText(Path.Combine(fixture.Directory, "worker.cjs"));
+        fixture.Id = isolated.Generation.PluginId;
+        fixture.SupportsInlineModelSetup = true;
+        fixture.SupportsEarlyAudioGeneration = true;
+        isolated.Generation.ModelId = fixture.Models[0].Id;
+        isolated.Generation.Device = "cpu";
+        File.WriteAllText(Path.Combine(folder, "plugin.json"), JsonConvert.SerializeObject(fixture));
+        File.WriteAllText(Path.Combine(folder, "worker.cjs"), worker.Replace("if(r.method==='generate'){", @"if(r.method==='generate'){
+const name=path.basename(p.outputDirectory);
+fs.appendFileSync(path.join(p.modelRoot,p.track.VideoId),name+' ');
+if(p.track.VideoId==='cancelrun01'&&name==='early'){setInterval(()=>{},1000);return;}
+if(p.track.VideoId==='failchart01'&&name==='early'){process.exit(1);}"));
+        var plugins = new ChartPlugins(isolated);
+        plugins.SetTrust(plugins.Discover().Single(), true);
+
+        await WorkerProcess.Run("ffmpeg", new[] { "-nostdin", "-v", "error", "-y", "-i", Path.Combine(Root, "original.mkv"),
+            "-map", "0:a:0", "-c:a", "copy", "audio.webm" }, root, null, null, Token, 30);
+        await WorkerProcess.Run("ffmpeg", new[] { "-nostdin", "-v", "error", "-y", "-i", "audio.webm", "-i", Path.Combine(Root, "original.mkv"),
+            "-map", "0:a:0", "-map", "1:v:0", "-c", "copy", "merged.mkv" }, root, null, null, Token, 30);
+        await WorkerProcess.Run("ffmpeg", new[] { "-nostdin", "-v", "error", "-y", "-itsoffset", "0.5", "-i", "audio.webm",
+            "-i", Path.Combine(Root, "original.mkv"), "-map", "0:a:0", "-map", "1:v:0", "-c", "copy", "shifted.mkv" }, root, null, null, Token, 30);
+        File.WriteAllText(isolated.YtDlpPath, @"#!/usr/bin/env node
+const fs=require('fs'),path=require('path'),args=process.argv.slice(2);
+const id=args[args.length-1].slice(-11),dir=__dirname;
+if(!args[args.indexOf('--format')+1].startsWith('bestaudio+bestvideo[') ||
+   args[args.indexOf('--concurrent-fragments')+1]!=='8'||!args.includes('--abort-on-unavailable-fragments'))process.exit(2);
+fs.copyFileSync(path.join(dir,'audio.webm'),'source.f251.webm');
+console.log('yarg-download|none|vorbis|123|123|NA|finished|'+id+'|251|webm');
+let tries=0;
+const poll=setInterval(()=>{
+ if(++tries>500)process.exit(3);
+ if(!fs.existsSync(path.join(dir,id))||id==='cancelrun01')return;
+ clearInterval(poll);
+ fs.copyFileSync(path.join(dir,id==='shiftedid01'?'shifted.mkv':'merged.mkv'),'source.mkv');
+ console.log(id==='wronglast01'?'otherid0001':id);
+},25);
+");
+        File.SetUnixFileMode(isolated.YtDlpPath, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        var queue = new SongImportQueue(isolated, plugins, new AuthorizedVideoAcquisition(isolated), RemoteLibraryRuntime.ValidateChart);
+        await queue.Recovery;
+        string reference = null;
+        foreach (var id in new[] { "matching001", "shiftedid01", "failchart01", "wronglast01", "cancelrun01" })
+        {
+            var track = new RemoteTrack { VideoId = id, Title = id };
+            int revision = queue.RegistrationRevision;
+            var job = queue.Enqueue(track);
+            var trace = Path.Combine(root, id);
+            if (id == "cancelrun01")
+            {
+                await WaitForCondition(() => File.Exists(trace));
+                queue.Cancel(job.Id);
+            }
+            await WaitForCondition(() => queue.ActiveJobs == 0);
+            var saved = queue.FindByTrack(track);
+            var path = Path.Combine(isolated.StorageRoot, "Jobs", job.Id, "early");
+            Check(!Directory.Exists(path), "speculative worker releases staging files for " + id);
+            if (id is "wronglast01" or "cancelrun01")
+            {
+                Check(saved.Stage == (id == "wronglast01" ? ImportStage.Failed : ImportStage.Cancelled) &&
+                    revision == queue.RegistrationRevision && !Directory.Exists(saved.SongDirectory),
+                    "no publication on late ID rejection or cancellation: " + id);
+                continue;
+            }
+            Check(saved.Stage == ImportStage.Registration && revision + 1 == queue.RegistrationRevision &&
+                File.ReadAllText(trace).Trim() == (id == "matching001" ? "early" : "early package"),
+                "only a verified matching early chart avoids a second generation: " + id + " " + saved.Error);
+            if (reference == null) reference = saved.Files["song.ogg"];
+            Check((saved.Files["song.ogg"] != reference) == (id == "shiftedid01"),
+                "final merged timeline determines the packaged audio: " + id);
+            queue.MarkRegistered(job.Id);
+        }
+    }
+
     private static async Task TestImportCheckpoints(RemoteLibrarySettings settings)
     {
         var isolated = JsonConvert.DeserializeObject<RemoteLibrarySettings>(JsonConvert.SerializeObject(settings));
@@ -1543,19 +1635,18 @@ send({type:'error',message:'unsupported'});
         var sequential = Path.Combine(Root, "delayed-package");
         var output = Path.Combine(Root, "early-audio-package");
         Directory.CreateDirectory(output);
-        bool ready = false;
-        var audioProgress = new List<double>();
+        string readyHash = null;
+        var progress = new List<double>();
         var prepared = await new MediaPreparation(settings).Prepare(original, output, Token,
-            (stage, fraction) => { if (!ready) audioProgress.Add(fraction); }, audioReady: () =>
+            (stage, fraction) => progress.Add(fraction), audioReady: () =>
         {
-            Check(File.Exists(Path.Combine(output, "song.ogg")) && !File.Exists(Path.Combine(output, "video.webm")),
-                "audio is complete before overlapping video preparation begins");
-            ready = true;
+            Check(readyHash == null, "audio readiness signals exactly once");
+            readyHash = SafePath.FileHash(Path.Combine(output, "song.ogg"));
         });
-        Check(audioProgress.Count > 1 && audioProgress.Last() == 0.15 && audioProgress.All(x => x >= 0 && x <= 0.15),
-            "early audio preparation reports progress before video and inference overlap");
-        Check(ready && Math.Abs(prepared.VideoStartMilliseconds + 500) <= 20,
-            "separate audio/video preparation preserves source delay");
+        Check(progress.Count > 1 && progress.SequenceEqual(progress.OrderBy(value => value)) && progress.All(x => x >= 0 && x <= 1),
+            "overlapping audio and video preparation reports monotone progress");
+        Check(readyHash == SafePath.FileHash(Path.Combine(output, "song.ogg")) && Math.Abs(prepared.VideoStartMilliseconds + 500) <= 20,
+            "early signal exposes complete final audio and retains video delay");
         async Task<string> Hash(string directory, string name) => await WorkerProcess.Run("ffmpeg", new[]
         { "-nostdin", "-v", "error", "-i", Path.Combine(directory, name), "-f", "hash", "-" },
             Root, null, null, Token, 30);
@@ -1585,6 +1676,26 @@ send({type:'error',message:'unsupported'});
             Check(prepared.VideoFile == "video.webm" && (string)probe["streams"][0]["codec_name"] == codec &&
                 await Hash(source) == await Hash(video), "native " + codec + " remux retains decoded original frames");
         }
+
+        var h264 = Path.Combine(Root, "delayed-h264.mkv");
+        await WorkerProcess.Run("ffmpeg", new[] { "-nostdin", "-v", "error", "-y", "-itsoffset", "0.5", "-f", "lavfi",
+            "-i", "testsrc2=size=160x120:rate=24", "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=44100", "-t", "3",
+            "-c:v", "libx264", "-bf", "3", "-threads", "2", "-c:a", "libvorbis", h264 }, Root, null, null, Token, 60);
+        async Task<string> Frames(string file) => await WorkerProcess.Run("ffmpeg", new[] {
+            "-v", "error", "-i", file, "-map", "0:v:0", "-vf", "setpts=PTS-STARTPTS", "-f", "hash", "-" }, Root, null, null, Token, 30);
+        var native = Directory.CreateDirectory(Path.Combine(Root, "native-mp4")).FullName;
+        var copy = await new MediaPreparation(settings).Prepare(h264, native, Token, videoMode: VideoPreparationMode.Native);
+        var mp4 = Path.Combine(native, copy.VideoFile);
+        var info = JObject.Parse(await WorkerProcess.Run("ffprobe", new[] {
+            "-v", "error", "-show_streams", "-of", "json", mp4 }, Root, null, null, Token, 30));
+        Check(copy.VideoFile == "video.mp4" && (string)info["streams"].Single()["codec_name"] == "h264" &&
+            await Frames(h264) == await Frames(mp4), "native H.264 keeps original frames in a silent MP4");
+        Check(Math.Abs((double)info["streams"][0]["start_time"]) < 0.001 && Math.Abs(copy.VideoStartMilliseconds + 500) < 20,
+            "H.264 B-frame reordering preserves the original video offset");
+        var compatible = Directory.CreateDirectory(Path.Combine(Root, "compatible-mp4")).FullName;
+        var old = await new MediaPreparation(settings).Prepare(h264, compatible, Token, videoMode: VideoPreparationMode.Compatible);
+        Check(old.VideoFile == "video.webm" && SafePath.FileHash(Path.Combine(compatible, "song.ogg")) ==
+            SafePath.FileHash(Path.Combine(native, "song.ogg")), "compatible mode retains VP8 with identical gameplay audio");
 
         var fallback = Path.Combine(Root, "hardware-fallback");
         Directory.CreateDirectory(fallback);

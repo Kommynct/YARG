@@ -19,6 +19,7 @@ namespace YARG.RemoteLibrary
         public const int PreviewSampleRate = 44100;
         public const int PreviewChannels = 2;
         private const int PreviewSeconds = 12;
+        internal const string Merging = "Combining audio and video";
         private readonly RemoteLibrarySettings _settings;
         public AuthorizedVideoAcquisition(RemoteLibrarySettings settings) { _settings = settings; }
 
@@ -250,7 +251,11 @@ namespace YARG.RemoteLibrary
             url.IsAbsoluteUri && url.Scheme == Uri.UriSchemeHttps && url.IsDefaultPort && url.UserInfo.Length == 0 &&
             url.Host.EndsWith(".googlevideo.com", StringComparison.OrdinalIgnoreCase);
 
-        public async Task<string> Acquire(RemoteTrack track, string workspace, Action<string, double> progress, CancellationToken token, int maxHeight = 0)
+        public Task<string> Acquire(RemoteTrack track, string workspace, Action<string, double> progress, CancellationToken token, int maxHeight = 0) =>
+            AcquireForImport(track, workspace, progress, token, maxHeight, null, false);
+
+        internal async Task<string> AcquireForImport(RemoteTrack track, string workspace, Action<string, double> progress,
+            CancellationToken token, int maxHeight, Action<string> audioAvailable, bool singleDownload)
         {
             track.Validate();
             var source = SafePath.Child(workspace, "source.mkv");
@@ -282,20 +287,25 @@ namespace YARG.RemoteLibrary
                 return source;
             }
             ResetPartialFragments(workspace);
+            // The two selectors still request the same best separate streams.
+            // Audio first lets the chart worker run during the larger video transfer.
+            string video = $"bestvideo[height<={height}]";
+            string streams = audioAvailable == null ? video + "+bestaudio" : "bestaudio+" + video;
             string resolvedId = null;
             var arguments = new List<string>
             {
                 "--ignore-config", "--no-playlist", "--progress", "--newline", "--no-warnings", "--no-simulate",
                 "--progress-delta", "0.25",
-                "--progress-template", "download:yarg-download|%(info.vcodec)s|%(info.acodec)s|%(progress.downloaded_bytes)s|%(progress.total_bytes)s|%(progress.total_bytes_estimate)s",
+                "--progress-template", "download:yarg-download|%(info.vcodec)s|%(info.acodec)s|%(progress.downloaded_bytes)s|%(progress.total_bytes)s|%(progress.total_bytes_estimate)s" +
+                    "|%(progress.status)s|%(info.id)s|%(info.format_id)s|%(info.ext)s",
                 "--progress-template", "postprocess:yarg-postprocess|%(progress.postprocessor)s|%(progress.status)s",
                 "--print", "after_move:%(id)s",
                 "--socket-timeout", "30", "--retries", "3", "--max-filesize", "4G",
                 // Fetch several segments of the same selected stream in flight.
                 // A skipped fragment could shift every subsequent note.
-                "--concurrent-fragments", "4", "--abort-on-unavailable-fragments",
+                "--concurrent-fragments", singleDownload ? "8" : "4", "--abort-on-unavailable-fragments",
                 "--js-runtimes", "node:" + _settings.NodePath,
-                "--format", $"bestvideo[height<={height}]+bestaudio/best[height<={height}]", "--merge-output-format", "mkv",
+                "--format", $"{streams}/best[height<={height}]", "--merge-output-format", "mkv",
                 "--remux-video", "mkv", "--ffmpeg-location", WorkerProcess.ResolveExecutable(_settings.FfmpegPath),
                 "--output", source
             };
@@ -304,14 +314,20 @@ namespace YARG.RemoteLibrary
             try
             {
                 var tracker = new DownloadProgress();
+                bool announced = false;
                 void ReadProgress(string line)
                 {
                     if (!TryReadDownloadProgress(line, out var detail, out var fraction)) return;
                     // yt-dlp can report on both stdout and stderr concurrently.
                     lock (tracker)
                     {
+                        if (!announced && audioAvailable != null && TryAudioFile(line, track.VideoId, out var file))
+                        {
+                            announced = true;
+                            audioAvailable(SafePath.Child(workspace, file));
+                        }
                         double estimate = tracker.Update(detail, fraction);
-                        progress?.Invoke(detail == "Combining audio and video" ? detail : "Downloading " + detail.ToLowerInvariant(), estimate);
+                        progress?.Invoke(detail == Merging ? detail : "Downloading " + detail.ToLowerInvariant(), estimate);
                     }
                 }
                 await WorkerProcess.Run(_settings.YtDlpPath, arguments,
@@ -334,6 +350,20 @@ namespace YARG.RemoteLibrary
             token.ThrowIfCancellationRequested();
             SaveSourceReceipt(source, receipt, key);
             return source;
+        }
+
+        internal static bool TryAudioFile(string line, string videoId, out string file)
+        {
+            // Never open a path supplied by a downloader. Accept only the regular
+            // split-stream name for a finished audio track from the selected ID.
+            file = null;
+            var fields = line.Trim().Split('|');
+            if (fields.Length != 10 || fields[0] != "yarg-download" || fields[1] != "none" ||
+                fields[2] is "" or "none" or "NA" || fields[6] != "finished" || fields[7] != videoId ||
+                fields[8].Length is < 1 or > 16 || fields[8].Any(c => c < '0' || c > '9') ||
+                fields[9] is not ("webm" or "m4a")) return false;
+            file = "source.f" + fields[8] + "." + fields[9];
+            return true;
         }
 
         internal static void ResetPartialFragments(string workspace)
@@ -400,7 +430,7 @@ namespace YARG.RemoteLibrary
                     estimate = 0.80 * _video + 0.15 * _audio;
                 }
                 else if (detail.StartsWith("Media", StringComparison.Ordinal)) estimate = 0.95 * fraction;
-                else if (detail == "Combining audio and video") estimate = 0.95;
+                else if (detail == Merging) estimate = 0.95;
                 return _maximum = Math.Max(_maximum, estimate);
             }
         }
@@ -412,10 +442,10 @@ namespace YARG.RemoteLibrary
             var fields = line.Trim().Split('|');
             if (fields.Length == 3 && fields[0] == "yarg-postprocess" && fields[1] is "Merger" or "VideoRemuxer")
             {
-                detail = "Combining audio and video";
+                detail = Merging;
                 return true;
             }
-            if (fields.Length != 6 || fields[0] != "yarg-download" ||
+            if (fields.Length is not (6 or 10) || fields[0] != "yarg-download" ||
                 !long.TryParse(fields[3], NumberStyles.Integer, CultureInfo.InvariantCulture, out var bytes)) return false;
             if (!long.TryParse(fields[4], NumberStyles.Integer, CultureInfo.InvariantCulture, out var total) || total <= 0)
                 long.TryParse(fields[5], NumberStyles.Integer, CultureInfo.InvariantCulture, out total);
@@ -450,6 +480,30 @@ namespace YARG.RemoteLibrary
     {
         private readonly RemoteLibrarySettings _settings;
         public MediaPreparation(RemoteLibrarySettings settings) { _settings = settings; }
+        private static string[] AudioArguments(string audioPath) => new[]
+        {
+            "-map", "0:a:0", "-vn", "-af", "aresample=async=1:first_pts=0",
+            // Keep a stable Ogg serial without changing encoder quality or timestamps.
+            "-c:a", "libvorbis", "-q:a", "5", "-fflags", "+bitexact", audioPath
+        };
+
+        internal async Task<string> PrepareEarlyAudio(string stream, string output, CancellationToken token)
+        {
+            // Match the container and timestamp rounding of the final Matroska
+            // merge. The queue still compares the entire final Ogg before reuse.
+            var remux = SafePath.Child(output, "audio.mka");
+            var audio = SafePath.Child(output, "song.ogg");
+            await WorkerProcess.Run(_settings.FfmpegPath, new[]
+            {
+                "-nostdin", "-v", "error", "-y", "-i", stream, "-map", "0:a:0", "-c:a", "copy", remux
+            }, output, null, null, token, 300, background: true, limitCpu: true, mediaWorker: true);
+            await WorkerProcess.Run(_settings.FfmpegPath, new[]
+            {
+                "-nostdin", "-v", "error", "-y", "-filter_threads", "1", "-threads", "2", "-i", remux
+            }.Concat(AudioArguments(audio)), output, null, null, token, 7200, background: true, limitCpu: true, mediaWorker: true);
+            return audio;
+        }
+
         public async Task<PreparedMedia> Prepare(string original, string output, CancellationToken token,
             Action<string, double> progress = null, int maxHeight = 0, Action audioReady = null, VideoPreparationMode? videoMode = null)
         {
@@ -480,78 +534,90 @@ namespace YARG.RemoteLibrary
                 "-nostdin", "-hide_banner", "-loglevel", "error", "-nostats", "-progress", "pipe:1",
                 "-filter_threads", "1", "-threads", "2", "-y", "-i", original
             };
-            var audioArguments = new[] { "-map", "0:a:0", "-vn", "-af", "aresample=async=1:first_pts=0",
-                // A random Ogg serial would invalidate verified analysis on a
-                // retry that had to rebuild the media package. Only the muxer
-                // is bit-exact. Keep the same encoder, quality and timestamps.
-                "-c:a", "libvorbis", "-q:a", "5", "-fflags", "+bitexact", audioPath };
+            var audioArguments = AudioArguments(audioPath);
             var videoArguments = new[] { "-map", "0:V:0", "-an" };
-            void ReportConversion(string line, string stage, double start, double weight)
+            // Native formats require VLC. Keep the VP8 fallback for compatible mode.
+            string codec = (string)videoStream["codec_name"];
+            string pixelFormat = (string)videoStream["pix_fmt"];
+            bool h264 = native && codec == "h264" && pixelFormat == "yuv420p" &&
+                videoStream["start_time"] != null && Math.Abs((double)videoStream["start_time"]) <= 7200;
+            var copyVideo = (codec == "vp8" || native && codec is "vp9" or "av1" || h264) &&
+                (pixelFormat == "yuv420p" || native && codec != "vp8" && pixelFormat == "yuv420p10le") && (string)videoStream["sample_aspect_ratio"] == "1:1" &&
+                (h264 || (string)videoStream["time_base"] == "1/1000") &&
+                (int?)videoStream["width"] is int w && w > 0 && w % 2 == 0 &&
+                (int?)videoStream["height"] is int h && h > 0 && h <= height && h % 2 == 0 &&
+                videoStream["tags"]?["rotate"] == null && videoStream["side_data_list"] == null;
+            // A separate audio pass lets charting start before video validation.
+            // H.264 copy also needs its own input for timestamp normalization.
+            bool split = audioReady != null || (copyVideo && h264);
+            bool parallel = split && copyVideo && Environment.ProcessorCount >= 8 && WorkerProcess.FrameBudget.Level == 0;
+            var progressGate = new object();
+            double audioFraction = 0, videoFraction = 0;
+            void ReportConversion(string stage, double value, bool audio = false)
             {
-                if (line.StartsWith("out_time_us=", StringComparison.Ordinal) && long.TryParse(line.Substring(12), out var time))
-                    progress?.Invoke(stage, start + weight * Math.Max(0, Math.Min(1, time / (duration * 1000000))));
+                if (progress == null) return;
+                if (!parallel) { progress(stage, value); return; }
+                lock (progressGate)
+                {
+                    if (audio) audioFraction = Math.Max(audioFraction, value);
+                    else videoFraction = Math.Max(videoFraction, value - 0.15);
+                    progress(stage, audioFraction + videoFraction);
+                }
             }
 
-            // A plugin which explicitly supports early audio may begin charting while video is encoded.
-            if (audioReady != null)
+            void ReportTime(string line, string stage, bool audio = false)
             {
-                progress?.Invoke("Preparing audio", 0);
-                await WorkerProcess.Run(_settings.FfmpegPath, common.Concat(audioArguments), output, null,
-                    line => ReportConversion(line, "Preparing audio", 0, 0.15), token,
-                    7200, background: true, limitCpu: true, mediaWorker: true);
-                token.ThrowIfCancellationRequested();
-                progress?.Invoke("Audio ready for charting", 0.15);
-                audioReady();
+                if (!line.StartsWith("out_time_us=", StringComparison.Ordinal) || !long.TryParse(line.Substring(12), out var time)) return;
+                double fraction = Math.Clamp(time / (duration * 1000000), 0, 1);
+                ReportConversion(stage, audio ? 0.15 * fraction : split ? 0.15 + 0.75 * fraction : 0.90 * fraction, audio);
             }
-            var videoInput = audioReady == null ? common.Concat(audioArguments).Concat(videoArguments) :
-                common.Concat(videoArguments);
+
+            async Task PrepareAudio(CancellationToken cancellation)
+            {
+                ReportConversion("Preparing audio", 0, true);
+                await WorkerProcess.Run(_settings.FfmpegPath, common.Concat(audioArguments), output, null,
+                    line => ReportTime(line, "Preparing audio", true), cancellation,
+                    7200, background: true, limitCpu: true, mediaWorker: true);
+                cancellation.ThrowIfCancellationRequested();
+                ReportConversion("Audio ready for charting", 0.15, true);
+                audioReady?.Invoke();
+            }
+            var videoInput = split ? common.Concat(videoArguments) : common.Concat(audioArguments).Concat(videoArguments);
             var encode = new[]
             {
                 "-c:v", "libvpx", "-crf", "10", "-b:v", height > 1080 ? "8M" : "4M", "-deadline", "good", "-cpu-used", "4",
                 "-vf", $"setpts=PTS-STARTPTS,scale=w='trunc(iw*sar*min(1,{height}/ih)/2)*2':h='trunc(ih*min(1,{height}/ih)/2)*2',setsar=1",
                 "-threads", "2"
             };
-            Task Convert(bool copy) => WorkerProcess.Run(_settings.FfmpegPath,
+            Task Convert(bool copy, CancellationToken cancellation) => WorkerProcess.Run(_settings.FfmpegPath,
                 videoInput.Concat(copy ? new[] { "-c:v", "copy", "-avoid_negative_ts", "make_zero" } : encode).Append(videoPath),
-                output, null, line => ReportConversion(line,
-                    audioReady != null ? (copy ? "Copying video" : "Encoding video") :
-                        (copy ? "Copying video and preparing audio" : "Preparing audio and video"),
-                    audioReady == null ? 0 : 0.15, audioReady == null ? 0.90 : 0.75),
-                token, 7200, background: true, limitCpu: true, mediaWorker: true);
+                output, null, line => ReportTime(line,
+                    split ? (copy ? "Copying video" : "Encoding video") :
+                        (copy ? "Copying video and preparing audio" : "Preparing audio and video")),
+                cancellation, 7200, background: true, limitCpu: true, mediaWorker: true);
 
-            // VLC can retain VP9/AV1 in WebM; the Unity fallback is guaranteed only for the
-            // conservative VP8 path. Native modes are explicit opt-ins until live player validation.
-            string codec = (string)videoStream["codec_name"];
-            string pixelFormat = (string)videoStream["pix_fmt"];
-            var copyVideo = (codec == "vp8" || native && codec is "vp9" or "av1") &&
-                (pixelFormat == "yuv420p" || native && codec != "vp8" && pixelFormat == "yuv420p10le") && (string)videoStream["sample_aspect_ratio"] == "1:1" &&
-                (string)videoStream["time_base"] == "1/1000" &&
-                (int?)videoStream["width"] is int w && w > 0 && w % 2 == 0 &&
-                (int?)videoStream["height"] is int h && h > 0 && h <= height && h % 2 == 0 &&
-                videoStream["tags"]?["rotate"] == null && videoStream["side_data_list"] == null;
-            async Task EncodeVideo()
+            async Task EncodeVideo(CancellationToken cancellation)
             {
                 if (mode == VideoPreparationMode.Hardware && WorkerProcess.FrameBudget.Level == 0 &&
                     System.Runtime.InteropServices.RuntimeInformation.IsOSPlatform(System.Runtime.InteropServices.OSPlatform.Linux))
                 {
                     foreach (string device in VaapiDevices())
                     {
-                        token.ThrowIfCancellationRequested();
+                        cancellation.ThrowIfCancellationRequested();
                         var mp4 = SafePath.Child(output, "video.mp4");
                         try
                         {
-                            progress?.Invoke("Encoding H.264 using VA-API", audioReady == null ? 0 : 0.15);
+                            ReportConversion("Encoding H.264 using VA-API", split ? 0.15 : 0);
                             // Use the same source-time normalization and aspect-ratio handling as CPU encoding.
                             var hw = new[] { "-c:v", "h264_vaapi", "-qp", "18", "-vf",
                                 encode[Array.IndexOf(encode, "-vf") + 1] + ",format=nv12,hwupload", "-movflags", "+faststart" };
                             await WorkerProcess.Run(_settings.FfmpegPath,
                                 new[] { "-vaapi_device", device }.Concat(videoInput).Concat(hw).Append(mp4),
-                                output, null, line => ReportConversion(line, "Encoding H.264 using VA-API",
-                                    audioReady == null ? 0 : 0.15, audioReady == null ? 0.90 : 0.75),
-                                token, 7200, background: true, limitCpu: true, mediaWorker: true);
+                                output, null, line => ReportTime(line, "Encoding H.264 using VA-API"),
+                                cancellation, 7200, background: true, limitCpu: true, mediaWorker: true);
                             var result = JObject.Parse(await WorkerProcess.Run(_settings.FfprobePath, new[] {
                                 "-v", "error", "-select_streams", "v:0", "-show_streams", "-show_format", "-of", "json", mp4
-                            }, output, null, null, token, 60, background: true, limitCpu: true, mediaWorker: true));
+                            }, output, null, null, cancellation, 60, background: true, limitCpu: true, mediaWorker: true));
                             var stream = result["streams"]?.FirstOrDefault();
                             double start = (double?)stream?["start_time"] ?? double.NaN;
                             double length = (double?)result["format"]?["duration"] ?? 0;
@@ -565,36 +631,82 @@ namespace YARG.RemoteLibrary
                         }
                         catch (Exception ex) when (ex is IOException or InvalidDataException or UnauthorizedAccessException)
                         {
-                            token.ThrowIfCancellationRequested();
+                            cancellation.ThrowIfCancellationRequested();
                             File.Delete(mp4);
                         }
                     }
-                    progress?.Invoke("Hardware encode unavailable; using compatible VP8", audioReady == null ? 0 : 0.15);
+                    ReportConversion("Hardware encode unavailable; using compatible VP8", split ? 0.15 : 0);
                 }
-                await Convert(false);
+                await Convert(false, cancellation);
             }
 
-            if (copyVideo)
+            async Task PrepareVideo(CancellationToken cancellation)
             {
-                try
+                if (copyVideo)
                 {
-                    await Convert(true);
-                    // Stream copying does not decode the source. Verify the resulting video before publication.
-                    progress?.Invoke("Validating copied video", 0.90);
-                    await WorkerProcess.Run(_settings.FfmpegPath, new[]
+                    var copyPath = h264 ? SafePath.Child(output, "video.mp4") : videoPath;
+                    try
                     {
-                        "-nostdin", "-hide_banner", "-loglevel", "error", "-xerror", "-threads", "2", "-i", videoPath,
-                        "-map", "0:V:0", "-an", "-f", "null", "-"
-                    }, output, null, null, token, 7200, background: true, limitCpu: true, mediaWorker: true);
+                        if (h264)
+                        {
+                            // Set the first presentation time to zero. Moving the first
+                            // decode time to zero would delay video with B-frames.
+                            var shift = (-(double)videoStream["start_time"]).ToString("R", CultureInfo.InvariantCulture);
+                            await WorkerProcess.Run(_settings.FfmpegPath, new[]
+                            {
+                                "-nostdin", "-hide_banner", "-loglevel", "error", "-y", "-copyts", "-itsoffset", shift,
+                                "-i", original, "-map", "0:V:0", "-an", "-c:v", "copy", "-avoid_negative_ts", "disabled",
+                                "-movflags", "+faststart", copyPath
+                            }, output, null, null, cancellation, 7200, background: true, limitCpu: true, mediaWorker: true);
+                            var info = JObject.Parse(await WorkerProcess.Run(_settings.FfprobePath, new[]
+                            {
+                                "-v", "error", "-show_streams", "-of", "json", copyPath
+                            }, output, null, null, cancellation, 60));
+                            var stream = info["streams"]?.SingleOrDefault();
+                            if ((string)stream?["codec_name"] != "h264" ||
+                                !(Math.Abs((double?)stream?["start_time"] ?? double.NaN) <= 0.001) ||
+                                !((double?)stream?["duration"] > 0) ||
+                                (int?)stream?["width"] != (int?)videoStream["width"] ||
+                                (int?)stream?["height"] != (int?)videoStream["height"])
+                                throw new InvalidDataException("Invalid MP4 video timing or dimensions.");
+                        }
+                        else await Convert(true, cancellation);
+                        // Decode the complete output before allowing any copied stream into the library.
+                        ReportConversion("Validating copied video", 0.90);
+                        var threads = WorkerProcess.FrameBudget.Level == 0 ? Math.Clamp(Environment.ProcessorCount / 4, 2, 6) : 2;
+                        await WorkerProcess.Run(_settings.FfmpegPath, new[]
+                        {
+                            "-nostdin", "-hide_banner", "-loglevel", "error", "-xerror", "-threads", threads.ToString(CultureInfo.InvariantCulture),
+                            "-i", copyPath, "-map", "0:V:0", "-an", "-f", "null", "-"
+                        }, output, null, null, cancellation, 7200, background: true, limitCpu: true, mediaWorker: true);
+                        if (h264) videoFile = "video.mp4";
+                        return;
+                    }
+                    catch (Exception ex) when (ex is IOException or InvalidDataException or Newtonsoft.Json.JsonException)
+                    {
+                        cancellation.ThrowIfCancellationRequested();
+                        File.Delete(copyPath);
+                        ReportConversion("Video copy failed; encoding compatible video", split ? 0.15 : 0);
+                    }
                 }
-                catch (IOException)
-                {
-                    token.ThrowIfCancellationRequested();
-                    progress?.Invoke("Video copy failed; encoding compatible video", audioReady == null ? 0 : 0.15);
-                    await EncodeVideo();
-                }
+                await EncodeVideo(cancellation);
             }
-            else await EncodeVideo();
+
+            if (parallel)
+            {
+                using var linked = CancellationTokenSource.CreateLinkedTokenSource(token);
+                async Task RunPart(Func<CancellationToken, Task> part)
+                {
+                    try { await part(linked.Token); }
+                    catch { linked.Cancel(); throw; }
+                }
+                await Task.WhenAll(RunPart(PrepareAudio), RunPart(PrepareVideo));
+            }
+            else
+            {
+                if (split) await PrepareAudio(token);
+                await PrepareVideo(token);
+            }
             progress?.Invoke("Saving artwork and verifying video", 0.95);
             await WorkerProcess.Run(_settings.FfmpegPath, new[]
             {

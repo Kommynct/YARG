@@ -342,7 +342,8 @@ namespace YARG.RemoteLibrary
         private readonly object _gate = new object();
         private readonly List<ImportJob> _jobs = new List<ImportJob>();
         private readonly Dictionary<string, CancellationTokenSource> _cancellations = new Dictionary<string, CancellationTokenSource>();
-        private readonly SemaphoreSlim _downloads = new SemaphoreSlim(3);
+        private const int MaxDownloads = 3;
+        private readonly SemaphoreSlim _downloads = new SemaphoreSlim(MaxDownloads);
         private readonly SemaphoreSlim _mediaPreparation = new SemaphoreSlim(1);
         private readonly SemaphoreSlim _generation = new SemaphoreSlim(1);
         private bool _importsPaused;
@@ -350,6 +351,8 @@ namespace YARG.RemoteLibrary
         private const int Capacity = 32;
         public event Action Changed;
         public int ActiveJobs => Volatile.Read(ref _activeJobs);
+        private int _registrationRevision;
+        internal int RegistrationRevision => Volatile.Read(ref _registrationRevision);
         internal bool ImportsPaused { get { lock (_gate) return _importsPaused; } }
         public Task Recovery { get; }
         public string SongsRoot { get; private set; }
@@ -918,16 +921,7 @@ namespace YARG.RemoteLibrary
             Directory.CreateDirectory(workspace); SafePath.RejectLinks(workspace);
             var package = SafePath.Child(workspace, "package");
             if (Directory.Exists(package)) RejectTreeLinks(package);
-            await _downloads.WaitAsync(token);
-            string video;
-            try
-            {
-                Transition(job, ImportStage.Acquisition);
-                video = await _acquisition.Acquire(job.Track, workspace, (s, p) => Report(job, Math.Min(0.99, p), s), token, job.VideoMaxHeight);
-                Report(job, 1, "Original media acquired");
-            }
-            finally { _downloads.Release(); }
-            var media = await PrepareAndGenerate(job, plugin, model, video, workspace, package, token);
+            var media = await AcquireAndPrepare(job, plugin, model, workspace, package, token);
             Transition(job, ImportStage.Packaging);
             token.ThrowIfCancellationRequested();
             job.VideoFile = media.VideoFile;
@@ -953,8 +947,113 @@ namespace YARG.RemoteLibrary
             Transition(job, ImportStage.Registration);
         }
 
+        // Private to one download. Never write provisional files to the package or
+        // publish a chart before verification of the final video and audio.
+        private sealed class EarlyChart
+        {
+            internal string Directory;
+            internal volatile string AudioHash;
+            internal CancellationTokenSource Stop;
+            internal Task<string> ChartHash;
+        }
+
+        private async Task<PreparedMedia> AcquireAndPrepare(ImportJob job, PluginManifest plugin, ChartModel model,
+            string workspace, string package, CancellationToken token)
+        {
+            using var stop = CancellationTokenSource.CreateLinkedTokenSource(token);
+            EarlyChart early = null;
+            void StartEarly(string stream)
+            {
+                // Don't delay a queued generation or take media resources away from another job.
+                if (early != null || _generation.CurrentCount == 0 || _mediaPreparation.CurrentCount == 0 ||
+                    _prioritizeGameplay?.Invoke() == true || !File.Exists(stream)) return;
+                early = new EarlyChart { Directory = SafePath.Child(workspace, "early"), Stop = stop };
+                early.ChartHash = TryEarlyChart(job, plugin, model, stream, early);
+            }
+
+            try
+            {
+                await _downloads.WaitAsync(token);
+                string video;
+                try
+                {
+                    Transition(job, ImportStage.Acquisition);
+                    void Download(string detail, double fraction)
+                    {
+                        if (detail == AuthorizedVideoAcquisition.Merging && early != null && early.AudioHash == null)
+                            stop.Cancel();
+                        Report(job, Math.Min(0.99, fraction), detail, ImportStage.Acquisition);
+                    }
+                    if (_acquisition is AuthorizedVideoAcquisition downloader)
+                    {
+                        bool spareCapacity = Environment.ProcessorCount >= 4 && _prioritizeGameplay?.Invoke() != true;
+                        bool startEarly = spareCapacity && plugin.Id == "org.yarg.autochart" &&
+                            plugin.SupportsEarlyAudioGeneration && plugin.SupportsInlineModelSetup;
+                        video = await downloader.AcquireForImport(job.Track, workspace, Download, token, job.VideoMaxHeight,
+                            startEarly ? StartEarly : null, spareCapacity && _downloads.CurrentCount == MaxDownloads - 1);
+                    }
+                    else video = await _acquisition.Acquire(job.Track, workspace, Download, token, job.VideoMaxHeight);
+                    Report(job, 1, "Original media acquired", ImportStage.Acquisition);
+                    // On a fast transfer don't hold up the main preparation pass for speculative work.
+                    if (early != null && early.AudioHash == null) stop.Cancel();
+                }
+                finally { _downloads.Release(); }
+                return await PrepareAndGenerate(job, plugin, model, video, workspace, package, token, early);
+            }
+            finally
+            {
+                if (early != null)
+                {
+                    stop.Cancel();
+                    await early.ChartHash;
+                    if (Directory.Exists(early.Directory))
+                    {
+                        RejectTreeLinks(early.Directory);
+                        Directory.Delete(early.Directory, true);
+                    }
+                }
+            }
+        }
+
+        private async Task<string> TryEarlyChart(ImportJob job, PluginManifest plugin, ChartModel model,
+            string stream, EarlyChart early)
+        {
+            var token = early.Stop.Token;
+            try
+            {
+                // Let very short transfers finish without launching a second FFmpeg pass.
+                // This delay is entirely inside the ongoing video download.
+                await Task.Delay(250, token).ConfigureAwait(false);
+                if (!File.Exists(stream) || _prioritizeGameplay?.Invoke() == true ||
+                    !await _mediaPreparation.WaitAsync(0, token)) return null;
+                string audio;
+                try
+                {
+                    if (Directory.Exists(early.Directory))
+                    {
+                        RejectTreeLinks(early.Directory);
+                        Directory.Delete(early.Directory, true);
+                    }
+                    Directory.CreateDirectory(early.Directory);
+                    audio = await _preparation.PrepareEarlyAudio(stream, early.Directory, token);
+                    early.AudioHash = SafePath.FileHash(audio);
+                }
+                finally { _mediaPreparation.Release(); }
+                if (_generation.CurrentCount == 0 || _prioritizeGameplay?.Invoke() == true) return null;
+                await Generate(job, job.Options, plugin, model, early.Directory, audio, token, provisional: true);
+                return SafePath.FileHash(SafePath.Child(early.Directory, "notes.chart", true));
+            }
+            catch (Exception ex) when (ex is IOException or InvalidDataException or UnauthorizedAccessException or
+                TimeoutException or OperationCanceledException or InvalidOperationException or JsonException)
+            {
+                // yt-dlp may remove the temporary audio as soon as it finishes merging.
+                // The authoritative import still runs from the verified merged source.
+                return null;
+            }
+        }
+
         private async Task<PreparedMedia> PrepareAndGenerate(ImportJob job, PluginManifest plugin, ChartModel model,
-            string video, string workspace, string package, CancellationToken token)
+            string video, string workspace, string package, CancellationToken token, EarlyChart early)
         {
             Transition(job, ImportStage.Preparation);
             bool overlap = plugin.SupportsEarlyAudioGeneration && Environment.ProcessorCount >= 4 &&
@@ -965,7 +1064,7 @@ namespace YARG.RemoteLibrary
                 PreparedMedia media;
                 try { media = await PrepareCheckpoint(job, video, workspace, package, token); }
                 finally { _mediaPreparation.Release(); }
-                await GenerateCheckpoint(job, plugin, model, workspace, package, token);
+                await GenerateCheckpoint(job, plugin, model, workspace, package, token, early);
                 return media;
             }
 
@@ -993,7 +1092,7 @@ namespace YARG.RemoteLibrary
                 cancellation.Token.ThrowIfCancellationRequested();
                 try
                 {
-                    await GenerateCheckpoint(job, plugin, model, workspace, package, cancellation.Token);
+                    await GenerateCheckpoint(job, plugin, model, workspace, package, cancellation.Token, early);
                     if (!preparation.IsCompleted) Transition(job, ImportStage.Preparation);
                 }
                 catch { cancellation.Cancel(); throw; }
@@ -1079,12 +1178,13 @@ namespace YARG.RemoteLibrary
         }
 
         private async Task GenerateCheckpoint(ImportJob job, PluginManifest plugin, ChartModel model, string workspace,
-            string package, CancellationToken token)
+            string package, CancellationToken token, EarlyChart early)
         {
             var marker = SafePath.Child(workspace, "generated.json");
             var audio = SafePath.Child(package, "song.ogg", true);
             var chart = SafePath.Child(package, "notes.chart");
-            var key = SafePath.Hash("chart-v1\n" + job.Fingerprint + "\n" + SafePath.FileHash(audio));
+            string audioHash = SafePath.FileHash(audio);
+            var key = SafePath.Hash("chart-v1\n" + job.Fingerprint + "\n" + audioHash);
             if (!_plugins.IsTrusted(plugin)) throw new InvalidOperationException("Selected chart plugin has not been trusted.");
             var saved = ReadCheckpoint(marker);
             if ((string)saved?["key"] == key && VerifyHashes(package, saved["files"] as JObject, new[] { "notes.chart" }))
@@ -1100,13 +1200,41 @@ namespace YARG.RemoteLibrary
                 catch (Exception ex) when (ex is IOException or InvalidDataException or UnauthorizedAccessException) { }
             }
             File.Delete(marker);
-            await Generate(job, job.Options, plugin, model, package, audio, token);
+            if (early == null || !await UseEarlyChart(job, plugin, early, audioHash, chart, token))
+                await Generate(job, job.Options, plugin, model, package, audio, token);
             token.ThrowIfCancellationRequested();
             SafePath.AtomicJson(marker, new JObject
             {
                 ["key"] = key,
                 ["files"] = new JObject { ["notes.chart"] = SafePath.FileHash(chart) }
             });
+        }
+
+        private async Task<bool> UseEarlyChart(ImportJob job, PluginManifest plugin, EarlyChart early, string audioHash,
+            string chart, CancellationToken token)
+        {
+            // Check every byte, including encoder settings and timeline padding. A
+            // mismatch (e.g. different stream start times) must start a normal job.
+            if (audioHash != early.AudioHash)
+            {
+                early.Stop.Cancel();
+                await early.ChartHash;
+                return false;
+            }
+
+            Transition(job, ImportStage.Generation);
+            using var registration = token.Register(early.Stop.Cancel);
+            var expected = await early.ChartHash;
+            token.ThrowIfCancellationRequested();
+            if (expected == null || !_plugins.IsTrusted(plugin)) return false;
+            var source = SafePath.Child(early.Directory, "notes.chart", true);
+            if (SafePath.FileHash(source) != expected) return false;
+            File.Copy(source, chart, true);
+            if (SafePath.FileHash(chart) != expected) throw new InvalidDataException("Early chart changed during transfer.");
+            ChartValidation.Validate(chart, job.Options);
+            _validateChart?.Invoke(chart, job.Options);
+            Report(job, 1, "Chart verified against merged audio");
+            return true;
         }
 
         private async Task UpdateChart(ImportJob job, string target, PluginManifest plugin, ChartModel model, CancellationToken token)
@@ -1269,9 +1397,9 @@ namespace YARG.RemoteLibrary
         }
 
         private async Task Generate(ImportJob job, GenerationOptions options, PluginManifest plugin, ChartModel model, string output, string audio, CancellationToken token,
-            string timing = null, Dictionary<string, int[]> phraseActivity = null)
+            string timing = null, Dictionary<string, int[]> phraseActivity = null, bool provisional = false)
         {
-            Transition(job, ImportStage.WaitingForChart);
+            if (!provisional) Transition(job, ImportStage.WaitingForChart);
             await _generation.WaitAsync(token);
             string inferenceCache = null;
             try
@@ -1287,7 +1415,7 @@ namespace YARG.RemoteLibrary
                     Transition(job, ImportStage.ModelSetup);
                     await _plugins.ManageModels(plugin, "ensureModel", model, (s, p) => Report(job, p, s), token);
                 }
-                Transition(job, ImportStage.Generation);
+                if (!provisional) Transition(job, ImportStage.Generation);
                 var workerOptions = JObject.FromObject(options);
                 var request = new JObject
                 {
@@ -1308,12 +1436,12 @@ namespace YARG.RemoteLibrary
                 if (phraseActivity != null) request["phraseActivity"] = JObject.FromObject(phraseActivity);
                 request["requestedDevice"] = options.Device;
                 var result = await GenerateWithGameplayPriority(plugin, model, options.Device, request, workerOptions,
-                    (stage, fraction) => Report(job, fraction, stage), token);
+                    (stage, fraction) => Report(job, provisional ? Math.Min(0.95, fraction) : fraction, stage, ImportStage.Generation), token);
                 var chart = SafePath.Child(output, (string)result["chartPath"] ?? "", true);
                 ChartValidation.Validate(chart, options);
                 _validateChart?.Invoke(chart, options);
                 if (Path.GetFileName(chart) != "notes.chart") File.Copy(chart, SafePath.Child(output, "notes.chart"), true);
-                Report(job, 1, "Chart generated");
+                if (!provisional) Report(job, 1, "Chart generated");
             }
             finally
             {
@@ -1624,7 +1752,12 @@ namespace YARG.RemoteLibrary
         private static bool IsPending(ImportJob job) => job.ResumeOnOpen || job.Stage == ImportStage.Queued || IsActive(job.Stage);
         private void Transition(ImportJob job, ImportStage stage)
         {
-            lock (_gate) { job.Stage = stage; job.Progress = 0; job.Detail = ""; job.LastProgressWrite = 0; Save(job); }
+            lock (_gate)
+            {
+                job.Stage = stage; job.Progress = 0; job.Detail = ""; job.LastProgressWrite = 0;
+                Save(job);
+                if (stage == ImportStage.Registration) Interlocked.Increment(ref _registrationRevision);
+            }
             Changed?.Invoke();
         }
         private void Report(ImportJob job, double value, string detail = "", ImportStage? onlyStage = null)
@@ -1634,6 +1767,8 @@ namespace YARG.RemoteLibrary
                 var source = onlyStage ?? job.Stage;
                 job.RecordProgress(source, value);
                 if (source == job.Stage) job.Detail = detail;
+                else if (source == ImportStage.Generation && job.Stage == ImportStage.Acquisition)
+                    job.Detail = "Downloading video · " + detail;
                 long now = Stopwatch.GetTimestamp();
                 if (now - job.LastProgressWrite >= Stopwatch.Frequency * 2)
                 {
