@@ -217,3 +217,139 @@ test('malformed grids and existing offsets cannot be silently retimed', () => {
   assert.throws(() => alignGeneratedGrid(parts, [0, 0.5]));
   assert.throws(() => resolveGeneration({ Seed: 1, Autochart: { ...advanced(), PreciseTiming: 1 } }, v2, 'easy'));
 });
+
+const { readGuitarTrack, easeChordRuns, phraseGaps, inspectGap, acceptFill, phraseAudio, reviewPhrases } =
+  require('../../Assets/StreamingAssets/ChartPlugins/Autochart/worker.cjs');
+
+const phraseParts = (body, offset = 0) => new Map([
+  ['Song', '\n  Resolution = 192\n  Offset = ' + offset + '\n'],
+  ['SyncTrack', '\n  0 = B 120000\n'],
+  ['HardSingle', body]
+]);
+const rest = '\n  0 = N 1 0\n  960 = S 2 192\n  2304 = N 2 0\n';
+const passage = Array.from({ length: 11 }, (_, i) => '  ' + (i + 1) * 192 + ' = N 1 0').join('\n');
+const active = Array(13).fill(1);
+
+function evidence(stem = 'guitar') {
+  const energy = new Float64Array(310).fill(1);
+  const rises = new Float64Array(310);
+  for (let i = 0; i <= 12; i++) rises[Math.round(i / 2 * 22050 / 512)] = 1;
+  return { mix: energy, meanMix: 1, attack: rises, leads: new Map([[stem, { energy, rises, mean: 1 }]]) };
+}
+
+test('repeated chords relax between accents without losing pickups, tap flags, holds or star power', () => {
+  const lines = [];
+  for (let i = 0; i < 13; i++) {
+    const add = event => lines.push('  ' + i * 96 + ' = ' + event);
+    if (i === 3) add('S 2 96');
+    add('N 1 ' + (i === 5 ? 48 : 0));
+    add('N 3 ' + (i === 5 ? 48 : 0));
+    if (i === 1) add('N 6 0');
+    if (i === 7) add('N 5 0');
+  }
+  const original = lines.join('\n');
+  const parts = phraseParts(original);
+  const t = readGuitarTrack(original, parts);
+  assert.equal(easeChordRuns(t, 'expert'), 3);
+  const after = readGuitarTrack(t.body, parts);
+  assert.deepEqual(after.notes.map(n => n.tick), t.notes.map(n => n.tick));
+  assert.deepEqual(after.notes.map(n => n.gems.length), [2, 1, 2, 2, 2, 2, 2, 2, 2, 1, 2, 1, 2]);
+  assert.match(t.body, /96 = N 6 0/);
+  assert.match(t.body, /672 = N 5 0/);
+  assert.equal(easeChordRuns(readGuitarTrack(lines.slice(0, 4).join('\n'), parts), 'hard'), 0);
+});
+
+test('a lighter repeated Medium sustain keeps its full length', () => {
+  const body = [0, 96, 192].map(t => t + ' = N 0 48\n' + t + ' = N 2 48').join('\n');
+  const track = readGuitarTrack(body, phraseParts(body));
+  assert.equal(easeChordRuns(track, 'medium'), 1);
+  const notes = readGuitarTrack(track.body, phraseParts(body)).notes;
+  assert.deepEqual(notes.map(n => n.gems.length), [2, 1, 2]);
+  assert.ok(notes.every(n => n.gems.every(g => g.length === 48)));
+});
+
+function scanGap(body = rest, saved = { expert: active }) {
+  return phraseGaps(new Map([['hard', readGuitarTrack(body, phraseParts(body))]]), saved);
+}
+test('phrase checks ignore shared rests, sustained notes and isolated bursts', () => {
+  assert.equal(scanGap().length, 1);
+  assert.equal(scanGap(rest, { expert: [1, 0, 0, 10] }).length, 0);
+  assert.equal(scanGap(rest, { medium: [1, 0, 0] }).length, 0);
+  assert.equal(scanGap(rest.replace('N 1 0', 'N 1 1800')).length, 0);
+  const saved = new Map([['hard', readGuitarTrack(rest, phraseParts(rest))],
+    ['expert', readGuitarTrack(passage, phraseParts(passage))]]);
+  assert.equal(phraseGaps(saved).length, 1);
+});
+
+test('a lead handoff needs two supporting levels and audible melodic activity', () => {
+  const gap = scanGap()[0];
+  assert.ok(inspectGap(gap, evidence()));
+  assert.equal(inspectGap(gap, evidence('piano')), null);
+  const shared = scanGap(rest, { expert: active, easy: active })[0];
+  assert.equal(inspectGap(shared, evidence('piano')).stem, 'piano');
+  assert.equal(inspectGap(shared, evidence('drums')), null);
+  const silent = evidence();
+  silent.leads.get('guitar').energy = new Float64Array(310);
+  assert.equal(inspectGap(shared, silent), null);
+  const single = scanGap(rest.replace('960 = S 2 192', '192 = N 1 0'), {})[0];
+  assert.ok(inspectGap(single, evidence()));
+  const weak = evidence();
+  weak.leads.get('guitar').rises = new Float64Array(310);
+  assert.equal(inspectGap(single, weak), null);
+});
+
+test('only a well-aligned, bounded refill can be spliced into the original grid', () => {
+  const audio = evidence(), gap = inspectGap(scanGap()[0], audio);
+  const original = phraseParts(rest);
+  const accept = candidate => acceptFill(original, candidate, gap, audio);
+  assert.equal(accept(phraseParts('')), null);
+  assert.equal(accept(phraseParts(passage, 0.01)), null);
+  assert.equal(accept(phraseParts(passage).set('SyncTrack', '0 = B 119000')), null);
+  assert.equal(accept(phraseParts(passage.replace('192 = N 1 0', '192 = N 1 2200'))), null);
+  const good = accept(phraseParts('0 = N 4 80\n' + passage + '\n2304 = N 4 0'));
+  assert.equal(good.added, 11);
+  assert.doesNotMatch(good.body, /N 4/);
+  assert.match(good.body, /960 = S 2 192/);
+  assert.ok(good.body.startsWith('\n  0 = N 1 0') && good.body.endsWith('2304 = N 2 0\n'));
+  audio.attack = new Float64Array(310);
+  assert.equal(accept(phraseParts(passage)), null);
+  assert.equal(original.get('HardSingle'), rest);
+});
+
+test('mel evidence reader rejects malformed data and unexpected frame counts', () => {
+  assert.throws(() => phraseAudio(Buffer.of(1, 2)));
+  const header = Buffer.from(JSON.stringify({ format: 'autochart-mel-tables', version: 1,
+    recipe: 'transcriber-mel-80+mel-stems-test', channels: ['guitar'], shapes: [[80, 100]] }));
+  const bytes = Buffer.alloc(4 + header.length + header.length % 2 + 2 * 80 * 100);
+  bytes.writeUInt32LE(header.length);
+  header.copy(bytes, 4);
+  const gzip = require('node:zlib').gzipSync;
+  assert.equal(phraseAudio(gzip(bytes)).mix.length, 100);
+  assert.throws(() => phraseAudio(gzip(bytes.subarray(0, -2))));
+});
+
+test('review limits retries, caches accepted and rejected decisions and isolates peer changes', async t => {
+  const fs = require('node:fs/promises');
+  const dir = await fs.mkdtemp(require('node:path').join(require('node:os').tmpdir(), 'review-'));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  let loads = 0, tries = 0;
+  const run = async (saved, candidate, scope = 'scope') => {
+    const parts = phraseParts(rest);
+    await reviewPhrases(parts, ['hard'], saved, { hard: {} }, dir, scope,
+      async () => { loads++; return evidence(); },
+      async () => { tries++; return phraseParts(candidate); }, () => {});
+    return parts.get('HardSingle');
+  };
+  assert.equal(await run({ expert: [1] }, passage), rest);
+  assert.equal(loads, 0);
+  const saved = { expert: active };
+  const first = await run(saved, passage);
+  assert.notEqual(first, rest);
+  assert.equal(await run(saved, ''), first);
+  const changed = { medium: active };
+  assert.equal(await run(changed, ''), rest);
+  assert.equal(await run(changed, passage), rest);
+  assert.deepEqual([loads, tries], [2, 2]);
+  assert.notEqual(await run(changed, passage, 'new'), rest);
+  assert.equal(tries, 3);
+});

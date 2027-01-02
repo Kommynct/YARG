@@ -183,6 +183,34 @@ namespace YARG.RemoteLibrary
                 "\n" + body + "}\n";
         }
 
+        // Counts only. Never put existing frets, sustains or phrases into a model job.
+        // The worker compares activity after generation, separately from the timing snapshot.
+        internal static Dictionary<string, int[]> PhraseActivity(string original, GenerationOptions options, ChartModel model)
+        {
+            if (!model.SupportsPhraseReview || options.Autochart?.AutoByDifficulty != true ||
+                options.Autochart.SkipPhraseReview) return null;
+            var sections = ParseSections(original);
+            var resolution = Resolution(sections);
+            var result = new Dictionary<string, int[]>();
+            foreach (var level in Levels.Except(options.Difficulties))
+            {
+                if (!sections.TryGetValue(SectionName(level), out var section)) continue;
+                var counts = new List<int>();
+                uint? previous = null;
+                foreach (Match hit in Regex.Matches(section.Groups["body"].Value, @"(?m)^[ \t]*(\d+)[ \t]*=[ \t]*N[ \t]+[0-47][ \t]+\d+"))
+                {
+                    if (!uint.TryParse(hit.Groups[1].Value, out var tick) || tick == previous) continue;
+                    var beat = tick / resolution;
+                    if (beat >= 16384) break;
+                    while (counts.Count <= beat) counts.Add(0);
+                    counts[(int) beat]++;
+                    previous = tick;
+                }
+                if (counts.Count > 0) result[level] = counts.ToArray();
+            }
+            return result.Count == 0 ? null : result;
+        }
+
         private static string Compact(string text) => Regex.Replace(text, @"\s+", "");
 
         internal static string Merge(string original, string timing, string generated, IEnumerable<string> levels,
@@ -345,7 +373,8 @@ namespace YARG.RemoteLibrary
                 var audioHash = SafePath.FileHash(audio);
                 progress?.Invoke("Waiting to chart", 0.05);
                 await queue.GenerateFromLocalAudio(options, plugin, model, workspace, audio, audioHash, timingPath,
-                    song.Name.Original, song.Artist.Original, (stage, fraction) => progress?.Invoke(stage, 0.05 + 0.90 * fraction), token);
+                    song.Name.Original, song.Artist.Original, (stage, fraction) => progress?.Invoke(stage, 0.05 + 0.90 * fraction),
+                    token, PhraseActivity(source, options, model));
                 progress?.Invoke("Validating and saving generated difficulties", 0.95);
                 token.ThrowIfCancellationRequested();
                 if (SafePath.FileHash(audio) != audioHash)

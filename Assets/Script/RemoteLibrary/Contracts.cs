@@ -64,6 +64,7 @@ namespace YARG.RemoteLibrary
         public bool SupportsNps;
         public bool SupportsDifficultyProfiles;
         public bool SupportsPreciseTiming;
+        public bool SupportsPhraseReview;
     }
 
     public sealed class CompatiblePluginRevision
@@ -177,6 +178,8 @@ namespace YARG.RemoteLibrary
         public bool AutoByDifficulty;
         [JsonProperty(DefaultValueHandling = DefaultValueHandling.Ignore)]
         public bool PreciseTiming;
+        [JsonProperty(DefaultValueHandling = DefaultValueHandling.Ignore)]
+        public bool SkipPhraseReview;
         public double Temperature = 0.95;
         public double TopP = 0.98;
         [JsonProperty(NullValueHandling = NullValueHandling.Ignore)]
@@ -206,6 +209,7 @@ namespace YARG.RemoteLibrary
         {
             if (model.AutochartOptionsVersion is not (1 or 2) || (AutoByDifficulty && !model.SupportsDifficultyProfiles) ||
                 (PreciseTiming && !model.SupportsPreciseTiming) ||
+                (SkipPhraseReview && !model.SupportsPhraseReview) ||
                 !(Temperature >= 0.05 && Temperature <= 2) || !(TopP >= 0.01 && TopP <= 1) ||
                 (GuidanceScale.HasValue && !(GuidanceScale >= 1 && GuidanceScale <= 8)) ||
                 (Nps.HasValue && (!model.SupportsNps || !(Nps >= 1 && Nps <= 12))) ||

@@ -592,7 +592,7 @@ namespace YARG.RemoteLibrary
         private void QueueChartUpdate(ImportJob job, IEnumerable<string> difficulties)
         {
             var options = job.Options.Copy();
-            // The Auto profile leaves Standard Expert unchanged. Opt old Expert-only
+            // Keep the saved Expert track intact. Opt old Expert-only
             // downloads into the user's current Auto preference for new tracks only.
             // Never reinterpret a custom take, an existing lower level, or a queued job.
             var defaults = _settings.Generation;
@@ -604,7 +604,10 @@ namespace YARG.RemoteLibrary
                 var model = _plugins.Discover().FirstOrDefault(p => p.Id == options.PluginId)?.Models
                     .FirstOrDefault(m => m.Id == options.ModelId && m.Revision == job.ModelRevision);
                 if (model?.SupportsDifficultyProfiles == true)
+                {
                     options.Autochart.AutoByDifficulty = true;
+                    options.Autochart.SkipPhraseReview = model.SupportsPhraseReview && defaults.Autochart?.SkipPhraseReview == true;
+                }
             }
             options.Difficulties = job.Options.Difficulties.Union(difficulties).ToArray();
             QueueChartUpdate(job, options, false);
@@ -1119,7 +1122,8 @@ namespace YARG.RemoteLibrary
                     requested.Instruments.SequenceEqual(new[] { "five-fret-guitar" }))
                     timing = LocalChartGeneration.TimingSnapshot(original);
 
-                await Generate(job, requested, plugin, model, workspace, SafePath.Child(target, "song.ogg", true), token, timing);
+                await Generate(job, requested, plugin, model, workspace, SafePath.Child(target, "song.ogg", true), token, timing,
+                    timing == null ? null : LocalChartGeneration.PhraseActivity(original, requested, model));
                 Transition(job, ImportStage.Packaging);
                 token.ThrowIfCancellationRequested();
                 if (SafePath.FileHash(chartPath) != job.Files["notes.chart"])
@@ -1259,7 +1263,7 @@ namespace YARG.RemoteLibrary
         }
 
         private async Task Generate(ImportJob job, GenerationOptions options, PluginManifest plugin, ChartModel model, string output, string audio, CancellationToken token,
-            string timing = null)
+            string timing = null, Dictionary<string, int[]> phraseActivity = null)
         {
             Transition(job, ImportStage.WaitingForChart);
             await _generation.WaitAsync(token);
@@ -1295,6 +1299,7 @@ namespace YARG.RemoteLibrary
                     File.WriteAllText(snapshot, timing);
                     request["sourceChartPath"] = snapshot;
                 }
+                if (phraseActivity != null) request["phraseActivity"] = JObject.FromObject(phraseActivity);
                 request["requestedDevice"] = options.Device;
                 var result = await GenerateWithGameplayPriority(plugin, model, options.Device, request, workerOptions,
                     (stage, fraction) => Report(job, fraction, stage), token);
@@ -1312,7 +1317,8 @@ namespace YARG.RemoteLibrary
         }
 
         internal async Task GenerateFromLocalAudio(GenerationOptions options, PluginManifest plugin, ChartModel model,
-            string output, string audio, string audioHash, string timing, string title, string artist, Action<string, double> progress, CancellationToken token)
+            string output, string audio, string audioHash, string timing, string title, string artist, Action<string, double> progress, CancellationToken token,
+            Dictionary<string, int[]> phraseActivity = null)
         {
             if (!plugin.SupportsImportedChartSync || !_plugins.IsTrusted(plugin))
                 throw new InvalidOperationException("Enable the updated Autochart adapter first.");
@@ -1338,6 +1344,7 @@ namespace YARG.RemoteLibrary
                     ["ffmpegPath"] = _settings.FfmpegPath, ["requestedDevice"] = options.Device,
                     ["options"] = workerOptions, ["track"] = new JObject { ["Title"] = title, ["Artist"] = artist }
                 };
+                if (phraseActivity != null) request["phraseActivity"] = JObject.FromObject(phraseActivity);
                 if (plugin.SupportsInlineModelSetup) request["licenseAccepted"] = _plugins.HasModelConsent(plugin, model);
                 if (inferenceCache != null) request["cacheDirectory"] = inferenceCache;
                 var result = await GenerateWithGameplayPriority(plugin, model, options.Device, request, workerOptions, progress, token);

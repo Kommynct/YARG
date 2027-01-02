@@ -274,7 +274,7 @@ async function readCachedChart(root, key, difficulty) {
     if (saved.key !== key || typeof saved.chart !== 'string' || Buffer.byteLength(saved.chart) > MAX_CHART_BYTES ||
         saved.sha256 !== hashText(JSON.stringify([saved.chart, saved.beatTimes]))) return null;
     const parts = blocks(saved.chart);
-    const name = difficulty[0].toUpperCase() + difficulty.slice(1) + 'Single';
+    const name = trackName(difficulty);
     return parts.has('Song') && parts.has('SyncTrack') && parts.has(name) ? { parts, beatTimes: saved.beatTimes } : null;
   } catch { return null; }
 }
@@ -305,6 +305,7 @@ function resolveGeneration(options, generator, difficulty) {
   if (typeof controls !== 'object' || Array.isArray(controls) ||
       (controls.AutoByDifficulty !== undefined && (typeof controls.AutoByDifficulty !== 'boolean' ||
         (controls.AutoByDifficulty && !supportedModel(generator)))) ||
+      (controls.SkipPhraseReview !== undefined && typeof controls.SkipPhraseReview !== 'boolean') ||
       (controls.PreciseTiming !== undefined && typeof controls.PreciseTiming !== 'boolean') ||
       !range(controls.Temperature, 0.05, 2) || !range(controls.TopP, 0.01, 1) ||
       (controls.GuidanceScale != null && !range(controls.GuidanceScale, 1, 8)) ||
@@ -333,13 +334,11 @@ const PROFILES = {
   hard:   { frets: 5, chordSize: 2, reach: 3, minGap: 0 }
 };
 
-function applyDifficultyProfile(body, difficulty, parts) {
-  const profile = PROFILES[difficulty];
-  if (!profile) return body;
+function readGuitarTrack(body, parts) {
   const resolution = Number(parts.get('Song')?.match(/^\s*Resolution\s*=\s*(\d+)/m)?.[1]);
   const tempo = [...parts.get('SyncTrack').matchAll(/^\s*(\d+)\s*=\s*B\s+(\d+)/gm)]
     .map(m => ({ tick: +m[1], bpm: +m[2] }));
-  if (!resolution || !tempo.length || tempo[0].tick !== 0 || tempo.some(t => !t.bpm)) return body;
+  if (!resolution || !tempo.length || tempo[0].tick !== 0 || tempo.some(t => !t.bpm)) return null;
   const groups = new Map();
   const lines = body.split('\n');
   const protectedStarts = [];
@@ -355,7 +354,8 @@ function applyDifficultyProfile(body, difficulty, parts) {
     else group.gems.push({ i, lane, length });
   }
   const notes = [...groups.values()].filter(n => n.gems.length).sort((a, b) => a.tick - b.tick);
-  if (!notes.length) return body;
+  if (!notes.length) return null;
+  const offset = Number(parts.get('Song').match(/^\s*Offset\s*=\s*([^\r\n]+)/m)?.[1] ?? 0);
   let grid = 0, seconds = 0, phrase = 0;
   const rate = () => 60000 / (resolution * tempo[grid].bpm);
   for (const n of notes) {
@@ -369,9 +369,32 @@ function applyDifficultyProfile(body, difficulty, parts) {
     // Never erase the entrance, ending, a held note or a star power phrase.
     n.keep = n === notes[0] || n === notes[notes.length - 1] || n.gems.some(g => g.length > 0);
     while (phrase < protectedStarts.length && protectedStarts[phrase].start <= n.tick) {
-      if (protectedStarts[phrase++].end > n.tick) n.keep = true;
+      if (protectedStarts[phrase++].end > n.tick) {
+        n.entrance = true;
+        n.keep = true;
+      }
     }
   }
+  // Queries for phrase boundaries may be out of order.
+  const clock = tick => {
+    let seconds = offset, start = 0, bpm = tempo[0].bpm;
+    for (const change of tempo) {
+      if (change.tick > tick) break;
+      seconds += (change.tick - start) * 60000 / (resolution * bpm);
+      start = change.tick;
+      bpm = change.bpm;
+    }
+    return seconds + (tick - start) * 60000 / (resolution * bpm);
+  };
+  return { resolution, notes, lines, body, clock, offset };
+}
+
+function applyDifficultyProfile(body, difficulty, parts) {
+  const profile = PROFILES[difficulty];
+  if (!profile) return body;
+  const track = readGuitarTrack(body, parts);
+  if (!track) return body;
+  const { resolution, notes, lines } = track;
   const kept = [];
   for (const [index, n] of notes.entries()) {
     const prev = kept.at(-1);
@@ -446,6 +469,297 @@ function applyDifficultyProfile(body, difficulty, parts) {
     }
   }
   return lines.filter((_, i) => !remove.has(i)).join('\n');
+}
+
+// The review runs on the playable part, after the ordinary difficulty profile.
+// Keep the original notes around each phrase. Only the worker sees the other
+// parts' activity; the model receives just the generated part being retried.
+const trackName = level => level[0].toUpperCase() + level.slice(1) + 'Single';
+const guitarLevels = ['easy', 'medium', 'hard', 'expert'];
+function easeChordRuns(track, level) {
+  const { notes, lines, resolution } = track;
+  if (level === 'easy') return 0;
+  const mask = note => note.gems.reduce((m, g) => m | (1 << g.lane), 0);
+  const remove = new Set();
+  let count = 0;
+  for (let i = 0; i < notes.length;) {
+    if (notes[i].gems.length < 2) { i++; continue; }
+    const start = i++;
+    while (i < notes.length && notes[i].gems.length >= 2 && notes[i].time - notes[i - 1].time <= 0.75) i++;
+    let previous = -2;
+    for (let j = start; j < i;) {
+      const shape = mask(notes[j]);
+      const first = j++;
+      while (j < i && mask(notes[j]) === shape) j++;
+      // In a continuous chord passage allow the repeated second strum of
+      // a pair to relax. Keep every chord change and the final accent.
+      const mixedRun = (level === 'hard' && i - start >= 8) || (level === 'medium' && i - start >= 5);
+      const minRun = { medium: 3, hard: 4, expert: 8 }[level];
+      if (j - first < (mixedRun ? 2 : minRun)) continue;
+      for (let k = first + 1; k < (mixedRun ? Math.min(j, i - 1) : j - 1); k++) {
+        const n = notes[k];
+        if (n.entrance || n.markers.some(index => /=\s*N\s+5\s/.test(lines[index])) || previous === k - 1 ||
+            n.tick % (resolution * (level === 'expert' ? 1 : 2)) === 0) continue;
+        // On Medium a short offbeat pair with identical releases can be
+        // played as one held note of exactly the original duration.
+        if (n.keep && !(level === 'medium' && !n.beat &&
+            n.gems.every(g => g.length === n.gems[0].length && g.length < resolution))) continue;
+        const lead = Math.max(...n.gems.map(g => g.lane));
+        for (const g of n.gems) if (g.lane !== lead) remove.add(g.i);
+        previous = k;
+        count++;
+      }
+    }
+  }
+  if (count) track.body = lines.filter((_, i) => !remove.has(i)).join('\n');
+  return count;
+}
+
+function phraseGaps(tracks, saved = {}) {
+  const activity = new Map();
+  for (const level of guitarLevels) {
+    const track = tracks.get(level);
+    if (track) {
+      const beats = [];
+      for (const n of track.notes) {
+        const b = Math.floor(n.tick / track.resolution);
+        if (b >= 16384) break;
+        beats[b] = (beats[b] || 0) + 1;
+      }
+      activity.set(level, beats);
+    } else if (Array.isArray(saved[level]) && saved[level].length <= 16384 &&
+        saved[level].every(n => Number.isSafeInteger(n) && n >= 0)) activity.set(level, saved[level]);
+  }
+  const gaps = [];
+  for (const [level, track] of tracks) {
+    const { notes, resolution } = track;
+    const peers = [...activity].filter(([k]) => k !== level).map(([, a]) => a);
+    let release = 0;
+    for (let i = 1; i < notes.length; i++) {
+      const l = notes[i - 1], r = notes[i];
+      release = Math.max(release, ...l.gems.map(g => l.tick + g.length));
+      if (r.time - l.time < 4 || release >= r.tick || r.time + track.offset - track.clock(release) < 4) continue;
+      const start = Math.floor(release / resolution) + 1;
+      const end = Math.floor(r.tick / resolution);
+      if (end - start < 4 || end - start > 48 || end > 16384) continue;
+      // Evidence must span the rest. A single busy burst by itself is weak.
+      const counts = [];
+      for (const beats of peers) {
+        let total = 0, occupied = 0;
+        for (let b = start; b < end; b++) {
+          if (beats[b]) { total += beats[b]; occupied++; }
+        }
+        if (total >= 4 && occupied >= 0.45 * (end - start)) counts.push(total);
+      }
+      // Never turn a shared rest into a solo. A lone newly generated
+      // difficulty requires stronger, continuous guitar evidence below.
+      if (peers.length && !counts.length) continue;
+      gaps.push({ level, track, i, startTick: start * resolution, endTick: end * resolution,
+        peers, votes: counts.length, maxCount: counts.length ? Math.max(...counts) : 0 });
+    }
+  }
+  return gaps;
+}
+
+// Fretformer already has a separated, 80-band mel spectrogram at this point.
+// Reduce it to energy and spectral rises in the guitar and the whole mix.
+// The bounded reader handles only the pinned mel-stems format. Missing or
+// unfamiliar data means keeping the model's first take.
+const frameRate = 22050 / 512;
+function phraseAudio(compressed) {
+  const data = require('node:zlib').gunzipSync(compressed, { maxOutputLength: 96 * 1024 * 1024 });
+  const size = data.readUInt32LE(0);
+  if (!size || size > 8192) throw Error('Invalid mel header.');
+  const info = JSON.parse(data.toString('utf8', 4, 4 + size));
+  const frames = info.shapes?.[0]?.[1];
+  let at = 4 + size + size % 2;
+  if (info.format !== 'autochart-mel-tables' || info.version !== 1 ||
+      !info.recipe?.startsWith('transcriber-mel-80+mel-stems-') ||
+      !Array.isArray(info.channels) || !info.channels.includes('guitar') ||
+      !Number.isSafeInteger(frames) || frames < 2 || info.shapes.length !== info.channels.length ||
+      !info.shapes.every(([bins, n]) => bins === 80 && n === frames) ||
+      data.length !== at + info.channels.length * 80 * frames * 2) throw Error('Unknown mel tables.');
+  const mix = new Float64Array(frames), leads = new Map();
+  const attack = new Float64Array(frames);
+  const power = Float64Array.from({ length: 80 * 256 + 1 }, (_, n) => 10 ** ((n / 256 - 80) / 10));
+  const log = power.map(p => Math.log1p(p * 1e5));
+  for (const stem of info.channels) {
+    const lead = ['guitar', 'piano', 'other'].includes(stem);
+    const powerByFrame = lead && new Float64Array(frames);
+    const rises = lead && new Float64Array(frames);
+    if (lead) leads.set(stem, { energy: powerByFrame, rises });
+    for (let bin = 0; bin < 80; bin++) {
+      let prev = 0;
+      for (let t = 0; t < frames; t++, at += 2) {
+        const n = (prev + data.readUInt16LE(at)) & 65535;
+        if (n >= power.length) throw Error('Out of range mel value.');
+        const rise = Math.max(0, log[n] - log[prev]);
+        mix[t] += power[n];
+        attack[t] += rise;
+        if (lead) { powerByFrame[t] += power[n]; rises[t] += rise; }
+        prev = n;
+      }
+    }
+  }
+  const mean = values => values.reduce((a, b) => a + b, 0) / frames;
+  for (const lead of leads.values()) lead.mean = mean(lead.energy);
+  return { mix, attack, leads, meanMix: mean(mix) };
+}
+
+function peakMatch(rise, seconds) {
+  const t = Math.round(seconds * frameRate);
+  if (t < 3 || t + 3 >= rise.length) return false;
+  let local = 0, count = 0;
+  for (let i = Math.max(0, t - 14); i <= Math.min(rise.length - 1, t + 14); i++) {
+    local += rise[i];
+    count++;
+  }
+  const threshold = 1.4 * local / count;
+  for (let i = t - 2; i <= t + 2; i++)
+    if (rise[i] > threshold && rise[i] >= rise[i - 1] && rise[i] > rise[i + 1]) return true;
+  return false;
+}
+
+function inspectGap(gap, audio) {
+  const { track, startTick, endTick, votes, i } = gap;
+  const start = track.clock(startTick), end = track.clock(endTick);
+  const duration = end - start;
+  const a = Math.round(start * frameRate), b = Math.round(end * frameRate);
+  if (duration < 2.5 || a < 0 || b > audio.mix.length) return null;
+  // Compare the lead with the surrounding music as well as the track. A loud
+  // drum or vocal entrance alone must not trigger guitar generation.
+  const mean = (x, from, to) => {
+    const window = x.subarray(Math.max(0, from), to);
+    return window.reduce((m, n) => m + n, 0) / Math.max(1, window.length);
+  };
+  const mix = mean(audio.mix, a, b);
+  if (mix < audio.meanMix * 0.04) return null;
+  const context = Math.round(8 * frameRate);
+  const neighbors = track.notes.slice(Math.max(0, i - 12), i + 12);
+  for (const stem of ['guitar', 'piano', 'other']) {
+    const lead = audio.leads.get(stem);
+    if (!lead) continue;
+    const energy = mean(lead.energy, a, b);
+    const nearby = (mean(lead.energy, a - context, a) + mean(lead.energy, b, b + context)) / 2;
+    if (energy < lead.mean * 0.025 || energy < nearby * 0.015 || energy < mix * 0.001) continue;
+    // A melodic handoff needs independent support from two other parts.
+    // Never follow the drum, vocal or bass channel simply because it is loud.
+    if (stem !== 'guitar' && (votes < 2 || energy < 0.015 * mix)) continue;
+    const support = neighbors.filter(n => peakMatch(lead.rises, n.time + track.offset)).length / neighbors.length;
+    if (stem === 'other' && (support < 0.5 || nearby < energy * 0.2)) continue;
+    let active = 0;
+    for (let t = a; t < b; t++) if (lead.energy[t] >= lead.mean * 0.01) active++;
+    const fraction = active / (b - a);
+    if (fraction < 0.4) continue;
+    if (!votes && (duration < 5 || fraction < 0.8 || energy < 0.35 * lead.mean ||
+        energy < 0.08 * mix || support < 0.55)) continue;
+    return { ...gap, duration, stem, lead, support, rank: 2 * votes + fraction + support };
+  }
+  return null;
+}
+
+// Never accept a whole replacement chart. Extract only new note lines inside
+// the empty beats, re-apply the difficulty limits and check both boundaries.
+function acceptFill(parts, retry, gap, audio) {
+  const { level, startTick, endTick, track, i, peers, votes, duration, maxCount, lead } = gap;
+  const name = trackName(level);
+  if (!retry.has(name) || !retry.has('Song') ||
+      retry.get('SyncTrack')?.replace(/\s/g, '') !== parts.get('SyncTrack').replace(/\s/g, '')) return null;
+  const inside = [];
+  let lastTick = startTick;
+  for (const line of retry.get(name).split('\n')) {
+    const m = /^\s*(\d+)\s*=\s*N\s+([0-7])\s+(\d+)\s*$/.exec(line);
+    if (!m || +m[1] < startTick || +m[1] >= endTick) continue;
+    if (+m[1] < lastTick || +m[1] + +m[3] > endTick) return null;
+    lastTick = +m[1];
+    inside.push(line);
+  }
+  if (!inside.length) return null;
+  const phrase = readGuitarTrack(applyDifficultyProfile(inside.join('\n'), level, parts), retry);
+  if (!phrase || phrase.resolution !== track.resolution || phrase.offset !== track.offset) return null;
+  const notes = phrase.notes;
+  const limits = { easy: 3, medium: 4.5, hard: 6.5, expert: 10 };
+  if (notes.length < Math.max(4, duration * 0.75) || notes.length > duration * limits[level] ||
+      (votes && notes.length > maxCount * 1.6) ||
+      notes.at(-1).time - notes[0].time < duration * 0.5) return null;
+  const minSpacing = PROFILES[level]?.minGap || 0.065;
+  let prev = track.notes[i - 1].time, aligned = 0, supported = 0, agreed = 0;
+  for (const n of notes) {
+    if (n.time - prev < minSpacing * 0.8 ||
+        new Set(n.gems.map(g => g.lane)).size !== n.gems.length ||
+        (n.gems.length > 1 && n.gems.some(g => g.lane === 7))) return null;
+    const t = n.time + track.offset;
+    if (peakMatch(audio.attack, t)) aligned++;
+    if (peakMatch(lead.rises, t)) supported++;
+    if (peers.some(beats => beats[Math.floor(n.tick / track.resolution)])) agreed++;
+    prev = n.time;
+  }
+  if (track.notes[i].time - prev < minSpacing * 0.8 ||
+      aligned < notes.length * 0.65 || supported < notes.length * (votes ? 0.60 : 0.75) ||
+      (votes && agreed < notes.length * 0.70)) return null;
+  easeChordRuns(phrase, level);
+  // Merge by tick so existing star power and event lines stay in order.
+  const lines = track.lines;
+  const extra = phrase.body.split('\n');
+  const tick = line => Number(line.match(/^\s*(\d+)\s*=/)?.[1]);
+  let cursor = 0;
+  const merged = [];
+  for (const line of lines) {
+    while (cursor < extra.length && tick(extra[cursor]) < tick(line)) merged.push(extra[cursor++]);
+    merged.push(line);
+  }
+  if (cursor !== extra.length) return null;
+  return { body: merged.join('\n'), added: notes.length, stem: gap.stem };
+}
+
+// Keep successful checks and rejected takes separate from raw inference.
+// Review depends on all the playable parts and any saved beat counts.
+async function reviewPhrases(parts, levels, saved, coverage, charts, scope, loadAudio, retry, report) {
+  const tracks = new Map();
+  for (const level of levels) {
+    const name = trackName(level);
+    const track = readGuitarTrack(parts.get(name), parts);
+    if (!track) continue;
+    const eased = easeChordRuns(track, level);
+    if (eased) {
+      coverage[level].lighterChords = eased;
+      parts.set(name, track.body);
+      track.lines = track.body.split('\n');
+    }
+    tracks.set(level, track);
+  }
+  const gaps = phraseGaps(tracks, saved);
+  if (!gaps.length) return;
+  const key = hashText(JSON.stringify([scope, [...parts], saved]));
+  const file = contained(charts, 'review-' + key + '.json');
+  let decision;
+  try {
+    const item = await readJsonBounded(file, MAX_CHART_BYTES);
+    if (item.sha256 === hashText(JSON.stringify([key, item.decision])) &&
+        (item.decision?.status !== 'filled' || typeof item.decision.body === 'string')) decision = item.decision;
+  } catch {}
+  if (!decision) {
+    const audio = await loadAudio();
+    if (!audio) return;
+    const eligible = gaps.map(g => inspectGap(g, audio)).filter(Boolean).sort((a, b) => b.rank - a.rank);
+    decision = { status: 'rest' };
+    if (eligible.length) {
+      const gap = eligible[0];
+      const level = gap.level;
+      report('Reviewing ' + level + ' passage against ' + gap.stem);
+      const result = await retry(gap);
+      const fill = acceptFill(parts, result, gap, audio);
+      decision = fill ? { status: 'filled', level, ...fill } : { status: 'retained', level };
+    }
+    const sha256 = hashText(JSON.stringify([key, decision]));
+    await atomicJson(file, { decision, sha256 }).catch(() => {});
+  }
+  if (decision.level && tracks.has(decision.level)) {
+    const { level, body, status, added, stem } = decision;
+    if (status === 'filled') parts.set(trackName(level), body);
+    coverage[level].phraseCheck = { status, added, stem };
+    report(status === 'filled' ? 'Recovered ' + added + ' ' + level + ' attacks' : 'Kept original ' + level + ' passage');
+  }
 }
 
 // Predictions are relative to the detector's beat zero. On an unsmoothed
@@ -677,6 +991,9 @@ async function generate(p) {
   if (!fs.existsSync(p.audioPath)) throw Error('Input audio missing.');
   for (const difficulty of options.Difficulties) resolveGeneration(options, generator, difficulty);
   const all = new Map();
+  const review = options.Autochart?.AutoByDifficulty && !options.Autochart.SkipPhraseReview;
+  let reviewGrid;
+  const nativeTracks = new Map();
   const coverage = Object.create(null);
   const { workspace, cacheRoot } = await generationDirectories(p.outputDirectory, p.cacheDirectory);
   const digest = await hashFile(p.audioPath);
@@ -693,6 +1010,69 @@ async function generate(p) {
   let cache, demucsWorkspace, timingWorkspace;
   let hardwareMode = options.Device;
   let batch = null;
+  async function openCache() {
+    cache = await openPreprocessingCache(cacheRoot, scope);
+    if (cache.reusable) progress('Reusing verified inference preprocessing');
+    const safety = require(path.join(UPSTREAM, 'electron/demucsWorkspace.cjs'));
+    demucsWorkspace = await safety.resolveDemucsWorkspace(cache.directory, digest, generator.separation?.stemSet || 'demucs_default');
+    timingWorkspace = await safety.resolveTimingWorkspace(cache.directory, digest);
+  }
+  function makeJob(difficulty, out, resolved) {
+    return { schemaVersion: 1, jobId: request.id + '-' + difficulty, generatorId: generator.id,
+      generator, engineVersion: engine.engineVersion, audioPath: p.audioPath, audioSha256: digest,
+      originalAudioSha256: digest, outputDir: out, cacheDir: cache.directory,
+      demucsWorkspace, timingWorkspace, title: p.track.Title,
+      metadata: { title: p.track.Title, artist: p.track.Artist, charter: 'Autochart' }, difficulty,
+      hardwareMode, sourceTransform: { kind: 'original', leadInSilenceSeconds: 0 },
+      generation: { resolved },
+      engine: { modelsFolder: p.modelRoot }, createdAt: Date.now() };
+  }
+
+  async function loadAudio() {
+    if (!cache) await openCache();
+    const file = contained(cache.directory, path.join(path.relative(cache.directory, demucsWorkspace),
+      'stems_mel_stems', 'audio_' + digest, 'mel-tables.bin'));
+    const stat = await fsp.lstat(file);
+    if (!stat.isFile() || stat.size > 64 * 1024 * 1024) return null;
+    return phraseAudio(await fsp.readFile(file));
+  }
+
+  async function retryPhrase({ level, startTick, endTick }) {
+    if (Object.values(coverage).every(entry => entry.cached)) await verifyGenerationModel(p, required);
+    const out = contained(workspace, 'phrase-' + crypto.randomUUID());
+    await fsp.mkdir(out);
+    const resolved = resolveGeneration(options, generator, level);
+    const job = makeJob(level, out, resolved);
+    job.jobId += '-phrase';
+    // Only this take's original prediction supplies the model context.
+    // Profile simplification would change what the model sees around the gap.
+    const input = new Map(reviewGrid);
+    input.set(trackName(level), nativeTracks.get(level));
+    const sections = ['Song', 'SyncTrack', 'Events', trackName(level)];
+    job.inpaint = {
+      chartText: sections.filter(k => input.has(k)).map(k => '[' + k + ']\n{' + input.get(k) + '}\n').join('\n'),
+      difficulty: level, regions: [{ startTick, endTick }], tries: 1, seed: (resolved.seed + 1) % 2147483647
+    };
+    const jobPath = contained(out, 'job.json');
+    await fsp.writeFile(jobPath, JSON.stringify(job));
+    let lastUpdate = 0;
+    await run(process.execPath, [path.join(UPSTREAM, 'engine/bin/autochart-engine.cjs'), 'generate', '--job', jobPath],
+      UPSTREAM, line => {
+        try {
+          const event = JSON.parse(line);
+          if (event.type === 'inpaint_progress' && event.total > 0 && Date.now() - lastUpdate >= 500) {
+            lastUpdate = Date.now();
+            progress('Checking ' + level + ' passage (' + event.done + '/' + event.total + ' beats)', 0.98);
+          }
+        } catch {}
+      }, { AUTOCHART_FFMPEG_PATH: p.ffmpegPath || 'ffmpeg' });
+    const result = await readJsonBounded(contained(out, 'result.json'), MAX_CHART_BYTES);
+    if (result.status !== 'completed' || result.jobId !== job.jobId) throw Error('Incomplete phrase retry.');
+    const file = contained(out, 'chart/notes.chart');
+    const stat = await fsp.lstat(file);
+    if (!stat.isFile() || stat.size > MAX_CHART_BYTES) throw Error('Invalid retry chart.');
+    return blocks(await fsp.readFile(file, 'utf8'));
+  }
   const tryBatch = options.Device === 'cpu' && options.Difficulties.length > 1 && process.env.YARG_AUTOCHART_BATCH !== '0';
   try {
   for (const [index, difficulty] of options.Difficulties.entries()) {
@@ -703,23 +1083,12 @@ async function generate(p) {
     if (!parts) {
     if (!cache) {
       await verifyGenerationModel(p, required);
-      cache = await openPreprocessingCache(cacheRoot, scope);
-      if (cache.reusable) progress('Reusing verified inference preprocessing');
-      const safety = require(path.join(UPSTREAM, 'electron/demucsWorkspace.cjs'));
-      demucsWorkspace = await safety.resolveDemucsWorkspace(cache.directory, digest, generator.separation?.stemSet || 'demucs_default');
-      timingWorkspace = await safety.resolveTimingWorkspace(cache.directory, digest);
+      await openCache();
     }
     const out = contained(workspace, difficulty);
     await fsp.rm(out, { recursive: true, force: true });
     await fsp.mkdir(out, { recursive: true });
-    const job = { schemaVersion: 1, jobId: request.id + '-' + difficulty, generatorId: generator.id,
-      generator, engineVersion: engine.engineVersion, audioPath: p.audioPath, audioSha256: digest,
-      originalAudioSha256: digest, outputDir: out, cacheDir: cache.directory,
-      demucsWorkspace, timingWorkspace, title: p.track.Title,
-      metadata: { title: p.track.Title, artist: p.track.Artist, charter: 'Autochart' }, difficulty,
-      hardwareMode, sourceTransform: { kind: 'original', leadInSilenceSeconds: 0 },
-      generation: { resolved },
-      engine: { modelsFolder: p.modelRoot }, createdAt: Date.now() };
+    const job = makeJob(difficulty, out, resolved);
     if (sourceChart) {
       const directory = contained(out, 'source_chart');
       await fsp.mkdir(directory);
@@ -786,7 +1155,7 @@ async function generate(p) {
     const safeChart = contained(out, path.relative(out, path.resolve(chartPath)));
     const chartText = await fsp.readFile(safeChart, 'utf8');
     parts = blocks(chartText);
-    const expectedTrack = difficulty[0].toUpperCase() + difficulty.slice(1) + 'Single';
+    const expectedTrack = trackName(difficulty);
     if (!parts.has('Song') || !parts.has('SyncTrack') || !parts.has(expectedTrack))
       throw Error('Engine omitted required chart sections.');
     if (!sourceChart) {
@@ -802,12 +1171,18 @@ async function generate(p) {
       coverage[difficulty] = { cached: true };
       progress(difficulty + ': reused verified chart', index / options.Difficulties.length);
     }
-    const name = difficulty[0].toUpperCase() + difficulty.slice(1) + 'Single';
+    const name = trackName(difficulty);
     if (!parts.has(name)) throw Error('Engine omitted requested difficulty.');
     // Keep profiles independent from the export precision. Both settings
     // reuse the same raw inference on a cold run or an exact cache hit.
     const track = options.Autochart?.AutoByDifficulty
       ? applyDifficultyProfile(parts.get(name), difficulty, parts) : parts.get(name);
+    if (review && !reviewGrid) {
+      reviewGrid = new Map();
+      for (const k of ['Song', 'SyncTrack', 'Events']) if (parts.has(k)) reviewGrid.set(k, parts.get(k));
+      // Run the same tests for both smoothed export modes.
+      if (!sourceChart) alignGeneratedGrid(reviewGrid, beatTimes);
+    }
     if (!sourceChart && (options.Autochart?.PreciseTiming || !resolved.timingSmoothing.enabled))
       alignGeneratedGrid(parts, beatTimes);
     if (!all.size) for (const key of ['Song', 'SyncTrack', 'Events']) if (parts.has(key)) all.set(key, parts.get(key));
@@ -815,12 +1190,28 @@ async function generate(p) {
     if (all.get('SyncTrack') !== parts.get('SyncTrack') || offset(all.get('Song')) !== offset(parts.get('Song')))
       throw Error('Difficulties have inconsistent timing; refusing to merge.');
     all.set(name, track);
-    progress(difficulty + ': completed', (index + 1) / options.Difficulties.length);
+    if (review) {
+      nativeTracks.set(difficulty, parts.get(name));
+      reviewGrid.set(name, track);
+    }
+    if (!review || index + 1 < options.Difficulties.length)
+      progress(difficulty + ': completed', (index + 1) / options.Difficulties.length);
   }
   } finally {
     if (batch && await batch.close() !== 0) throw Error('Batch engine did not exit successfully.');
   }
   if (!all.has('Song') || !all.has('SyncTrack')) throw Error('Invalid chart sections.');
+  if (review) {
+    try {
+      await reviewPhrases(reviewGrid, options.Difficulties, p.phraseActivity || {}, coverage, charts,
+        hashText(JSON.stringify([scope, [...nativeTracks]])), loadAudio, retryPhrase, message => progress(message, 0.98));
+    } catch {
+      // A failed optional check must not discard completed tracks.
+      progress('Phrase check unavailable. Retaining original passage.', 0.99);
+    }
+    for (const d of options.Difficulties) all.set(trackName(d), reviewGrid.get(trackName(d)));
+    progress(options.Difficulties.at(-1) + ': completed', 1);
+  }
   all.set('Song', all.get('Song').replace(/^\s*(MusicStream|GuitarStream|BassStream|RhythmStream|DrumStream)\s*=.*$/gm, '') + '\n  MusicStream = "song.ogg"\n');
   const output = contained(p.outputDirectory, 'notes.chart');
   await fsp.writeFile(output, [...all].map(([name, body]) => `[${name}]\n{${body}}\n`).join('\n'));
@@ -850,4 +1241,4 @@ async function main() {
   catch (error) { emit({ type: 'error', message: String(error.message || error), code: 'autochart_failure' }); }
 }
 if (require.main === module) main().catch(error => { process.stderr.write(error.message + '\n'); process.exitCode = 1; });
-module.exports = { alignGeneratedGrid, applyDifficultyProfile, runIsolated, contained, generationDirectories, blocks, resolveGeneration, importedTiming, openPreprocessingCache, sealPreprocessingCache, readCachedChart, saveCachedChart, selectedComponentCatalog, supportedModel, requiredComponents, batchEnginePath };
+module.exports = { readGuitarTrack, easeChordRuns, phraseGaps, phraseAudio, inspectGap, acceptFill, reviewPhrases, alignGeneratedGrid, applyDifficultyProfile, runIsolated, contained, generationDirectories, blocks, resolveGeneration, importedTiming, openPreprocessingCache, sealPreprocessingCache, readCachedChart, saveCachedChart, selectedComponentCatalog, supportedModel, requiredComponents, batchEnginePath };

@@ -557,10 +557,17 @@ namespace YARG.Settings.Metadata
                 Button("Chart style: " + (current.AutoByDifficulty ? "Auto by difficulty" : "Manual"), () =>
                     Choose("Chart style", new[] { "Auto by difficulty", "Manual settings" },
                         index => Apply(next => next.AutoByDifficulty = index == 0), Reopen));
+                if (current.AutoByDifficulty && model.SupportsPhraseReview)
+                    Button("Phrase checks: " + (current.SkipPhraseReview ? "Off" : "On"), () =>
+                        Apply(next => next.SkipPhraseReview = !next.SkipPhraseReview));
                 if (current.AutoByDifficulty)
                     Button("How Auto works", () => Explain("Auto by difficulty",
                         "Easy uses three frets and single notes. Medium uses four frets and simpler chords. " +
-                        "Hard keeps all five frets with up to two notes per chord. Expert keeps the model’s notes. " +
+                        "Hard keeps all five frets with up to two notes per chord. " +
+                        (model.SupportsPhraseReview
+                            ? "Phrase checks ease long chord repeats and can retry one missing passage per song, including on Expert. " +
+                              "A retry takes extra time. Saved parts stay intact. "
+                            : "Expert keeps the model’s notes. ") +
                         "Select Manual settings to adjust sampling and style controls."));
             }
             if (importedTiming)

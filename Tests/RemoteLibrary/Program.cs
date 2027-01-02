@@ -418,6 +418,26 @@ send({type:'error',message:'unsupported'});
     private static void TestLocalChartMerge()
     {
         const string original = "[Song]\n{\n  Resolution = 480\n  Offset = 0\n}\n[SyncTrack]\n{\n  0 = B 120000\n  960 = B 90000\n}\n[Events]\n{\n  0 = E \"section intro\"\n}\n[ExpertSingle]\n{\n  480 = N 3 120\n  960 = N 2 0\n}\n";
+        var options = new GenerationOptions { Difficulties = new[] { "easy" },
+            Autochart = new AutochartGenerationOptions { AutoByDifficulty = true } };
+        var review = new ChartModel { SupportsPhraseReview = true, SupportsDifficultyProfiles = true, AutochartOptionsVersion = 2 };
+        const string extras = "480 = N 0 120\n  480 = N 3 120\n  480 = N 6 0\n  600 = S 2 50\n  720 = N 7 0";
+        var activity = LocalChartGeneration.PhraseActivity(original.Replace("480 = N 3 120", extras), options, review);
+        Check(activity.Count == 1 && activity["expert"].SequenceEqual(new[] { 0, 2, 1 }),
+            "phrase review sends beat counts only and ignores technique markers, phrases and chord duplicates");
+        options.Difficulties = new[] { "expert" };
+        Check(LocalChartGeneration.PhraseActivity(original, options, review) == null, "omit levels being replaced");
+        options.Difficulties = new[] { "easy" };
+        options.Autochart.AutoByDifficulty = false;
+        Check(LocalChartGeneration.PhraseActivity(original, options, review) == null, "manual mode omits phrase activity");
+        options.Autochart.AutoByDifficulty = true;
+        Check(JObject.FromObject(options.Autochart)["SkipPhraseReview"] == null, "legacy fingerprints omit default phrase checks");
+        options.Autochart.SkipPhraseReview = true;
+        Check(options.Copy().Autochart.SkipPhraseReview && LocalChartGeneration.PhraseActivity(original, options, review) == null,
+            "disabling phrase checks persists and omits saved activity");
+        options.Autochart.ValidateFor(review);
+        review.SupportsPhraseReview = false;
+        Reject(() => options.Autochart.ValidateFor(review), "cannot configure phrase checks with older adapters");
         var timing = LocalChartGeneration.TimingSnapshot(original, 0.125);
         var savedTiming = LocalChartGeneration.TimingSnapshot(original.Replace("Offset = 0", "Offset = 0.125"));
         Check(savedTiming == timing && !savedTiming.Contains("Single]") && !savedTiming.Contains("[Events]"),

@@ -11,9 +11,20 @@ Open **Autochart generation options → Chart style**. Auto starts with Standard
 | Easy | Single notes on green through yellow, no tap or forced HOPO flags | Thin runs faster than 260 ms between attacks |
 | Medium | Green through blue, up to two notes within a two-fret span | Thin runs faster than 140 ms and lighten repeated chords between accents |
 | Hard | All five frets, open notes and up to two notes within a three-fret span | Preserve attacks and lighten fast offbeat chord repetitions |
-| Expert | Native model output | Unchanged |
+| Expert | Native model shapes before optional phrase checks | Full rhythm |
 
-Spacing targets allow isolated pickups. First and last attacks, held attacks and entrances to star power phrases take priority. Overlapping holds release before the next attack on Easy and Medium. Hard only shortens a hold if that fret is needed again. Filtering never adds a timestamp. These guidelines do not guarantee increasing note counts on every song. Switch to **Manual settings** to keep native shapes and adjust the controls directly. Auto remembers manual values and ignores them until you switch back. Solo markers and timing smoothing are shared, with smoothing disabled under imported sync. Fretformer 3 ignores the force-solo option, so its menu omits it.
+Spacing targets allow isolated pickups. First and last attacks, held attacks and entrances to star power phrases take priority. Overlapping holds release before the next attack on Easy and Medium. Hard only shortens a hold if that fret is needed again. Difficulty filtering never adds a timestamp. Phrase checks can accept a new model passage in a long rest as described below. These guidelines do not guarantee increasing note counts on every song. Switch to **Manual settings** to keep native shapes and adjust the controls directly. Auto remembers manual values and ignores them until you switch back. Solo markers and timing smoothing are shared, with smoothing disabled under imported sync. Fretformer 3 ignores the force-solo option, so its menu omits it.
+
+## Phrase checks
+
+Under **Advanced Autochart options → Chart style → Auto by difficulty**, **Phrase checks** defaults to on in adapter 0.11.0. Turn it off to keep the original Auto profiles with no additional chord changes or section retries. Manual settings always bypass these checks. Existing charts stay intact when changing this setting or adding another part.
+
+* **Repeated chords.** Keep chord changes and accents. In a sustained run, selected weaker repeats become single attacks on the lead fret. Expert requires eight consecutive identical chords and keeps every full beat. Hard can ease repeated pairs inside longer strings of chords. Medium can reduce a short offbeat held pair with matching releases to one held note of the same length. Tap flags, forced HOPOs, star power entrances and timestamps are protected.
+* **Coverage.** The worker compares internal gaps after sustains with activity on other levels. On expansion the host sends counts per beat separately from the timing snapshot. No saved note data goes to Fretformer. Shared rests, isolated bursts and long holds do not qualify. Only gaps of at least four seconds with 4–48 interior beats are considered.
+* **Lead instrument.** Use the existing separated audio features to check for a continuing guitar part. Piano or other melodic material needs support from at least two other levels. The latter also needs local continuity. Without another level, a longer gap needs strong, sustained guitar evidence and matching nearby attacks. Estimated stems can be imperfect.
+* **One optional retry per song.** The highest-ranked qualifying gap gets one Fretformer inpainting attempt on the same tempo map, using the generated take as context and the next deterministic seed. The adapter extracts only attacks within that interval. It checks spacing, density, boundaries, agreement with the lead and mix, and peer activity before merging. If evidence is weak, the retry fails, or validation rejects it, the original passage stays in place. An accepted or rejected evaluation is cached for identical inputs.
+
+This check targets missing phrases. It cannot identify every wrong instrument or tell whether every rest was intentional. It never shifts playback calibration.
 
 ## Beat timing
 
@@ -36,13 +47,13 @@ The adapter stores verified beat times alongside the raw inference. Changing bet
 - Local audio is taken from recognized song/stem files. The original audio and video files are not changed. A single inference slot is shared with the download queue.
 - A missing or empty result, incompatible timing map, unsupported explicit timing anchors, changed source chart, cancellation or validation error cannot publish generated notes over a manual chart.
 - Current local support is limited to standard UTF-8 unpacked notes.chart songs. MIDI and packed song formats, and instruments not supported by Fretformer, are not edited by this implementation.
-- Update the YARG build to install adapter 0.10.0, then explicitly enable its new executable digest. Installed models and runtime are retained.
+- Update the YARG build to install adapter 0.11.0, then explicitly enable its new executable digest. Installed models and runtime are retained.
 
 ## Progress and sampling
 
 Remote import rows show a single estimated overall percentage and a progress bar. Select an active row for a live checklist of acquisition, media preparation, charting, publication and registration; chart-only updates skip acquisition and preparation. The estimate combines independent work fractions so concurrent video encoding and chart inference cannot reset it. The weights are not an elapsed-time prediction; first-time model setup, retries and cache hits can change the time remaining. Only successful library registration reaches 100%.
 
-New jobs use Auto when supported and no options were saved. Explicit sampling overrides and queued jobs keep their previous behavior. When expanding a pre-0.9 Standard Expert-only Autochart import, YARG uses the current Auto preference for newly added levels if the model matches. Other saved imports retain their own settings.
+New jobs use Auto when supported and no options were saved. Manual sampling overrides and queued generation settings are retained. When expanding a pre-0.9 Standard Expert-only Autochart import, YARG uses the current Auto preference for newly added levels if the model matches. Other saved imports retain their own settings.
 
 ## Inline difficulty selection
 

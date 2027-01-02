@@ -64,10 +64,15 @@ Host fixture checks establish original-frame parity for native remux, not player
 
 ## Encoder context and local regeneration
 
-Adapter 0.10.0 uses the same pinned Fretformer 3 engine tree for existing Autochart 0.3.1 and fresh 0.3.2 installations. The derived CPU batch runner keeps one audio encoder result for the same session, beat count, channel count and SHA-256 of the beat-mel bytes. Each difficulty gets its own inference. Set `YARG_AUTOCHART_ENCODER_CACHE=0` to disable audio reuse or `YARG_AUTOCHART_BATCH=0` to run isolated processes. The short benchmark checks for three reuses and seeded byte parity. Only compare git baselines compatible with the selected runtime.
+Adapter 0.11.0 uses the same pinned Fretformer 3 engine tree for existing Autochart 0.3.1 and fresh 0.3.2 installations. The derived CPU batch runner keeps one audio encoder result for the same session, beat count, channel count and SHA-256 of the beat-mel bytes. Each difficulty gets its own inference. Set `YARG_AUTOCHART_ENCODER_CACHE=0` to disable audio reuse or `YARG_AUTOCHART_BATCH=0` to run isolated processes. The short benchmark checks for three reuses and seeded byte parity. Only compare git baselines compatible with the selected runtime.
 
 An exact raw-chart hit checks the input audio, timing, controls, runtime, model and adapter identities, checksum covering both chart and beat times, and required sections. It skips loading the preprocessing workspace and hashing weights that the job will never run. Every inference still verifies the model files. Changing a profile with identical underlying sampling can reuse a raw track. Changes to the worker or upstream pin invalidate prior cached results.
 
 The managed cache retains up to 96 remote entries under 2 GiB and 48 local entries under 1 GiB. Search keeps up to 12 successful, bounded pages in memory for 60 seconds, keyed by exact query and cursor. Menu cache hits skip the 400 ms typing delay. Callers get independent copies. Empty and failed requests remain retryable.
 
 The real benchmark accepts `--long-songs` (120, 240 and 480 second repeated procedural fixtures) and `--gpu-probe` (explicit WebGPU, actual provider in coverage). Records include model token/beat counts, source duration and any upstream length warnings. These are timing fixtures, not evidence of chart quality on real music. The current model's 1,280-beat/8,192-token bounds remain; do not report an incomplete model output as full-song coverage.
+
+
+### Optional phrase review
+
+With **Phrase checks** enabled in Auto, the adapter scans the generated guitar parts before returning the chart. When there are no suspect gaps it skips reading the stem tables. When evidence supports a retry, a single additional model call refills one region after the original engine exits. This can add latency on a first import. No lower resolution, shorter source audio or cheaper model is used. When the host provides persistent caching, the decision is stored separately from unmodified predictions. The key includes the inference scope, raw parts, playable parts, review timing and saved activity counts. Unchanged inputs can reuse an accepted repair or a decision to keep the original. Changing the review setting alone reuses the raw prediction.
