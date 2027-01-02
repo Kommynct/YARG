@@ -245,13 +245,13 @@ async function readJsonBounded(file, max = 1024 * 1024) {
   if (!stat.isFile() || stat.size > max) throw Error('Invalid cache metadata.');
   return JSON.parse(await fsp.readFile(file, 'utf8'));
 }
-async function openPreprocessingCache(root, key) {
+async function openPreprocessingCache(root, key, previousKeys = []) {
   const directory = contained(root, 'preprocessing');
   const receipt = contained(root, 'preprocessing.json');
   let reusable = false;
   try {
     const saved = await readJsonBounded(receipt);
-    reusable = saved.key === key &&
+    reusable = (saved.key === key || previousKeys.includes(saved.key)) &&
       JSON.stringify(await cacheFiles(directory)) === JSON.stringify(saved.files);
   } catch {}
   if (!reusable) {
@@ -267,6 +267,32 @@ async function sealPreprocessingCache(cache) {
   } catch {
     await fsp.rm(cache.receipt, { force: true });
   }
+}
+// Each stage emits completion after its files have been atomically published.
+// Hash those files during the next stage so an interruption can resume there.
+// Never let an older snapshot overwrite a newer receipt.
+function preprocessingCheckpoints(cache) {
+  let pending = Promise.resolve();
+  return {
+    observe(event) {
+      if (event.type !== 'stage' || event.status !== 'completed' || event.cacheHit ||
+          (event.stage !== 'demucs' && event.stage !== 'timing')) return;
+      pending = pending.then(() => sealPreprocessingCache(cache)).catch(() => {});
+    },
+    drain() { return pending; },
+  };
+}
+// Auto uses the normal upstream provider probe. Only a completely CPU-backed
+// first run may pass its live sessions to the next difficulty.
+function reusableAutoSession(runtime) {
+  return runtime?.autoResolvedDevice === 'cpu' && runtime.executionProvider === 'cpu' &&
+    runtime.devices?.transcriber === 'cpu' && Object.values(runtime.devices).every(d => d == null || d === 'cpu');
+}
+function autoResolvedToCpu(event, override) {
+  // The pinned engine resolves Auto once, before the mel-stems stage, and
+  // keeps that choice for its lifetime. Its transcriber has a separate override.
+  return event.type === 'stage' && event.stage === 'demucs' && event.requestedDevice === 'cpu' &&
+    (!override || override.trim().toLowerCase() === 'cpu');
 }
 async function readCachedChart(root, key, difficulty) {
   try {
@@ -1000,9 +1026,22 @@ async function generate(p) {
   const runtime = JSON.parse(await fsp.readFile(path.join(ROOT, 'node_modules', 'onnxruntime-node', 'package.json'), 'utf8')).version;
   // Scope by source bytes, exact model catalog, pinned engine, runtime and adapter implementation.
   // Timing and mel-table cache entries use upstream's own setting-specific keys within this scope.
-  const scope = hashText(JSON.stringify(['inference-cache-v1', pin, engine.engineVersion, component, digest,
+  const inferenceScope = worker => hashText(JSON.stringify(['inference-cache-v1', pin, engine.engineVersion, component, digest,
     process.platform, process.arch, process.versions.node, runtime, p.ffmpegPath || 'ffmpeg',
-    await hashFile(__filename)]));
+    worker]));
+  const scope = inferenceScope(await hashFile(__filename));
+  // 0.11.0 used the same raw predictions and preprocessing. Retain all other
+  // input, engine, device, model and checksum checks when upgrading.
+  const previousScope = inferenceScope('842856ff0e8f22434ad37375450af09d3cc6e884f9cf3eed3b6ff965ba7a0c02');
+  // Older Fretformer 3 workers stored identical mel tables and detector
+  // results, but their chart receipts did not always include the beat grid.
+  const previousFeatures = [previousScope, ...[
+    'd34a1aa4a4958d4f9bf6236076cfb133a2f9bc1007f2ef372f1760bcc7e710db', // 0.10.0
+    '6452bb91954650cfa2f1018a1bd69b1379fbed82975590d3e060dc7ead217958', // 0.9.0
+    '9ade1e41269398f712f0fe384d68f8d6db986b2ecab2b25fdaf176522c54b103', // 0.8.2
+    'c98855c5bbe5acf4be432750692925d50f5c56c070494cae8b3ba648110e08af', // 0.8.1
+    '0893ff30dac54f0feb28596fe234440452cc317d595876216ef4ce0d13c90f63', // 0.8.0
+  ].map(inferenceScope)];
   const charts = contained(cacheRoot, 'charts');
   await fsp.mkdir(charts, { recursive: true });
   // An exact chart hit uses neither weights nor mel tables. Defer reading
@@ -1011,7 +1050,7 @@ async function generate(p) {
   let hardwareMode = options.Device;
   let batch = null;
   async function openCache() {
-    cache = await openPreprocessingCache(cacheRoot, scope);
+    cache = await openPreprocessingCache(cacheRoot, scope, previousFeatures);
     if (cache.reusable) progress('Reusing verified inference preprocessing');
     const safety = require(path.join(UPSTREAM, 'electron/demucsWorkspace.cjs'));
     demucsWorkspace = await safety.resolveDemucsWorkspace(cache.directory, digest, generator.separation?.stemSet || 'demucs_default');
@@ -1073,17 +1112,23 @@ async function generate(p) {
     if (!stat.isFile() || stat.size > MAX_CHART_BYTES) throw Error('Invalid retry chart.');
     return blocks(await fsp.readFile(file, 'utf8'));
   }
-  const tryBatch = options.Device === 'cpu' && options.Difficulties.length > 1 && process.env.YARG_AUTOCHART_BATCH !== '0';
+  const tryBatch = (options.Device === 'cpu' || options.Device === 'auto') &&
+    options.Difficulties.length > 1 && process.env.YARG_AUTOCHART_BATCH !== '0';
+  let checkpoints;
   try {
   for (const [index, difficulty] of options.Difficulties.entries()) {
     const resolved = importedTiming(resolveGeneration(options, generator, difficulty), sourceChart);
-    const chartKey = hashText(JSON.stringify([scope, p.requestedDevice || options.Device, resolved, p.track.Title, p.track.Artist, sourceChart?.sha256 || null]));
-    const cached = await readCachedChart(charts, chartKey, difficulty);
+    const keyFor = version => hashText(JSON.stringify([version, p.requestedDevice || options.Device, resolved,
+      p.track.Title, p.track.Artist, sourceChart?.sha256 || null]));
+    const chartKey = keyFor(scope);
+    const cached = await readCachedChart(charts, chartKey, difficulty) ||
+      await readCachedChart(charts, keyFor(previousScope), difficulty);
     let { parts, beatTimes } = cached || {};
     if (!parts) {
     if (!cache) {
       await verifyGenerationModel(p, required);
       await openCache();
+      if (cacheRoot !== workspace) checkpoints = preprocessingCheckpoints(cache);
     }
     const out = contained(workspace, difficulty);
     await fsp.rm(out, { recursive: true, force: true });
@@ -1101,6 +1146,14 @@ async function generate(p) {
     let lastPartial = 0;
     const onLine = line => { try {
       const event = JSON.parse(line);
+      checkpoints?.observe(event);
+      if (hardwareMode === 'auto' && autoResolvedToCpu(event, process.env.AUTOCHART_ONNX_TRANSCRIBER_DEVICE)) {
+        // Commit all future processes (fallback, later levels and phrase review)
+        // to CPU before telling the host it can leave this worker running.
+        hardwareMode = 'cpu';
+        emit({ type: 'progress', stage: 'Auto selected CPU', remainingDevice: 'cpu',
+          fraction: index / options.Difficulties.length });
+      }
       if (event.type === 'log' && event.message === 'YARG encoder context reused') {
         progress(difficulty + ': reusing encoder context', index / options.Difficulties.length);
         return;
@@ -1126,6 +1179,10 @@ async function generate(p) {
       } catch (error) {
         if (batch) await batch.abort();
         batch = false;
+        if (hardwareMode !== job.hardwareMode) {
+          job.hardwareMode = hardwareMode;
+          await fsp.writeFile(jobPath, JSON.stringify(job));
+        }
         progress('Batch engine unavailable; using isolated engine');
       }
     }
@@ -1138,6 +1195,11 @@ async function generate(p) {
           progress(difficulty + ': WebGPU failed, retrying on CPU', index / options.Difficulties.length);
         });
     if (result.status !== 'completed') throw Error(result.error?.message || result.error || 'Autochart did not complete.');
+    if (batch && job.hardwareMode === 'auto' && !reusableAutoSession(result.provenance?.runtime)) {
+      const single = batch;
+      batch = false;
+      if (await single.close() !== 0) throw Error('Auto engine did not exit successfully.');
+    }
     const metrics = result.metrics || {};
     coverage[difficulty] = {
       audioSeconds: metrics.timing?.audioDuration ?? null,
@@ -1165,6 +1227,7 @@ async function generate(p) {
         throw Error('Timing does not match the generated audio and settings.');
       beatTimes = timing.beatTimes;
     }
+    await checkpoints?.drain();
     await sealPreprocessingCache(cache);
     await saveCachedChart(charts, chartKey, chartText, beatTimes);
     } else {
@@ -1198,6 +1261,7 @@ async function generate(p) {
       progress(difficulty + ': completed', (index + 1) / options.Difficulties.length);
   }
   } finally {
+    await checkpoints?.drain();
     if (batch && await batch.close() !== 0) throw Error('Batch engine did not exit successfully.');
   }
   if (!all.has('Song') || !all.has('SyncTrack')) throw Error('Invalid chart sections.');
@@ -1241,4 +1305,4 @@ async function main() {
   catch (error) { emit({ type: 'error', message: String(error.message || error), code: 'autochart_failure' }); }
 }
 if (require.main === module) main().catch(error => { process.stderr.write(error.message + '\n'); process.exitCode = 1; });
-module.exports = { readGuitarTrack, easeChordRuns, phraseGaps, phraseAudio, inspectGap, acceptFill, reviewPhrases, alignGeneratedGrid, applyDifficultyProfile, runIsolated, contained, generationDirectories, blocks, resolveGeneration, importedTiming, openPreprocessingCache, sealPreprocessingCache, readCachedChart, saveCachedChart, selectedComponentCatalog, supportedModel, requiredComponents, batchEnginePath };
+module.exports = { readGuitarTrack, easeChordRuns, phraseGaps, phraseAudio, inspectGap, acceptFill, reviewPhrases, alignGeneratedGrid, applyDifficultyProfile, runIsolated, contained, generationDirectories, blocks, resolveGeneration, importedTiming, openPreprocessingCache, sealPreprocessingCache, preprocessingCheckpoints, reusableAutoSession, autoResolvedToCpu, readCachedChart, saveCachedChart, selectedComponentCatalog, supportedModel, requiredComponents, batchEnginePath };

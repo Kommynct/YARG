@@ -267,7 +267,7 @@ namespace YARG.RemoteLibrary
                 return source;
             }
             // An unreceipted final file must not be mistaken for an exact-video download.
-            // Leave yt-dlp's partial files available for its own resume logic.
+            // Ordinary HTTP downloads keep their partial files for resumption.
             File.Delete(receipt);
             File.Delete(source);
             if (local)
@@ -281,6 +281,7 @@ namespace YARG.RemoteLibrary
                 SaveSourceReceipt(source, receipt, key);
                 return source;
             }
+            ResetPartialFragments(workspace);
             string resolvedId = null;
             var arguments = new List<string>
             {
@@ -290,6 +291,9 @@ namespace YARG.RemoteLibrary
                 "--progress-template", "postprocess:yarg-postprocess|%(progress.postprocessor)s|%(progress.status)s",
                 "--print", "after_move:%(id)s",
                 "--socket-timeout", "30", "--retries", "3", "--max-filesize", "4G",
+                // Fetch several segments of the same selected stream in flight.
+                // A skipped fragment could shift every subsequent note.
+                "--concurrent-fragments", "4", "--abort-on-unavailable-fragments",
                 "--js-runtimes", "node:" + _settings.NodePath,
                 "--format", $"bestvideo[height<={height}]+bestaudio/best[height<={height}]", "--merge-output-format", "mkv",
                 "--remux-video", "mkv", "--ffmpeg-location", WorkerProcess.ResolveExecutable(_settings.FfmpegPath),
@@ -330,6 +334,31 @@ namespace YARG.RemoteLibrary
             token.ThrowIfCancellationRequested();
             SaveSourceReceipt(source, receipt, key);
             return source;
+        }
+
+        internal static void ResetPartialFragments(string workspace)
+        {
+            // During a parallel download the .ytdl index may run ahead of the
+            // bytes actually appended to .part. Even --no-continue can append
+            // to that file. Restart only the affected stream in this job.
+            var files = Directory.GetFiles(workspace, "source.*").Select(Path.GetFileName).ToArray();
+            const string fragment = ".part-Frag";
+            var streams = new HashSet<string>(StringComparer.Ordinal);
+            foreach (string name in files)
+            {
+                int index = name.IndexOf(fragment, StringComparison.Ordinal);
+                if (index > 0) streams.Add(name.Substring(0, index));
+                else if (name.EndsWith(".ytdl", StringComparison.Ordinal))
+                    streams.Add(name.Substring(0, name.Length - ".ytdl".Length));
+            }
+            foreach (string stream in streams)
+            {
+                File.Delete(SafePath.Child(workspace, stream + ".part"));
+                foreach (string name in files)
+                    if (name.StartsWith(stream + fragment, StringComparison.Ordinal))
+                        File.Delete(SafePath.Child(workspace, name));
+                File.Delete(SafePath.Child(workspace, stream + ".ytdl"));
+            }
         }
 
         private static void SaveSourceReceipt(string source, string receipt, string key)
@@ -413,6 +442,8 @@ namespace YARG.RemoteLibrary
         public string VideoFile = "video.webm";
         public long VideoStartMilliseconds;
         public long VideoEndMilliseconds;
+        // Assigned only after the queue has hashed or verified the three media files.
+        internal Dictionary<string, string> VerifiedHashes;
     }
 
     public sealed class MediaPreparation
@@ -450,7 +481,10 @@ namespace YARG.RemoteLibrary
                 "-filter_threads", "1", "-threads", "2", "-y", "-i", original
             };
             var audioArguments = new[] { "-map", "0:a:0", "-vn", "-af", "aresample=async=1:first_pts=0",
-                "-c:a", "libvorbis", "-q:a", "5", audioPath };
+                // A random Ogg serial would invalidate verified analysis on a
+                // retry that had to rebuild the media package. Only the muxer
+                // is bit-exact. Keep the same encoder, quality and timestamps.
+                "-c:a", "libvorbis", "-q:a", "5", "-fflags", "+bitexact", audioPath };
             var videoArguments = new[] { "-map", "0:V:0", "-an" };
             void ReportConversion(string line, string stage, double start, double weight)
             {

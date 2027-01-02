@@ -47,7 +47,7 @@ The adapter stores verified beat times alongside the raw inference. Changing bet
 - Local audio is taken from recognized song/stem files. The original audio and video files are not changed. A single inference slot is shared with the download queue.
 - A missing or empty result, incompatible timing map, unsupported explicit timing anchors, changed source chart, cancellation or validation error cannot publish generated notes over a manual chart.
 - Current local support is limited to standard UTF-8 unpacked notes.chart songs. MIDI and packed song formats, and instruments not supported by Fretformer, are not edited by this implementation.
-- Update the YARG build to install adapter 0.11.0, then explicitly enable its new executable digest. Installed models and runtime are retained.
+- Update the YARG build to install adapter 0.12.0, then explicitly enable its new executable digest. Installed models and runtime are retained.
 
 ## Progress and sampling
 

@@ -89,6 +89,7 @@ internal static class Program
         await TestPauseAndResumeImports(settings);
         await TestGpuSwitch(settings);
         await TestGpuSwitch(settings, "auto");
+        await TestGpuSwitch(settings, "auto", cpuOnly: true);
         await TestSharedImports(settings);
         TestDestinationSettings();
         await TestOffsetPreparation(settings);
@@ -847,6 +848,11 @@ if(p.track.VideoId==='retrymedia1'&&previous===0){send({type:'error',message:'fi
 if(p.track.VideoId==='retrychart1'&&previous===0)fs.mkdirSync(path.join(p.outputDirectory,'song.ini'));
 }
 if(p.options.Device==='webgpu'||(p.options.Device==='auto'&&p.track.VideoId==='auto-switc0')){send({type:'progress',stage:'gpu-fixture-running',fraction:0.1});setInterval(()=>{},1000);return;}
+if(p.track.VideoId==='auto-cpu000'){
+ if(p.options.Device!=='auto'){send({type:'error',message:'CPU-only job was restarted'});return;}
+ send({type:'progress',stage:'cpu-fixture-running',remainingDevice:'cpu',fraction:0.1});
+ Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,1000);
+}
 send({type:'progress',stage:'test-generation',fraction:0.5});
 const sync='[Song]\n{\n Resolution = 192\n MusicStream = '+String.fromCharCode(34)+'song.ogg'+String.fromCharCode(34)+'\n}\n[SyncTrack]\n{\n 0 = B 120000\n}\n[Events]\n{\n}\n';
 const notes=p.options.Difficulties.map(d=>'['+d[0].toUpperCase()+d.slice(1)+'Single]\n{\n 192 = N 0 0\n 384 = N 1 0\n 576 = N 2 0\n 768 = N 3 0\n 960 = N 4 0\n}\n');
@@ -955,6 +961,14 @@ send({type:'error',message:'unsupported'});
         var track = new RemoteTrack { VideoId = "abcdefghijk", Title = "Synthetic original", Artist = "Test artist" };
         var acquire = new AuthorizedVideoAcquisition(settings);
         await RejectAsync(() => acquire.Acquire(track, Root, null, Token), "download permission required");
+        var partial = Directory.CreateDirectory(Path.Combine(Root, "fragment-retry")).FullName;
+        var keep = new[] { "source.f140.m4a.part", "source.f137.mp4", "source.receipt.json", "other.webm.ytdl" };
+        var remove = new[] { "source.f248.webm.ytdl", "source.f248.webm.part", "source.f248.webm.part-Frag7",
+            "source.f248.webm.part-Frag8.part", "source.mp4.part", "source.mp4.part-Frag2", "source.mkv.ytdl", "source.mkv.part" };
+        foreach (var name in keep.Concat(remove)) File.WriteAllText(Path.Combine(partial, name), "data");
+        AuthorizedVideoAcquisition.ResetPartialFragments(partial);
+        Check(Directory.GetFiles(partial).Select(Path.GetFileName).OrderBy(n => n).SequenceEqual(keep.OrderBy(n => n)),
+            "only interrupted segmented streams restart, independent HTTP partials and completed tracks survive");
         if (!OperatingSystem.IsWindows())
         {
             var downloader = Path.Combine(Root, "test-yt-dlp");
@@ -964,6 +978,10 @@ send({type:'error',message:'unsupported'});
             await acquire.Acquire(track, Root, null, Token);
             var args = JArray.Parse(File.ReadAllText(Path.Combine(Root, "download-args.json"))).Select(t => (string)t).ToArray();
             Check(args.Last() == "https://www.youtube.com/watch?v=abcdefghijk" && args.Contains("--no-playlist") && args.Contains("--ignore-config") && Path.IsPathRooted(args[Array.IndexOf(args, "--ffmpeg-location") + 1]), "yt-dlp acquisition uses exact selected video, no title re-search or ambient configuration");
+            Check(args.Contains("--concurrent-fragments") && args[Array.IndexOf(args, "--concurrent-fragments") + 1] == "4" &&
+                args.Contains("--abort-on-unavailable-fragments") &&
+                args[Array.IndexOf(args, "--format") + 1].Contains("+bestaudio/"),
+                "parallel acquisition retains full audio and rejects missing fragments");
             settings.DownloadPermissionConfirmed = false;
         }
         settings.LocalVideos[track.Identity] = Path.Combine(Root, "original.mkv");
@@ -1384,10 +1402,11 @@ send({type:'error',message:'unsupported'});
         throw new TimeoutException("Timed out waiting for the download queue.");
     }
 
-    private static async Task TestGpuSwitch(RemoteLibrarySettings settings, string device = "webgpu")
+    private static async Task TestGpuSwitch(RemoteLibrarySettings settings, string device = "webgpu", bool cpuOnly = false)
     {
-        settings.StorageRoot = Path.Combine(Root, "gpu-switch-state-" + device);
-        var track = new RemoteTrack { VideoId = device == "auto" ? "auto-switc0" : "gpu-switch0", Title = "GPU to CPU during gameplay" };
+        settings.StorageRoot = Path.Combine(Root, "gpu-switch-state-" + (cpuOnly ? "resolved" : device));
+        var track = new RemoteTrack { VideoId = cpuOnly ? "auto-cpu000" : device == "auto" ? "auto-switc0" : "gpu-switch0", Title = "Device choice during gameplay" };
+        string running = cpuOnly ? "cpu-fixture-running" : "gpu-fixture-running";
         settings.LocalVideos[track.Identity] = Path.Combine(Root, "original.mkv");
         var gameplay = false;
         settings.Generation.Device = device;
@@ -1396,12 +1415,14 @@ send({type:'error',message:'unsupported'});
             var queue = new SongImportQueue(settings, new ChartPlugins(settings), new AuthorizedVideoAcquisition(settings),
                 prioritizeGameplay: () => Volatile.Read(ref gameplay));
             queue.Enqueue(track);
-            for (int attempt = 0; attempt < 200 && queue.Snapshot().Single().Detail != "gpu-fixture-running"; attempt++)
+            for (int attempt = 0; attempt < 200 && queue.Snapshot().Single().Detail != running; attempt++)
                 await Task.Delay(50);
-            Check(queue.Snapshot().Single().Detail == "gpu-fixture-running", device + " reaches the worker unchanged in the menu");
+            Check(queue.Snapshot().Single().Detail == running, device + " reaches the worker unchanged in the menu");
             Volatile.Write(ref gameplay, true);
             await WaitFor(queue, ImportStage.Registration);
-            Check(queue.Snapshot().Single().Options.Device == device, "gameplay switches a running GPU job to CPU without changing the saved device preference");
+            Check(queue.Snapshot().Single().Options.Device == device, cpuOnly ?
+                "gameplay keeps an Auto worker that has committed to CPU without restarting it" :
+                "gameplay switches a running GPU job to CPU without changing the saved device preference");
         }
         finally { settings.Generation.Device = "auto"; }
     }
@@ -1420,6 +1441,19 @@ send({type:'error',message:'unsupported'});
         var parent = settings.SharedSongFolder;
         Check(Path.GetDirectoryName(job.SongDirectory) == Path.Combine(parent, "RemoteSongs", "Songs"),
             "generated package lands in the folder scanned by both games");
+        var scratch = Path.Combine(Root, "private-package");
+        var published = Path.Combine(Root, "verified-move");
+        Directory.CreateDirectory(scratch);
+        foreach (var file in Directory.GetFiles(job.SongDirectory))
+            File.Copy(file, Path.Combine(scratch, Path.GetFileName(file)));
+        var privateFile = Path.Combine(scratch, "private.tmp");
+        File.WriteAllText(privateFile, "worker scratch");
+        Check(!SongImportQueue.TryMoveVerifiedPackage(scratch, published, "video.webm") &&
+            File.Exists(privateFile) && !Directory.Exists(published), "extra worker files prevent bulk publication");
+        File.Delete(privateFile);
+        Check(SongImportQueue.TryMoveVerifiedPackage(scratch, published, "video.webm") && !Directory.Exists(scratch),
+            "verified shared song publishes by same-volume rename");
+        SongImportQueue.VerifyCompleted(published, job.Fingerprint);
         Scan(parent, 1);
         Check(!Directory.Exists(Path.Combine(parent, "RemoteSongs", "Jobs")),
             "downloads, journals and inference work stay outside the shared song folder");
@@ -1520,6 +1554,8 @@ send({type:'error',message:'unsupported'});
         Check(await Hash(sequential, "song.ogg") == await Hash(output, "song.ogg") &&
             await Hash(sequential, "video.webm") == await Hash(output, "video.webm"),
             "split preparation preserves decoded audio and video exactly");
+        Check(SafePath.FileHash(Path.Combine(sequential, "song.ogg")) == SafePath.FileHash(Path.Combine(output, "song.ogg")),
+            "rebuilding prepared audio preserves the exact file identity used by inference checkpoints");
     }
 
     private static async Task TestNativeVideoPreparation(RemoteLibrarySettings settings)

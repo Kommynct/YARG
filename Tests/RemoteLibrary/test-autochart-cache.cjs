@@ -5,8 +5,54 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs/promises');
 const os = require('node:os');
 const path = require('node:path');
-const { contained, generationDirectories, openPreprocessingCache, sealPreprocessingCache, readCachedChart, saveCachedChart } =
+const { contained, generationDirectories, openPreprocessingCache, sealPreprocessingCache, readCachedChart, saveCachedChart,
+  preprocessingCheckpoints, reusableAutoSession, autoResolvedToCpu } =
   require('../../Assets/StreamingAssets/ChartPlugins/Autochart/worker.cjs');
+
+test('only a CPU choice for the full pipeline releases the gameplay GPU guard', () => {
+  const event = { type: 'stage', stage: 'demucs', requestedDevice: 'cpu' };
+  assert.ok(autoResolvedToCpu(event));
+  assert.ok(autoResolvedToCpu({ ...event, cacheHit: true }, ' CPU '));
+  assert.equal(autoResolvedToCpu(event, 'webgpu'), false);
+  assert.equal(autoResolvedToCpu(event, 'CUDA'), false);
+  assert.equal(autoResolvedToCpu({ ...event, requestedDevice: 'webgpu', device: 'cpu' }), false);
+  assert.equal(autoResolvedToCpu({ ...event, stage: 'timing' }), false);
+});
+
+test('only confirmed CPU-only Auto runs can keep sessions for another difficulty', () => {
+  const devices = { demucs: 'cpu', timing: 'cpu', transcriber: 'cpu' };
+  const cpu = { autoResolvedDevice: 'cpu', executionProvider: 'cpu', devices };
+  assert.ok(reusableAutoSession(cpu));
+  assert.ok(reusableAutoSession({ ...cpu, devices: { demucs: null, timing: null, transcriber: 'cpu' } }));
+  for (const changed of [{ autoResolvedDevice: 'webgpu' }, { executionProvider: 'cuda' },
+    { devices: undefined }, { devices: { ...devices, timing: 'webgpu' } }, { autoResolvedDevice: null }])
+    assert.equal(reusableAutoSession({ ...cpu, ...changed }), false);
+  assert.equal(reusableAutoSession(null), false);
+});
+
+test('pause after each completed preprocessing stage preserves verified progress only', async t => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'yarg-stage-test-'));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const cache = await openPreprocessingCache(root, 'job');
+  const checkpoints = preprocessingCheckpoints(cache);
+  const file = name => path.join(cache.directory, name);
+  await fs.writeFile(file('mel-tables.bin'), 'features');
+  checkpoints.observe({ type: 'stage', stage: 'demucs', status: 'running' });
+  checkpoints.observe({ type: 'stage', stage: 'timing', status: 'failed' });
+  await checkpoints.drain();
+  await assert.rejects(fs.stat(cache.receipt), { code: 'ENOENT' });
+  checkpoints.observe({ type: 'stage', stage: 'demucs', status: 'completed' });
+  await checkpoints.drain();
+  assert.ok((await openPreprocessingCache(root, 'job')).reusable);
+  await fs.writeFile(file('beats.json'), 'grid');
+  checkpoints.observe({ type: 'stage', stage: 'timing', status: 'completed' });
+  await checkpoints.drain();
+  assert.ok((await openPreprocessingCache(root, 'job')).reusable);
+  assert.ok((await openPreprocessingCache(root, 'new', ['earlier', 'job'])).reusable);
+  await fs.writeFile(file('beats.json'), 'changed');
+  assert.equal((await openPreprocessingCache(root, 'new', ['job'])).reusable, false);
+  assert.deepEqual(await fs.readdir(cache.directory), []);
+});
 
 test('preprocessing is reused only for the same key and verified file contents', async () => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'yarg-cache-test-'));

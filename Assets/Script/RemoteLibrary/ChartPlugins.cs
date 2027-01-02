@@ -248,16 +248,16 @@ namespace YARG.RemoteLibrary
         }
 
         public async Task<JObject> InvokeGeneration(PluginManifest plugin, JObject parameters,
-            Action<string, double> progress, CancellationToken token)
+            Action<string, double> progress, CancellationToken token, Action onCpuOnly = null)
         {
             // A repair or update must not replace files while inference is using them.
             await _modelOperations.WaitAsync(token);
-            try { return await Invoke(plugin, "generate", parameters, progress, token); }
+            try { return await Invoke(plugin, "generate", parameters, progress, token, onCpuOnly); }
             finally { _modelOperations.Release(); }
         }
 
         public async Task<JObject> Invoke(PluginManifest plugin, string method, JObject parameters,
-            Action<string, double> progress, CancellationToken token)
+            Action<string, double> progress, CancellationToken token, Action onCpuOnly = null)
         {
             if (!IsTrusted(plugin)) throw new InvalidOperationException("Plugin is disabled. Review and trust its code in plugin management first.");
             // Re-read discovery immediately before launch; an update invalidates consent.
@@ -291,7 +291,11 @@ namespace YARG.RemoteLibrary
                         if (terminal) throw new InvalidDataException("Worker emitted data after terminal response.");
                         switch ((string)message["type"])
                         {
-                            case "progress": progress?.Invoke((string)message["stage"] ?? "generation", Math.Max(0, Math.Min(1, (double?)message["fraction"] ?? 0))); break;
+                            case "progress":
+                                if (message["remainingDevice"]?.Type == JTokenType.String && (string)message["remainingDevice"] == "cpu")
+                                    onCpuOnly?.Invoke();
+                                progress?.Invoke((string)message["stage"] ?? "generation", Math.Max(0, Math.Min(1, (double?)message["fraction"] ?? 0)));
+                                break;
                             case "result": result = message["result"] as JObject ?? throw new InvalidDataException("Invalid result."); terminal = true; break;
                             case "error": error = (string)message["message"] ?? "Plugin failed."; terminal = true; break;
                             default: throw new InvalidDataException("Unknown worker response type.");
