@@ -272,15 +272,16 @@ async function readCachedChart(root, key, difficulty) {
   try {
     const saved = await readJsonBounded(contained(root, key + '.json'), MAX_CHART_BYTES + 1024 * 1024);
     if (saved.key !== key || typeof saved.chart !== 'string' || Buffer.byteLength(saved.chart) > MAX_CHART_BYTES ||
-        saved.sha256 !== hashText(saved.chart)) return null;
+        saved.sha256 !== hashText(JSON.stringify([saved.chart, saved.beatTimes]))) return null;
     const parts = blocks(saved.chart);
     const name = difficulty[0].toUpperCase() + difficulty.slice(1) + 'Single';
-    return parts.has('Song') && parts.has('SyncTrack') && parts.has(name) ? parts : null;
+    return parts.has('Song') && parts.has('SyncTrack') && parts.has(name) ? { parts, beatTimes: saved.beatTimes } : null;
   } catch { return null; }
 }
-async function saveCachedChart(root, key, chart) {
+async function saveCachedChart(root, key, chart, beatTimes = null) {
   if (Buffer.byteLength(chart) > MAX_CHART_BYTES) return;
-  await atomicJson(contained(root, key + '.json'), { key, sha256: hashText(chart), chart });
+  const sha256 = hashText(JSON.stringify([chart, beatTimes]));
+  await atomicJson(contained(root, key + '.json'), { key, sha256, chart, beatTimes });
 }
 function blocks(chart) {
   const result = new Map();
@@ -304,6 +305,7 @@ function resolveGeneration(options, generator, difficulty) {
   if (typeof controls !== 'object' || Array.isArray(controls) ||
       (controls.AutoByDifficulty !== undefined && (typeof controls.AutoByDifficulty !== 'boolean' ||
         (controls.AutoByDifficulty && !supportedModel(generator)))) ||
+      (controls.PreciseTiming !== undefined && typeof controls.PreciseTiming !== 'boolean') ||
       !range(controls.Temperature, 0.05, 2) || !range(controls.TopP, 0.01, 1) ||
       (controls.GuidanceScale != null && !range(controls.GuidanceScale, 1, 8)) ||
       (controls.Nps != null && (!generator.capabilities.npsKnob || !range(controls.Nps, 1, 12))) || typeof controls.TimingSmoothing !== 'boolean' ||
@@ -444,6 +446,46 @@ function applyDifficultyProfile(body, difficulty, parts) {
     }
   }
   return lines.filter((_, i) => !remove.has(i)).join('\n');
+}
+
+// Predictions are relative to the detector's beat zero. On an unsmoothed
+// take that beat can be seconds into the audio. Store its absolute time as
+// the song offset, then express every following beat relative to that offset.
+// This only replaces generated timing. Imported sync always passes through.
+function alignGeneratedGrid(parts, beats) {
+  const song = parts.get('Song');
+  const sync = parts.get('SyncTrack');
+  const resolution = Number(song?.match(/^\s*Resolution\s*=\s*(\d+)\s*$/m)?.[1]);
+  const offset = /^([ \t]*Offset[ \t]*=[ \t]*)([^\r\n]+)$/m;
+  if (!Number.isSafeInteger(resolution) || resolution < 1 || !sync ||
+      Number(song.match(offset)?.[2]) !== 0 || !Array.isArray(beats) || beats.length < 2 ||
+      !Number.isFinite(beats[0]) || beats[0] < 0 || beats[0] > 86400)
+    throw Error('Invalid generated beat grid.');
+  const other = sync.split(/\r?\n/).filter(line => line.trim() && !/^\s*\d+\s*=\s*B\s/.test(line));
+  if (other.some(line => !/^\s*0\s*=\s*TS\s+\d+(?:\s+\d+)?\s*$/.test(line)))
+    throw Error('Unexpected events in generated timing.');
+  // Core converts Offset to whole milliseconds by truncation. Avoid losing
+  // a millisecond to floating point when parsing the decimal value.
+  const ms = Math.round(beats[0] * 1000);
+  const seconds = ms / 1000;
+  const encoded = seconds * 1000 < ms ? seconds + 1e-9 : seconds;
+  let clock = seconds, previous = 0;
+  for (let i = 1; i < beats.length; i++) {
+    const time = beats[i];
+    if (!Number.isFinite(time) || time <= beats[i - 1] || time <= clock)
+      throw Error('Non-increasing generated beat time.');
+    // Reuse the current BPM through a steady passage if the next beat
+    // stays within 25 microseconds. Correct residual error at every change.
+    const bpm = previous && Math.abs(clock + 60000 / previous - time) <= 0.000025
+      ? previous : Math.round(60000 / (time - clock));
+    if (bpm < 1 || bpm > 2147483647 || Math.abs(clock + 60000 / bpm - time) > 0.001)
+      throw Error('Generated beat cannot be represented accurately.');
+    if (previous !== bpm) other.push('  ' + (i - 1) * resolution + ' = B ' + bpm);
+    previous = bpm;
+    clock += 60000 / bpm;
+  }
+  parts.set('Song', song.replace(offset, (_, prefix) => prefix + encoded));
+  parts.set('SyncTrack', '\n' + other.join('\n') + '\n');
 }
 
 function importedTiming(resolved, sourceChart) {
@@ -656,7 +698,8 @@ async function generate(p) {
   for (const [index, difficulty] of options.Difficulties.entries()) {
     const resolved = importedTiming(resolveGeneration(options, generator, difficulty), sourceChart);
     const chartKey = hashText(JSON.stringify([scope, p.requestedDevice || options.Device, resolved, p.track.Title, p.track.Artist, sourceChart?.sha256 || null]));
-    let parts = await readCachedChart(charts, chartKey, difficulty);
+    const cached = await readCachedChart(charts, chartKey, difficulty);
+    let { parts, beatTimes } = cached || {};
     if (!parts) {
     if (!cache) {
       await verifyGenerationModel(p, required);
@@ -746,20 +789,32 @@ async function generate(p) {
     const expectedTrack = difficulty[0].toUpperCase() + difficulty.slice(1) + 'Single';
     if (!parts.has('Song') || !parts.has('SyncTrack') || !parts.has(expectedTrack))
       throw Error('Engine omitted required chart sections.');
+    if (!sourceChart) {
+      const timing = await readJsonBounded(contained(out, 'timing.json'), MAX_CHART_BYTES);
+      if (timing.audioSha256 !== digest || timing.timingMode !== (resolved.timingSmoothing.enabled ? 'smoothed' : 'raw') ||
+          !Array.isArray(timing.beatTimes) || timing.beatTimes.length < 2)
+        throw Error('Timing does not match the generated audio and settings.');
+      beatTimes = timing.beatTimes;
+    }
     await sealPreprocessingCache(cache);
-    await saveCachedChart(charts, chartKey, chartText);
+    await saveCachedChart(charts, chartKey, chartText, beatTimes);
     } else {
       coverage[difficulty] = { cached: true };
       progress(difficulty + ': reused verified chart', index / options.Difficulties.length);
     }
-    if (!all.size) for (const name of ['Song', 'SyncTrack', 'Events']) if (parts.has(name)) all.set(name, parts.get(name));
-    if (all.get('SyncTrack') !== parts.get('SyncTrack')) throw Error('Difficulties have inconsistent timing; refusing to merge.');
     const name = difficulty[0].toUpperCase() + difficulty.slice(1) + 'Single';
     if (!parts.has(name)) throw Error('Engine omitted requested difficulty.');
-    // Cache raw native output. Apply the profile on both warm and cold reads
-    // so toggling Auto never needs another inference for identical controls.
-    all.set(name, options.Autochart?.AutoByDifficulty
-      ? applyDifficultyProfile(parts.get(name), difficulty, parts) : parts.get(name));
+    // Keep profiles independent from the export precision. Both settings
+    // reuse the same raw inference on a cold run or an exact cache hit.
+    const track = options.Autochart?.AutoByDifficulty
+      ? applyDifficultyProfile(parts.get(name), difficulty, parts) : parts.get(name);
+    if (!sourceChart && (options.Autochart?.PreciseTiming || !resolved.timingSmoothing.enabled))
+      alignGeneratedGrid(parts, beatTimes);
+    if (!all.size) for (const key of ['Song', 'SyncTrack', 'Events']) if (parts.has(key)) all.set(key, parts.get(key));
+    const offset = song => Number(song?.match(/^\s*Offset\s*=\s*([^\r\n]+)/m)?.[1] ?? 0);
+    if (all.get('SyncTrack') !== parts.get('SyncTrack') || offset(all.get('Song')) !== offset(parts.get('Song')))
+      throw Error('Difficulties have inconsistent timing; refusing to merge.');
+    all.set(name, track);
     progress(difficulty + ': completed', (index + 1) / options.Difficulties.length);
   }
   } finally {
@@ -795,4 +850,4 @@ async function main() {
   catch (error) { emit({ type: 'error', message: String(error.message || error), code: 'autochart_failure' }); }
 }
 if (require.main === module) main().catch(error => { process.stderr.write(error.message + '\n'); process.exitCode = 1; });
-module.exports = { applyDifficultyProfile, runIsolated, contained, generationDirectories, blocks, resolveGeneration, importedTiming, openPreprocessingCache, sealPreprocessingCache, readCachedChart, saveCachedChart, selectedComponentCatalog, supportedModel, requiredComponents, batchEnginePath };
+module.exports = { alignGeneratedGrid, applyDifficultyProfile, runIsolated, contained, generationDirectories, blocks, resolveGeneration, importedTiming, openPreprocessingCache, sealPreprocessingCache, readCachedChart, saveCachedChart, selectedComponentCatalog, supportedModel, requiredComponents, batchEnginePath };

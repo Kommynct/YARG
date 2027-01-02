@@ -177,3 +177,43 @@ test('Hard keeps both attacks as chords in an isolated pair', () => {
   const pair = '\n  0 = N 1 0\n  0 = N 2 0\n  96 = N 1 0\n  96 = N 2 0\n';
   assert.equal(applyDifficultyProfile(pair, 'hard', chartParts), pair);
 });
+
+const { alignGeneratedGrid } = require('../../Assets/StreamingAssets/ChartPlugins/Autochart/worker.cjs');
+function generatedGrid() {
+  return new Map([['Song', '\n  Offset = 0\n  Resolution = 192\n'],
+    ['SyncTrack', '\n  0 = TS 4\n  0 = B 124000\n'], ['ExpertSingle', '\n  0 = N 0 0\n']]);
+}
+
+test('a late first beat is an audio offset and leaves the first interval and note ticks intact', () => {
+  const parts = generatedGrid();
+  alignGeneratedGrid(parts, [10.1, 10.6, 11.1, 11.35, 11.6]);
+  assert.match(parts.get('Song'), /Offset = 10\.1\n/);
+  assert.equal(parts.get('SyncTrack'), '\n  0 = TS 4\n  0 = B 120000\n  384 = B 240000\n');
+  assert.equal(parts.get('ExpertSingle'), generatedGrid().get('ExpertSingle'));
+});
+
+test('beat export controls cumulative error over thousands of slow and fast beats', () => {
+  const parts = generatedGrid();
+  const beats = [1.001];
+  for (let i = 0; i < 4096; i++)
+    beats.push(beats[i] + (i % 7 === 0 ? 0.260309 : 0.953743));
+  alignGeneratedGrid(parts, beats);
+  const tempo = new Map([...parts.get('SyncTrack').matchAll(/(\d+) = B (\d+)/g)].map(m => [+m[1], +m[2]]));
+  let time = Math.trunc(Number(parts.get('Song').match(/Offset = ([^\n]+)/)[1]) * 1000) / 1000;
+  assert.equal(time, 1.001);
+  let bpm;
+  for (let i = 0; i < beats.length - 1; i++) {
+    bpm = tempo.get(i * 192) ?? bpm;
+    time += 60000 / bpm;
+    assert.ok(Math.abs(time - beats[i + 1]) <= 0.000026);
+  }
+});
+
+test('malformed grids and existing offsets cannot be silently retimed', () => {
+  for (const bad of [[0], [0, NaN], [-1, 0], [0, 0.5, 0.5], [0.1, 0.05]])
+    assert.throws(() => alignGeneratedGrid(generatedGrid(), bad));
+  const parts = generatedGrid();
+  parts.set('Song', parts.get('Song').replace('Offset = 0', 'Offset = 0.125'));
+  assert.throws(() => alignGeneratedGrid(parts, [0, 0.5]));
+  assert.throws(() => resolveGeneration({ Seed: 1, Autochart: { ...advanced(), PreciseTiming: 1 } }, v2, 'easy'));
+});

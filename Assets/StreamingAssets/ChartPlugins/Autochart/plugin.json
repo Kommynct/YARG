@@ -1,7 +1,7 @@
 {
   "ProtocolVersion": 1,
   "Id": "org.yarg.autochart",
-  "Version": "0.9.0",
+  "Version": "0.10.0",
   "SupportsRuntimeInstall": true,
   "EntryPoint": "worker.cjs",
   "Models": [
@@ -41,7 +41,8 @@
       ],
       "SupportsSoloMarkers": true,
       "SupportsNps": true,
-      "SupportsDifficultyProfiles": true
+      "SupportsDifficultyProfiles": true,
+      "SupportsPreciseTiming": true
     }
   ],
   "CompatibleRevisions": [
@@ -92,6 +93,10 @@
     {
       "Version": "0.8.2",
       "Digest": "1a633e80447bb834fe147f73723a0becc71d3a3fef2ae7ec1b6aceac76e7aeba"
+    },
+    {
+      "Version": "0.9.0",
+      "Digest": "097e330e5f15c211dcc9b7f24e01f684568216a4ff4fe64f64bf55b42178b2a4"
     }
   ],
   "SupportsEarlyAudioGeneration": true,

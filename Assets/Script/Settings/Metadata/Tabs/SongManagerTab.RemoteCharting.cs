@@ -544,26 +544,46 @@ namespace YARG.Settings.Metadata
                         }, controller: index > choices.Length, fraction: true);
                     }, Reopen));
             }
+            void Explain(string title, string text)
+            {
+                var info = manager.ShowMessage(title, text);
+                void Return() { if (manager.TryClearDialog(info)) Reopen(); }
+                info.ClearButtons();
+                info.AddDialogButton("Menu.Common.Back", MenuData.Colors.CancelButton, Return);
+                info.FocusDismiss(Return);
+            }
             if (model.SupportsDifficultyProfiles)
             {
                 Button("Chart style: " + (current.AutoByDifficulty ? "Auto by difficulty" : "Manual"), () =>
                     Choose("Chart style", new[] { "Auto by difficulty", "Manual settings" },
                         index => Apply(next => next.AutoByDifficulty = index == 0), Reopen));
                 if (current.AutoByDifficulty)
-                {
-                    Button("How Auto works", () =>
-                    {
-                        var info = manager.ShowMessage("Auto by difficulty",
-                            "Easy uses three frets and single notes. Medium uses four frets and simpler chords. " +
-                            "Hard keeps all five frets with up to two notes per chord. Expert keeps the original model output. " +
-                            "Select Manual settings to adjust sampling and style controls.");
-                        void Return() { if (manager.TryClearDialog(info)) Reopen(); }
-                        info.ClearButtons();
-                        info.AddDialogButton("Menu.Common.Back", MenuData.Colors.CancelButton, Return);
-                        info.FocusDismiss(Return);
-                    });
-                }
+                    Button("How Auto works", () => Explain("Auto by difficulty",
+                        "Easy uses three frets and single notes. Medium uses four frets and simpler chords. " +
+                        "Hard keeps all five frets with up to two notes per chord. Expert keeps the model’s notes. " +
+                        "Select Manual settings to adjust sampling and style controls."));
             }
+            if (importedTiming)
+                Button("Beat timing: Saved chart (locked)", () => Explain("Saved chart timing",
+                    "New parts must match this chart’s tempo map and audio offset. Your timing preference still applies to new songs."));
+            else if (model.SupportsPreciseTiming)
+            {
+                var timing = !current.TimingSmoothing ? "Raw" : current.PreciseTiming ? "Precise" : "Standard";
+                Button("Beat timing: " + timing, () =>
+                    Choose("Beat timing", new[] { "Precise (recommended)", "Standard", "Raw detections" },
+                        index => Apply(next =>
+                        {
+                            next.TimingSmoothing = index != 2;
+                            next.PreciseTiming = index == 0;
+                        }), Reopen));
+                Button("How beat timing works", () => Explain("Beat timing",
+                    "Precise smooths detector jitter and keeps fine tempo changes. Standard uses the same smoothing with rounded tempos. " +
+                    "Raw follows each detected beat directly and may sound uneven. All parts share one grid. " +
+                    "Adding a part keeps the saved timing. For a consistent delay while playing, use calibration."));
+            }
+            else
+                Button("Timing smoothing: " + (current.TimingSmoothing ? "On" : "Off"), () =>
+                    Apply(next => next.TimingSmoothing = !next.TimingSmoothing));
             if (!current.AutoByDifficulty)
             {
                 Button("Sampling preset (Tight / Standard / Wild)", () =>
@@ -590,9 +610,6 @@ namespace YARG.Settings.Metadata
                 if (model.SupportsNps)
                     Number("Notes per second", current.Nps, Enumerable.Range(2, 23).Select(i => i / 2.0).ToArray(), (next, value) => next.Nps = value, true);
             }
-            if (!importedTiming)
-                Button("Timing smoothing: " + (current.TimingSmoothing ? "On" : "Off"), () =>
-                    Apply(next => next.TimingSmoothing = !next.TimingSmoothing));
             if (model.SupportsSoloMarkers)
             {
                 Button("Solo markers: " + (current.Solos ? "On" : "Off"), () => Apply(next =>

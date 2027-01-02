@@ -15,6 +15,19 @@ Open **Autochart generation options → Chart style**. Auto starts with Standard
 
 Spacing targets allow isolated pickups. First and last attacks, held attacks and entrances to star power phrases take priority. Overlapping holds release before the next attack on Easy and Medium. Hard only shortens a hold if that fret is needed again. Filtering never adds a timestamp. These guidelines do not guarantee increasing note counts on every song. Switch to **Manual settings** to keep native shapes and adjust the controls directly. Auto remembers manual values and ignores them until you switch back. Solo markers and timing smoothing are shared, with smoothing disabled under imported sync. Fretformer 3 ignores the force-solo option, so its menu omits it.
 
+## Beat timing
+
+Under **Advanced Autochart options → Beat timing**, choose one grid for the whole song. Chart style and timing are independent. New settings on adapter 0.10.0 default to Precise. A saved Standard or Raw choice stays in effect until you change it or reset Autochart options.
+
+| Mode | Behavior |
+|---|---|
+| Precise | Smooth the detected beats, then export the beat times with millisecond offset and thousandth-BPM precision. |
+| Standard | Use the same smoothed predictions with Autochart's original rounded tempo map. |
+| Raw detections | Skip smoothing. The first detected beat can be well after audio starts, so preserve that time as the chart offset. Irregular detections can make tempo changes more abrupt. |
+| Saved chart (locked) | Adding parts to a saved chart keeps its grid and offset. Changes to the timing default only affect new timing, including full regeneration. |
+
+The adapter stores verified beat times alongside the raw inference. Changing between Precise and Standard can reuse the exact same notes under identical generation settings. Switching to Raw changes the model's timing input and may change the notes. Playback calibration and per-song offsets remain separate. Existing charts and scores are never rewritten by a settings change.
+
 ## Managing tracks
 
 - Library rows use distinct AI and AI+ badges/icons for fully generated and mixed charts. Difficulty selection shows an inline `[AI]` label on otherwise normal playable generated rows. An `[AI?]` label denotes unverified provenance.
@@ -23,7 +36,7 @@ Spacing targets allow isolated pickups. First and last attacks, held attacks and
 - Local audio is taken from recognized song/stem files. The original audio and video files are not changed. A single inference slot is shared with the download queue.
 - A missing or empty result, incompatible timing map, unsupported explicit timing anchors, changed source chart, cancellation or validation error cannot publish generated notes over a manual chart.
 - Current local support is limited to standard UTF-8 unpacked notes.chart songs. MIDI and packed song formats, and instruments not supported by Fretformer, are not edited by this implementation.
-- Update the YARG build to install adapter 0.9.0, then explicitly enable its new executable digest. Installed models and runtime are retained.
+- Update the YARG build to install adapter 0.10.0, then explicitly enable its new executable digest. Installed models and runtime are retained.
 
 ## Progress and sampling
 

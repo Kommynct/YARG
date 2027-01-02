@@ -1087,6 +1087,17 @@ send({type:'error',message:'unsupported'});
                 saved.VideoMaxHeight == 720 && JsonConvert.SerializeObject(settings.Generation) == defaults,
                 "per-song options are detached, persisted and never modify defaults");
             Check(JObject.FromObject(new GenerationOptions())["Autochart"] == null, "legacy default generation serialization remains unchanged");
+            var precisionModel = new ChartModel { SupportsPreciseTiming = true, AutochartOptionsVersion = 2 };
+            var timed = new GenerationOptions();
+            timed.ApplyModelDefaults(precisionModel);
+            Check(timed.Autochart.PreciseTiming && timed.Autochart.TimingSmoothing && timed.Copy().Autochart.PreciseTiming,
+                "new jobs use precise smoothed timing when the model supports it");
+            Reject(() => timed.Autochart.ValidateFor(new ChartModel { AutochartOptionsVersion = 2 }),
+                "older adapters cannot silently ignore a request for precise timing");
+            timed.Autochart.PreciseTiming = false;
+            timed.ApplyModelDefaults(precisionModel);
+            Check(!timed.Autochart.PreciseTiming && JObject.FromObject(timed.Autochart)["PreciseTiming"] == null,
+                "legacy timing preferences and serialized fingerprints remain unchanged");
             var profiled = new ChartModel { SupportsDifficultyProfiles = true, AutochartOptionsVersion = 2 };
             var request = new GenerationOptions();
             request.ApplyModelDefaults(profiled);
