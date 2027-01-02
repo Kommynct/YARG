@@ -1,6 +1,21 @@
 # Generated difficulty management
 
-The bundled Autochart 0.5.0 adapter uses the pinned engine's native Imported chart sync mode. Fretformer generates notes from audio, conditioned on the requested difficulty and supported style controls. The original chart supplies only its tempo map, time signatures, resolution and effective audio offset. No handwritten note reduction or higher-difficulty note conditioning is used.
+Fretformer 3 generates each requested five-fret guitar track from audio at its own difficulty. When adding a difficulty to an existing chart, the bundled Autochart adapter uses Imported chart sync. The model receives a snapshot with resolution, time signatures, tempo map and effective audio offset. Original notes stay out of the model input. YARG verifies timing and rejects a changed source before publishing an expansion. Regenerating an entire remote chart is a separate action and can replace the old timing.
+
+## Auto by difficulty
+
+Open **Autochart generation options → Chart style**. Auto starts with Standard sampling (temperature 0.95, top-p 0.98), automatic speed, chords, HOPOs, taps and movement, and no fixed notes-per-second target. The same seed and timing settings apply to each requested track. The adapter applies these constraints after inference, including on a cache hit.
+
+| Level | Fretting | Rhythm |
+|---|---|---|
+| Easy | Single notes on green through yellow, no tap or forced HOPO flags | Thin runs faster than 260 ms between attacks |
+| Medium | Green through blue, up to two notes within a two-fret span | Thin runs faster than 140 ms and lighten repeated chords between accents |
+| Hard | All five frets, open notes and up to two notes within a three-fret span | Preserve attacks and lighten fast offbeat chord repetitions |
+| Expert | Native model output | Unchanged |
+
+Spacing targets allow isolated pickups. First and last attacks, held attacks and entrances to star power phrases take priority. Overlapping holds release before the next attack on Easy and Medium. Hard only shortens a hold if that fret is needed again. Filtering never adds a timestamp. These guidelines do not guarantee increasing note counts on every song. Switch to **Manual settings** to keep native shapes and adjust the controls directly. Auto remembers manual values and ignores them until you switch back. Solo markers and timing smoothing are shared, with smoothing disabled under imported sync. Fretformer 3 ignores the force-solo option, so its menu omits it.
+
+## Managing tracks
 
 - Library rows use distinct AI and AI+ badges/icons for fully generated and mixed charts. Difficulty selection shows an inline `[AI]` label on otherwise normal playable generated rows. An `[AI?]` label denotes unverified provenance.
 - The song popup offers Manage generated difficulties. On an imported download, Regenerate chart reuses existing media and allows editing model, difficulty, seed, device and advanced controls.
@@ -8,13 +23,13 @@ The bundled Autochart 0.5.0 adapter uses the pinned engine's native Imported cha
 - Local audio is taken from recognized song/stem files. The original audio and video files are not changed. A single inference slot is shared with the download queue.
 - A missing or empty result, incompatible timing map, unsupported explicit timing anchors, changed source chart, cancellation or validation error cannot publish generated notes over a manual chart.
 - Current local support is limited to standard UTF-8 unpacked notes.chart songs. MIDI and packed song formats, and instruments not supported by Fretformer, are not edited by this implementation.
-- Update the YARG build to install adapter 0.5.0, then explicitly enable its new executable digest. Installed models and runtime are retained.
+- Update the YARG build to install adapter 0.9.0, then explicitly enable its new executable digest. Installed models and runtime are retained.
 
 ## Progress and sampling
 
 Remote import rows show a single estimated overall percentage and a progress bar. Select an active row for a live checklist of acquisition, media preparation, charting, publication and registration; chart-only updates skip acquisition and preparation. The estimate combines independent work fractions so concurrent video encoding and chart inference cannot reset it. The weights are not an elapsed-time prediction; first-time model setup, retries and cache hits can change the time remaining. Only successful library registration reaches 100%.
 
-New jobs with no explicit sampling override use the pinned engine's Standard preset (temperature 0.95, top-p 0.98). These values are materialized in new job/provenance settings. Existing explicit settings and old implicit queued jobs retain their original sampling behavior. The bundled 0.5.0 worker, cache scope and trust digest are unchanged.
+New jobs use Auto when supported and no options were saved. Explicit sampling overrides and queued jobs keep their previous behavior. When expanding a pre-0.9 Standard Expert-only Autochart import, YARG uses the current Auto preference for newly added levels if the model matches. Other saved imports retain their own settings.
 
 ## Inline difficulty selection
 

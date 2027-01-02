@@ -22,10 +22,71 @@ namespace YARG.RemoteLibrary
     {
         private const int MaxSearchResponseBytes = 8 * 1024 * 1024;
         private readonly HttpClient _http;
-        public YouTubeMusicProvider(HttpClient http) { _http = http; }
+        // Returning to a recent search should not require another round trip. Only
+        // keep small, successful pages in memory, scoped to this provider instance.
+        private readonly Dictionary<(string Query, string Cursor), (long Created, SearchPage Page)> _recent = new();
+        private readonly Func<long> _milliseconds;
+        private const long Lifetime = 60_000;
+        private const int Capacity = 12;
+
+        public YouTubeMusicProvider(HttpClient http) : this(http, ElapsedTime()) { }
+
+        private static Func<long> ElapsedTime()
+        {
+            var clock = System.Diagnostics.Stopwatch.StartNew();
+            return () => clock.ElapsedMilliseconds;
+        }
+
+        internal YouTubeMusicProvider(HttpClient http, Func<long> milliseconds)
+        {
+            _http = http;
+            _milliseconds = milliseconds;
+        }
+
+        private static SearchPage Snapshot(SearchPage page) => new()
+        {
+            Tracks = page.Tracks.Select(track => track.Copy()).ToList(),
+            Continuation = page.Continuation
+        };
+
+        internal bool TryGetRecent(string query, string continuation, out SearchPage page)
+        {
+            lock (_recent)
+            {
+                if (_recent.TryGetValue((query, continuation ?? ""), out var hit) && _milliseconds() - hit.Created < Lifetime)
+                {
+                    page = Snapshot(hit.Page);
+                    return true;
+                }
+            }
+            page = null;
+            return false;
+        }
+
         public async Task<SearchPage> Search(string query, string continuation, CancellationToken token)
         {
+            token.ThrowIfCancellationRequested();
             if (string.IsNullOrWhiteSpace(query)) return new SearchPage();
+            if (TryGetRecent(query, continuation, out var recent)) return recent;
+            var key = (Query: query, Cursor: continuation ?? "");
+            var page = await Fetch(query, continuation, token).ConfigureAwait(false);
+            token.ThrowIfCancellationRequested();
+            if (page.Tracks.Count is > 0 and <= 100 && query.Length <= 512 && key.Cursor.Length <= 4096 &&
+                (page.Continuation?.Length ?? 0) <= 4096 && page.Tracks.All(t =>
+                    (t.Title?.Length ?? 0) + (t.Artist?.Length ?? 0) + (t.Album?.Length ?? 0) + (t.ArtworkUrl?.Length ?? 0) <= 8192))
+            {
+                lock (_recent)
+                {
+                    if (_recent.Count >= Capacity && !_recent.ContainsKey(key))
+                        _recent.Remove(_recent.OrderBy(entry => entry.Value.Created).First().Key);
+                    _recent[key] = (_milliseconds(), Snapshot(page));
+                }
+            }
+            return page;
+        }
+
+        private async Task<SearchPage> Fetch(string query, string continuation, CancellationToken token)
+        {
             if (TryGetVideoId(query, out var videoId))
                 return string.IsNullOrEmpty(continuation) ? await LookupVideo(videoId, token) : new SearchPage();
             var body = new JObject

@@ -592,6 +592,20 @@ namespace YARG.RemoteLibrary
         private void QueueChartUpdate(ImportJob job, IEnumerable<string> difficulties)
         {
             var options = job.Options.Copy();
+            // The Auto profile leaves Standard Expert unchanged. Opt old Expert-only
+            // downloads into the user's current Auto preference for new tracks only.
+            // Never reinterpret a custom take, an existing lower level, or a queued job.
+            var defaults = _settings.Generation;
+            if (options.PluginId == "org.yarg.autochart" && options.PluginId == defaults.PluginId &&
+                options.ModelId == defaults.ModelId && options.Difficulties.Length == 1 &&
+                options.Difficulties[0] == "expert" && options.Autochart?.StandardExpert == true &&
+                Version.TryParse(job.PluginVersion, out var version) && version < new Version(0, 9, 0) && (defaults.Autochart?.AutoByDifficulty ?? true))
+            {
+                var model = _plugins.Discover().FirstOrDefault(p => p.Id == options.PluginId)?.Models
+                    .FirstOrDefault(m => m.Id == options.ModelId && m.Revision == job.ModelRevision);
+                if (model?.SupportsDifficultyProfiles == true)
+                    options.Autochart.AutoByDifficulty = true;
+            }
             options.Difficulties = job.Options.Difficulties.Union(difficulties).ToArray();
             QueueChartUpdate(job, options, false);
         }
@@ -1096,14 +1110,25 @@ namespace YARG.RemoteLibrary
                 var requested = job.UpdateOptions.Copy();
                 if (!job.RegenerateChart)
                     requested.Difficulties = requested.Difficulties.Except(job.Options.Difficulties).ToArray();
-                await Generate(job, requested, plugin, model, workspace, SafePath.Child(target, "song.ogg", true), token);
+                // A second beat-detection pass can produce a different map even for
+                // the same audio. Give the model only the saved timing, never the notes.
+                var chartPath = SafePath.Child(target, "notes.chart", true);
+                var original = File.ReadAllText(chartPath);
+                string timing = null;
+                if (!job.RegenerateChart && plugin.SupportsImportedChartSync &&
+                    requested.Instruments.SequenceEqual(new[] { "five-fret-guitar" }))
+                    timing = LocalChartGeneration.TimingSnapshot(original);
+
+                await Generate(job, requested, plugin, model, workspace, SafePath.Child(target, "song.ogg", true), token, timing);
                 Transition(job, ImportStage.Packaging);
                 token.ThrowIfCancellationRequested();
+                if (SafePath.FileHash(chartPath) != job.Files["notes.chart"])
+                    throw new InvalidDataException("Saved chart changed during generation.");
                 var pendingChart = SafePath.Child(target, "notes.update");
-                var original = File.ReadAllText(SafePath.Child(target, "notes.chart", true));
                 var generated = File.ReadAllText(SafePath.Child(workspace, "notes.chart", true));
                 var mergedChart = SafePath.Child(workspace, "merged.chart");
                 File.WriteAllText(mergedChart, job.RegenerateChart ? generated :
+                    timing != null ? LocalChartGeneration.Merge(original, timing, generated, requested.Difficulties, Array.Empty<string>()) :
                     ChartValidation.AddDifficulties(original, generated, job.Options, job.UpdateOptions));
                 ChartValidation.Validate(mergedChart, job.UpdateOptions);
                 _validateChart?.Invoke(mergedChart, job.UpdateOptions);
@@ -1218,7 +1243,9 @@ namespace YARG.RemoteLibrary
                 int count = entries.Count;
                 foreach (var entry in entries.OrderBy(entry => entry.LastUsed))
                 {
-                    if (total <= (local ? InferenceCacheBudget / 2 : InferenceCacheBudget) && count <= (local ? 8 : 16)) break;
+                    // Fretformer 3 keeps compact mel tables. Retain more songs under
+                    // the same byte limits so adding a difficulty can reuse them.
+                    if (total <= (local ? InferenceCacheBudget / 2 : InferenceCacheBudget) && count <= (local ? 48 : 96)) break;
                     RejectTreeLinks(entry.Path);
                     Directory.Delete(entry.Path, true);
                     total -= entry.Bytes;
@@ -1231,7 +1258,8 @@ namespace YARG.RemoteLibrary
             }
         }
 
-        private async Task Generate(ImportJob job, GenerationOptions options, PluginManifest plugin, ChartModel model, string output, string audio, CancellationToken token)
+        private async Task Generate(ImportJob job, GenerationOptions options, PluginManifest plugin, ChartModel model, string output, string audio, CancellationToken token,
+            string timing = null)
         {
             Transition(job, ImportStage.WaitingForChart);
             await _generation.WaitAsync(token);
@@ -1261,6 +1289,12 @@ namespace YARG.RemoteLibrary
                 if (plugin.SupportsInlineModelSetup)
                     request["licenseAccepted"] = _plugins.HasModelConsent(plugin, model);
                 if (inferenceCache != null) request["cacheDirectory"] = inferenceCache;
+                if (timing != null)
+                {
+                    var snapshot = SafePath.Child(output, "source-timing.chart");
+                    File.WriteAllText(snapshot, timing);
+                    request["sourceChartPath"] = snapshot;
+                }
                 request["requestedDevice"] = options.Device;
                 var result = await GenerateWithGameplayPriority(plugin, model, options.Device, request, workerOptions,
                     (stage, fraction) => Report(job, fraction, stage), token);

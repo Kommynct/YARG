@@ -493,7 +493,7 @@ namespace YARG.Settings.Metadata
         {
             if (model.AutochartOptionsVersion is not (1 or 2)) { back(); return; }
             var manager = DialogManager.Instance;
-            var current = options.Autochart ?? new AutochartGenerationOptions();
+            var current = options.Autochart ?? AutochartGenerationOptions.Defaults(model);
             var dialog = manager.ShowList("Autochart generation options");
             dialog.ClearButtons();
             dialog.BackAction = () => { if (manager.TryClearDialog(dialog)) back(); };
@@ -544,29 +544,52 @@ namespace YARG.Settings.Metadata
                         }, controller: index > choices.Length, fraction: true);
                     }, Reopen));
             }
-            Button("Sampling preset (Tight / Standard / Wild)", () =>
-                Choose("Sampling preset", new[] { "Tight (0.90 / 0.95)", "Standard (default: 0.95 / 0.98)", "Wild (1.00 / 1.00)" },
-                    index => Apply(next =>
-                    {
-                        next.Temperature = new[] { 0.9, 0.95, 1.0 }[index];
-                        next.TopP = new[] { 0.95, 0.98, 1.0 }[index];
-                    }), Reopen));
-            Number("Temperature", current.Temperature, new[] { 0.05, 0.25, 0.5, 0.75, 0.9, 0.95, 1.0, 1.25, 1.5, 2.0 }, (next, value) => next.Temperature = value.Value);
-            Number("Top-p", current.TopP, new[] { 0.01, 0.1, 0.25, 0.5, 0.75, 0.9, 0.95, 0.98, 1.0 }, (next, value) => next.TopP = value.Value);
-            foreach (var knob in model.StyleKnobs)
+            if (model.SupportsDifficultyProfiles)
             {
-                var value = current.Knobs.TryGetValue(knob, out var bin) ? bin.ToString() : "Auto";
-                Button(KnobLabel(knob) + ": " + value, () =>
-                    Choose(KnobLabel(knob), new[] { "Auto", "0 (lowest)", "1", "2", "3", "4", "5", "6 (highest)" },
+                Button("Chart style: " + (current.AutoByDifficulty ? "Auto by difficulty" : "Manual"), () =>
+                    Choose("Chart style", new[] { "Auto by difficulty", "Manual settings" },
+                        index => Apply(next => next.AutoByDifficulty = index == 0), Reopen));
+                if (current.AutoByDifficulty)
+                {
+                    Button("How Auto works", () =>
+                    {
+                        var info = manager.ShowMessage("Auto by difficulty",
+                            "Easy uses three frets and single notes. Medium uses four frets and simpler chords. " +
+                            "Hard keeps all five frets with up to two notes per chord. Expert keeps the original model output. " +
+                            "Select Manual settings to adjust sampling and style controls.");
+                        void Return() { if (manager.TryClearDialog(info)) Reopen(); }
+                        info.ClearButtons();
+                        info.AddDialogButton("Menu.Common.Back", MenuData.Colors.CancelButton, Return);
+                        info.FocusDismiss(Return);
+                    });
+                }
+            }
+            if (!current.AutoByDifficulty)
+            {
+                Button("Sampling preset (Tight / Standard / Wild)", () =>
+                    Choose("Sampling preset", new[] { "Tight (0.90 / 0.95)", "Standard (default: 0.95 / 0.98)", "Wild (1.00 / 1.00)" },
                         index => Apply(next =>
                         {
-                            if (index == 0) next.Knobs.Remove(knob);
-                            else next.Knobs[knob] = index - 1;
+                            next.Temperature = new[] { 0.9, 0.95, 1.0 }[index];
+                            next.TopP = new[] { 0.95, 0.98, 1.0 }[index];
                         }), Reopen));
+                Number("Temperature", current.Temperature, new[] { 0.05, 0.25, 0.5, 0.75, 0.9, 0.95, 1.0, 1.25, 1.5, 2.0 }, (next, value) => next.Temperature = value.Value);
+                Number("Top-p", current.TopP, new[] { 0.01, 0.1, 0.25, 0.5, 0.75, 0.9, 0.95, 0.98, 1.0 }, (next, value) => next.TopP = value.Value);
+                foreach (var knob in model.StyleKnobs)
+                {
+                    var value = current.Knobs.TryGetValue(knob, out var bin) ? bin.ToString() : "Auto";
+                    Button(KnobLabel(knob) + ": " + value, () =>
+                        Choose(KnobLabel(knob), new[] { "Auto", "0 (lowest)", "1", "2", "3", "4", "5", "6 (highest)" },
+                            index => Apply(next =>
+                            {
+                                if (index == 0) next.Knobs.Remove(knob);
+                                else next.Knobs[knob] = index - 1;
+                            }), Reopen));
+                }
+                Number("Style guidance strength", current.GuidanceScale ?? (model.AutochartOptionsVersion == 1 ? (double?)2.5 : null), new[] { 1.0, 1.5, 2.0, 2.5, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0 }, (next, value) => next.GuidanceScale = value, model.AutochartOptionsVersion == 2);
+                if (model.SupportsNps)
+                    Number("Notes per second", current.Nps, Enumerable.Range(2, 23).Select(i => i / 2.0).ToArray(), (next, value) => next.Nps = value, true);
             }
-            Number("Style guidance strength", current.GuidanceScale ?? (model.AutochartOptionsVersion == 1 ? (double?)2.5 : null), new[] { 1.0, 1.5, 2.0, 2.5, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0 }, (next, value) => next.GuidanceScale = value, model.AutochartOptionsVersion == 2);
-            if (model.SupportsNps)
-                Number("Notes per second", current.Nps, Enumerable.Range(2, 23).Select(i => i / 2.0).ToArray(), (next, value) => next.Nps = value, true);
             if (!importedTiming)
                 Button("Timing smoothing: " + (current.TimingSmoothing ? "On" : "Off"), () =>
                     Apply(next => next.TimingSmoothing = !next.TimingSmoothing));
@@ -577,7 +600,7 @@ namespace YARG.Settings.Metadata
                     next.Solos = !next.Solos;
                     if (!next.Solos) next.ForceSolo = false;
                 }));
-                if (current.Solos)
+                if (current.Solos && model.Id != "autochart.fretformer.v3-guitar-onnx")
                     Button("Force a solo (may increase generation time): " + (current.ForceSolo ? "On" : "Off"), () =>
                         Apply(next => next.ForceSolo = !next.ForceSolo));
             }

@@ -1,7 +1,7 @@
 {
   "ProtocolVersion": 1,
   "Id": "org.yarg.autochart",
-  "Version": "0.8.2",
+  "Version": "0.9.0",
   "SupportsRuntimeInstall": true,
   "EntryPoint": "worker.cjs",
   "Models": [
@@ -40,7 +40,8 @@
         "movement"
       ],
       "SupportsSoloMarkers": true,
-      "SupportsNps": true
+      "SupportsNps": true,
+      "SupportsDifficultyProfiles": true
     }
   ],
   "CompatibleRevisions": [
@@ -87,6 +88,10 @@
     {
       "Version": "0.8.1",
       "Digest": "11ed848e3b804177724c5b06d32e51bb266355eb7aa475c6e9d87e3c559f25b2"
+    },
+    {
+      "Version": "0.8.2",
+      "Digest": "1a633e80447bb834fe147f73723a0becc71d3a3fef2ae7ec1b6aceac76e7aeba"
     }
   ],
   "SupportsEarlyAudioGeneration": true,

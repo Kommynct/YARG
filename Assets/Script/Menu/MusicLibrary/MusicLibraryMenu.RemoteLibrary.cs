@@ -275,8 +275,13 @@ namespace YARG.Menu.MusicLibrary
             RemoteChanged();
             try
             {
-                if (!continuation) await UniTask.Delay(400, cancellationToken: cancel.Token);
-                var page = await _remote.Search.Search(query, previousContinuation, cancel.Token);
+                // Debounce typing only when it would send a new request.
+                if (_remote.Search is not YouTubeMusicProvider provider ||
+                    !provider.TryGetRecent(query, previousContinuation, out var page))
+                {
+                    if (!continuation) await UniTask.Delay(400, cancellationToken: cancel.Token);
+                    page = await _remote.Search.Search(query, previousContinuation, cancel.Token);
+                }
                 cancel.Token.ThrowIfCancellationRequested();
                 foreach (var track in page.Tracks)
                 {

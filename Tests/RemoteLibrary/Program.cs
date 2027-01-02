@@ -419,6 +419,9 @@ send({type:'error',message:'unsupported'});
     {
         const string original = "[Song]\n{\n  Resolution = 480\n  Offset = 0\n}\n[SyncTrack]\n{\n  0 = B 120000\n  960 = B 90000\n}\n[Events]\n{\n  0 = E \"section intro\"\n}\n[ExpertSingle]\n{\n  480 = N 3 120\n  960 = N 2 0\n}\n";
         var timing = LocalChartGeneration.TimingSnapshot(original, 0.125);
+        var savedTiming = LocalChartGeneration.TimingSnapshot(original.Replace("Offset = 0", "Offset = 0.125"));
+        Check(savedTiming == timing && !savedTiming.Contains("Single]") && !savedTiming.Contains("[Events]"),
+            "download additions inherit saved tempo and offset without conditioning on existing notes");
         var generated = timing + "[EasySingle]\n{\n  480 = N 0 0\n}\n[HardSingle]\n{\n  480 = N 3 120\n}\n";
         var merged = LocalChartGeneration.Merge(original, timing, generated, new[] { "easy", "hard" }, Array.Empty<string>());
         Check(merged.StartsWith(original, StringComparison.Ordinal) && merged.Contains("[EasySingle]") &&
@@ -550,8 +553,10 @@ send({type:'error',message:'unsupported'});
     private sealed class LinkedVideoResponse : HttpMessageHandler
     {
         public Uri RequestUri { get; private set; }
+        public int Requests;
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
+            Requests++;
             RequestUri = request.RequestUri;
             var response = new HttpResponseMessage(HttpStatusCode.OK)
             {
@@ -583,12 +588,34 @@ send({type:'error',message:'unsupported'});
             "playlist links alone do not select a video");
         using var handler = new LinkedVideoResponse();
         using var http = new HttpClient(handler);
-        var page = await new YouTubeMusicProvider(http).Search(
+        long now = 0;
+        var provider = new YouTubeMusicProvider(http, () => now);
+        var page = await provider.Search(
             " https://music.youtube.com/watch?v=" + id + "&list=RD" + id + "\n", null, Token);
         Check(page.Tracks.Count == 1 && page.Tracks[0].VideoId == id && page.Tracks[0].Artist == "Noisestorm" &&
             page.Continuation == null && handler.RequestUri.Host == "www.youtube.com" &&
             Uri.UnescapeDataString(handler.RequestUri.Query).EndsWith("watch?v=" + id, StringComparison.Ordinal),
             "native exact-link lookup ignores playlist selection and returns only the supplied video");
+        var link = " https://music.youtube.com/watch?v=" + id + "&list=RD" + id + "\n";
+        page.Tracks[0].Title = "Changed by caller";
+        page.Tracks.Clear();
+        Check(provider.TryGetRecent(link, null, out var immediate) && immediate.Tracks.Single().Title == "Crab Rave",
+            "the menu can display cached results without a typing delay");
+        immediate.Tracks.Clear();
+        var again = await provider.Search(link, "", Token);
+        Check(again.Tracks.Single().Title == "Crab Rave" && handler.Requests == 1,
+            "a recent search is served from an independent in-memory snapshot");
+        Check((await provider.Search(link, "cursor", Token)).Tracks.Count == 0,
+            "a continuation cannot read the cached first page");
+        await RejectAsync(() => provider.Search(link, null, new CancellationToken(true)), "cancelled search rejects a cache hit");
+        now = 60000;
+        Check(!provider.TryGetRecent(link, null, out _), "the fast menu path also respects expiration");
+        await provider.Search(link, null, Token);
+        Check(handler.Requests == 2, "search entries expire after one minute");
+        for (int i = 0; i < 12; i++)
+            await provider.Search("https://youtu.be/" + i.ToString("D11"), null, Token);
+        await provider.Search(link, null, Token);
+        Check(handler.Requests == 15, "old results leave the bounded search cache");
     }
 
     private static void TestSearch()
@@ -803,7 +830,11 @@ if(p.options.Device==='webgpu'||(p.options.Device==='auto'&&p.track.VideoId==='a
 send({type:'progress',stage:'test-generation',fraction:0.5});
 const sync='[Song]\n{\n Resolution = 192\n MusicStream = '+String.fromCharCode(34)+'song.ogg'+String.fromCharCode(34)+'\n}\n[SyncTrack]\n{\n 0 = B 120000\n}\n[Events]\n{\n}\n';
 const notes=p.options.Difficulties.map(d=>'['+d[0].toUpperCase()+d.slice(1)+'Single]\n{\n 192 = N 0 0\n 384 = N 1 0\n 576 = N 2 0\n 768 = N 3 0\n 960 = N 4 0\n}\n');
-fs.writeFileSync(path.join(p.outputDirectory,'notes.chart'),sync+notes.join(''));
+if(p.track.VideoId==='upgrade0001' && p.options.Difficulties.includes('hard')) {
+ const t=fs.readFileSync(p.sourceChartPath,'utf8');
+ if(!t.includes('0 = B 120000') || t.includes('Single]') || t.includes('MusicStream')) throw Error('Expected timing only');
+ fs.writeFileSync(path.join(p.outputDirectory,'notes.chart'),t+notes.join(''));
+} else fs.writeFileSync(path.join(p.outputDirectory,'notes.chart'),sync+notes.join(''));
 send({type:'result',result:{chartPath:'notes.chart'}});return;}
 send({type:'error',message:'unsupported'});
 });");
@@ -1056,6 +1087,18 @@ send({type:'error',message:'unsupported'});
                 saved.VideoMaxHeight == 720 && JsonConvert.SerializeObject(settings.Generation) == defaults,
                 "per-song options are detached, persisted and never modify defaults");
             Check(JObject.FromObject(new GenerationOptions())["Autochart"] == null, "legacy default generation serialization remains unchanged");
+            var profiled = new ChartModel { SupportsDifficultyProfiles = true, AutochartOptionsVersion = 2 };
+            var request = new GenerationOptions();
+            request.ApplyModelDefaults(profiled);
+            Check(request.Autochart.AutoByDifficulty && request.Copy().Autochart.AutoByDifficulty,
+                "new capable jobs snapshot Auto by difficulty");
+            request.Autochart.AutoByDifficulty = false;
+            request.ApplyModelDefaults(profiled);
+            Check(!request.Autochart.AutoByDifficulty && JObject.FromObject(request.Autochart)["AutoByDifficulty"] == null,
+                "manual selections and legacy serialized fingerprints are stable");
+            request.Autochart.AutoByDifficulty = true;
+            Reject(() => request.Autochart.ValidateFor(new ChartModel { AutochartOptionsVersion = 2 }),
+                "legacy adapters cannot silently ignore Auto profiles");
             options.Autochart = new AutochartGenerationOptions();
             Check(options.Autochart.Temperature == 0.95 && options.Autochart.TopP == 0.98 && options.Autochart.GuidanceScale == null &&
                 new GenerationOptions().Seed == -1, "default sampling, guidance and random seed match upstream");
@@ -1108,6 +1151,7 @@ send({type:'error',message:'unsupported'});
         var oldChart = File.ReadAllText(Path.Combine(saved.SongDirectory, "notes.chart")).TrimEnd();
         var oldAudio = saved.Files["song.ogg"];
         previous.Version = "1.1.0";
+        previous.SupportsImportedChartSync = true;
         previous.CompatibleRevisions = new[] { new CompatiblePluginRevision { Version = saved.PluginVersion, Digest = previous.Digest } };
         File.WriteAllText(manifestPath, JsonConvert.SerializeObject(previous));
         var updated = plugins.Discover().Single();

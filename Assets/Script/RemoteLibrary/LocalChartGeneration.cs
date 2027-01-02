@@ -155,10 +155,21 @@ namespace YARG.RemoteLibrary
             return resolution;
         }
 
-        internal static string TimingSnapshot(string original, double audioOffset)
+        private static double Offset(Dictionary<string, Match> sections)
+        {
+            var match = Regex.Match(sections["Song"].Groups["body"].Value, @"(?m)^\s*Offset\s*=\s*([^\r\n]+)");
+            if (!match.Success) return 0;
+            if (!double.TryParse(match.Groups[1].Value, NumberStyles.Float, CultureInfo.InvariantCulture, out var offset) ||
+                double.IsNaN(offset) || double.IsInfinity(offset))
+                throw new InvalidDataException("Invalid chart offset.");
+            return offset;
+        }
+
+        internal static string TimingSnapshot(string original, double? effectiveOffset = null)
         {
             var sections = ParseSections(original);
             var resolution = Resolution(sections);
+            var audioOffset = effectiveOffset ?? Offset(sections);
             if (!sections.TryGetValue("SyncTrack", out var sync))
                 throw new InvalidDataException("Chart has no tempo map.");
             var body = sync.Groups["body"].Value;
@@ -183,15 +194,6 @@ namespace YARG.RemoteLibrary
             if (Resolution(source) != Resolution(candidate) ||
                 Compact(expected["SyncTrack"].Groups["body"].Value) != Compact(candidate["SyncTrack"].Groups["body"].Value))
                 throw new InvalidDataException("Fretformer did not preserve the imported chart timing.");
-            double Offset(Dictionary<string, Match> sections)
-            {
-                var match = Regex.Match(sections["Song"].Groups["body"].Value, @"(?m)^\s*Offset\s*=\s*([^\r\n]+)");
-                if (!match.Success) return 0;
-                if (!double.TryParse(match.Groups[1].Value, NumberStyles.Float, CultureInfo.InvariantCulture, out var offset) ||
-                    double.IsNaN(offset) || double.IsInfinity(offset))
-                    throw new InvalidDataException("Invalid chart offset.");
-                return offset;
-            }
             if (Math.Abs(Offset(expected) - Offset(candidate)) > 1e-6)
                 throw new InvalidDataException("Fretformer did not preserve the imported audio offset.");
             var replacements = new List<(int Index, int Length, string Text)>();

@@ -62,6 +62,7 @@ namespace YARG.RemoteLibrary
         public string[] StyleKnobs = Array.Empty<string>();
         public bool SupportsSoloMarkers;
         public bool SupportsNps;
+        public bool SupportsDifficultyProfiles;
     }
 
     public sealed class CompatiblePluginRevision
@@ -142,7 +143,7 @@ namespace YARG.RemoteLibrary
         internal void ApplyModelDefaults(ChartModel model)
         {
             if (Seed == -1) Seed = new Random(Guid.NewGuid().GetHashCode()).Next(1, int.MaxValue);
-            if (model.AutochartOptionsVersion is 1 or 2) Autochart ??= new AutochartGenerationOptions();
+            if (model.AutochartOptionsVersion is 1 or 2) Autochart ??= AutochartGenerationOptions.Defaults(model);
             if (model.AutochartOptionsVersion == 1 && Autochart != null) Autochart.GuidanceScale ??= 2.5;
         }
 
@@ -170,6 +171,9 @@ namespace YARG.RemoteLibrary
 
     public sealed class AutochartGenerationOptions
     {
+        // Missing on legacy jobs, so their serialized fingerprints and explicit controls remain valid.
+        [JsonProperty(DefaultValueHandling = DefaultValueHandling.Ignore)]
+        public bool AutoByDifficulty;
         public double Temperature = 0.95;
         public double TopP = 0.98;
         [JsonProperty(NullValueHandling = NullValueHandling.Ignore)]
@@ -181,6 +185,13 @@ namespace YARG.RemoteLibrary
         public bool ForceSolo;
         public SortedDictionary<string, int> Knobs = new SortedDictionary<string, int>(StringComparer.Ordinal);
 
+        internal static AutochartGenerationOptions Defaults(ChartModel model) =>
+            new() { AutoByDifficulty = model.SupportsDifficultyProfiles };
+
+        [JsonIgnore]
+        internal bool StandardExpert => Temperature == 0.95 && TopP == 0.98 && GuidanceScale == null &&
+            Nps == null && TimingSmoothing && Solos && !ForceSolo && Knobs?.Count == 0;
+
         internal AutochartGenerationOptions Copy()
         {
             var copy = (AutochartGenerationOptions)MemberwiseClone();
@@ -190,7 +201,7 @@ namespace YARG.RemoteLibrary
 
         internal void ValidateFor(ChartModel model)
         {
-            if (model.AutochartOptionsVersion is not (1 or 2) ||
+            if (model.AutochartOptionsVersion is not (1 or 2) || (AutoByDifficulty && !model.SupportsDifficultyProfiles) ||
                 !(Temperature >= 0.05 && Temperature <= 2) || !(TopP >= 0.01 && TopP <= 1) ||
                 (GuidanceScale.HasValue && !(GuidanceScale >= 1 && GuidanceScale <= 8)) ||
                 (Nps.HasValue && (!model.SupportsNps || !(Nps >= 1 && Nps <= 12))) ||

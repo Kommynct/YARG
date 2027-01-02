@@ -7,7 +7,9 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 const { spawn } = require('node:child_process');
 const readline = require('node:readline');
-const PIN = '2c9adde3331a6979a804334607b4171f286c5645';
+const PIN = '31ba09e5d1fd87e257517067206e44a0ba4ee0ad';
+// 0.3.1 and 0.3.2 have the identical engine tree (fd672c2c).
+const SAME_ENGINE_PIN = '2c9adde3331a6979a804334607b4171f286c5645';
 const PREVIOUS_PIN = '9e919e149f23c3f2cb4d9353e366cc9448e4d1eb';
 const ROOT = path.join(__dirname, 'runtime');
 const UPSTREAM = path.join(ROOT, 'autochart');
@@ -67,19 +69,19 @@ async function installRuntime() {
     progress('runtime-source-update');
     await run('git', ['fetch', '--depth=1', 'https://github.com/dvar0/autochart.git', PIN], UPSTREAM);
     await run('git', ['checkout', '--detach', PIN], UPSTREAM);
-  } else if (head !== PIN) throw Error('Autochart source revision mismatch. Remove runtime and reinstall the pinned source.');
+  } else if (head !== PIN && head !== SAME_ENGINE_PIN) throw Error('Autochart source revision mismatch. Remove runtime and reinstall the pinned source.');
   await fsp.writeFile(path.join(ROOT, 'package.json'), JSON.stringify({private: true, dependencies: {
     'onnxruntime-node': '1.27.0', 'tar': '8.1.5', 'yauzl': '3.4.0'
   }}));
   progress('runtime-dependencies');
   const npm = process.env.YARG_NPM_PATH || (process.platform === 'win32' ? 'npm.cmd' : 'npm');
   await run(npm, ['install', '--omit=dev', '--no-audit', '--no-fund'], ROOT, null, { ONNXRUNTIME_NODE_INSTALL_CUDA: 'skip' });
-  return { installed: true, sourceRevision: PIN };
+  return { installed: true, sourceRevision: head === PREVIOUS_PIN ? PIN : head };
 }
 function runtimeReady() {
   if (Number(process.versions.node.split('.')[0]) < 24) return false;
   try {
-    if (fs.readFileSync(path.join(UPSTREAM, '.git', 'HEAD'), 'utf8').trim() !== PIN) return false;
+    if (![PIN, SAME_ENGINE_PIN].includes(fs.readFileSync(path.join(UPSTREAM, '.git', 'HEAD'), 'utf8').trim())) return false;
     return Object.entries({ 'onnxruntime-node': '1.27.0', tar: '8.1.5', yauzl: '3.4.0' }).every(([name, version]) =>
       JSON.parse(fs.readFileSync(path.join(ROOT, 'node_modules', name, 'package.json'), 'utf8')).version === version);
   } catch { return false; }
@@ -96,9 +98,9 @@ function pinnedJson(relative, blob) { return JSON.parse(pinnedSource(relative, b
 function source() {
   if (!fs.existsSync(path.join(UPSTREAM, 'engine', 'manifest.json'))) throw Error('Install the Autochart runtime first.');
   const head = fs.readFileSync(path.join(UPSTREAM, '.git', 'HEAD'), 'utf8').trim();
-  if (head !== PIN) throw Error('Unrecognized Autochart source revision.');
+  if (head !== PIN && head !== SAME_ENGINE_PIN) throw Error('Unrecognized Autochart source revision.');
   return {
-    engine: pinnedJson('engine/manifest.json', 'afa447b39b434edeeaf0361accb69a5e5c4389c5'),
+    pin: head, engine: pinnedJson('engine/manifest.json', 'afa447b39b434edeeaf0361accb69a5e5c4389c5'),
     catalog: pinnedJson('engine/catalog.json', '900f558654ff24960ee24398d9091fc4ce6171af')
   };
 }
@@ -185,11 +187,14 @@ async function verifyModel(p, component) {
 async function prepareGenerationModel(p) {
   if (!supportedModel({ id: p.modelId })) throw Error('Unsupported model.');
   if (!runtimeReady()) await models(p, true);
-  const { engine, catalog } = source();
+  const { pin, engine, catalog } = source();
   const component = componentFor(p.modelId, catalog);
   if (p.modelRevision !== component.version) throw Error('Requested model revision differs from pinned catalog.');
   const required = requiredComponents(catalog, component);
   if (!required.every(c => componentPresent(p.modelRoot, c))) await models(p, true);
+  return { pin, engine, component, required };
+}
+async function verifyGenerationModel(p, required) {
   progress('verifying-model');
   try { for (const entry of required) await verifyModel({ ...p, modelRevision: entry.version }, entry); }
   catch (error) {
@@ -198,7 +203,6 @@ async function prepareGenerationModel(p) {
     await models(p, true);
     for (const entry of required) await verifyModel({ ...p, modelRevision: entry.version }, entry);
   }
-  return { engine, component };
 }
 const MAX_CACHE_BYTES = 768 * 1024 * 1024;
 const MAX_CHART_BYTES = 16 * 1024 * 1024;
@@ -298,6 +302,8 @@ function resolveGeneration(options, generator, difficulty) {
     : generator.capabilities.descriptorKnobs || [];
   const soloMarkers = generator.capabilities.structureMarkers?.includes('solos') === true;
   if (typeof controls !== 'object' || Array.isArray(controls) ||
+      (controls.AutoByDifficulty !== undefined && (typeof controls.AutoByDifficulty !== 'boolean' ||
+        (controls.AutoByDifficulty && !supportedModel(generator)))) ||
       !range(controls.Temperature, 0.05, 2) || !range(controls.TopP, 0.01, 1) ||
       (controls.GuidanceScale != null && !range(controls.GuidanceScale, 1, 8)) ||
       (controls.Nps != null && (!generator.capabilities.npsKnob || !range(controls.Nps, 1, 12))) || typeof controls.TimingSmoothing !== 'boolean' ||
@@ -306,11 +312,140 @@ function resolveGeneration(options, generator, difficulty) {
       !controls.Knobs || typeof controls.Knobs !== 'object' || Array.isArray(controls.Knobs) ||
       Object.entries(controls.Knobs).some(([name, value]) => !names.includes(name) || !Number.isInteger(value) || value < 0 || value > 6))
     throw Error('Unsupported Autochart generation controls.');
+  if (controls.AutoByDifficulty) {
+    // Keep manual values stored in the UI, apart from shared timing and markers.
+    return { ...resolved, timingSmoothing: { enabled: controls.TimingSmoothing }, knobs: {},
+      solos: controls.Solos, forceSolo: false };
+  }
   const guidanceScale = controls.GuidanceScale ?? (Object.keys(controls.Knobs).length || controls.Nps == null ? 2 : 1.5);
   return { ...resolved, temperature: controls.Temperature, topP: controls.TopP,
     guidanceScale, ...(generator.capabilities.npsKnob ? { nps: controls.Nps ?? null } : {}), timingSmoothing: { enabled: controls.TimingSmoothing },
     knobs: controls.Knobs, ...(soloMarkers ? { solos: controls.Solos, forceSolo: controls.ForceSolo } : {}) };
 }
+// Only apply these playing constraints to the requested Fretformer 3 track.
+// The model is still run at the native difficulty and keeps its own attacks,
+// tempo, phrases and sustains. Manual settings and Expert pass through.
+const PROFILES = {
+  easy:   { frets: 3, chordSize: 1, reach: 0, minGap: 0.26 },
+  medium: { frets: 4, chordSize: 2, reach: 2, minGap: 0.14 },
+  hard:   { frets: 5, chordSize: 2, reach: 3, minGap: 0 }
+};
+
+function applyDifficultyProfile(body, difficulty, parts) {
+  const profile = PROFILES[difficulty];
+  if (!profile) return body;
+  const resolution = Number(parts.get('Song')?.match(/^\s*Resolution\s*=\s*(\d+)/m)?.[1]);
+  const tempo = [...parts.get('SyncTrack').matchAll(/^\s*(\d+)\s*=\s*B\s+(\d+)/gm)]
+    .map(m => ({ tick: +m[1], bpm: +m[2] }));
+  if (!resolution || !tempo.length || tempo[0].tick !== 0 || tempo.some(t => !t.bpm)) return body;
+  const groups = new Map();
+  const lines = body.split('\n');
+  const protectedStarts = [];
+  for (const [i, line] of lines.entries()) {
+    const phrase = line.match(/^\s*(\d+)\s*=\s*S\s+2\s+(\d+)/);
+    if (phrase) protectedStarts.push({ start: +phrase[1], end: +phrase[1] + +phrase[2] });
+    const m = line.match(/^\s*(\d+)\s*=\s*N\s+([0-7])\s+(\d+)\s*$/);
+    if (!m) continue;
+    const tick = +m[1], lane = +m[2], length = +m[3];
+    if (!groups.has(tick)) groups.set(tick, { tick, gems: [], markers: [] });
+    const group = groups.get(tick);
+    if (lane === 5 || lane === 6) group.markers.push(i);
+    else group.gems.push({ i, lane, length });
+  }
+  const notes = [...groups.values()].filter(n => n.gems.length).sort((a, b) => a.tick - b.tick);
+  if (!notes.length) return body;
+  let grid = 0, seconds = 0, phrase = 0;
+  const rate = () => 60000 / (resolution * tempo[grid].bpm);
+  for (const n of notes) {
+    while (grid + 1 < tempo.length && tempo[grid + 1].tick <= n.tick) {
+      seconds += (tempo[grid + 1].tick - tempo[grid].tick) * rate();
+      grid++;
+    }
+    n.time = seconds + (n.tick - tempo[grid].tick) * rate();
+    n.beat = n.tick % resolution === 0;
+    n.priority = n.beat ? 2 : (2 * n.tick) % resolution === 0 ? 1 : 0;
+    // Never erase the entrance, ending, a held note or a star power phrase.
+    n.keep = n === notes[0] || n === notes[notes.length - 1] || n.gems.some(g => g.length > 0);
+    while (phrase < protectedStarts.length && protectedStarts[phrase].start <= n.tick) {
+      if (protectedStarts[phrase++].end > n.tick) n.keep = true;
+    }
+  }
+  const kept = [];
+  for (const [index, n] of notes.entries()) {
+    const prev = kept.at(-1);
+    if (prev && n.time - prev.time < profile.minGap && !(prev.keep && n.keep)) {
+      // Allow isolated pairs with room to recover, especially syncopated pickups.
+      const before = kept.at(-2), after = notes[index + 1];
+      if (n.time - prev.time >= 0.8 * profile.minGap &&
+          (!before || prev.time - before.time >= 1.5 * profile.minGap) &&
+          (!after || after.time - n.time >= 1.5 * profile.minGap)) {
+        kept.push(n);
+        continue;
+      }
+      if (prev.keep || (!n.keep && prev.priority >= n.priority)) continue;
+      kept.pop();
+    }
+    kept.push(n);
+  }
+  const remove = new Set();
+  const retained = new Set(kept);
+  for (const n of notes) {
+    if (retained.has(n)) continue;
+    for (const g of n.gems) remove.add(g.i);
+    for (const i of n.markers) remove.add(i);
+  }
+  for (const [index, n] of kept.entries()) {
+    const prev = kept[index - 1];
+    // Keep chord changes and held accents. Use the lead fret on lighter
+    // repetitions. Hard retains isolated pairs and full downbeats.
+    const same = other => other && n.gems.length === other.gems.length &&
+      n.gems.every(g => other.gems.some(p => p.lane === g.lane));
+    const repeated = same(prev) && n.time - prev.time < 0.75;
+    const lighter = difficulty === 'medium'
+      ? n.tick % (2 * resolution) !== 0
+      : difficulty === 'hard' && !n.beat && n.time - (prev?.time ?? 0) < 0.36 &&
+        (same(kept[index - 2]) || same(kept[index + 1]));
+    const size = !n.keep && repeated && lighter ? 1 : profile.chordSize;
+    let changed = false;
+    const ordered = n.gems.slice().sort((a, b) => b.length - a.length || b.lane - a.lane);
+    const lanes = [];
+    for (const g of ordered) {
+      const lane = g.lane === 7 ? (difficulty === 'hard' && n.gems.length === 1 ? 7 : 0) : Math.min(g.lane, profile.frets - 1);
+      if (lanes.length >= size || lanes.includes(lane) || lanes.some(l => Math.abs(l - lane) > profile.reach)) {
+        remove.add(g.i);
+        continue;
+      }
+      lanes.push(lane);
+      if (lane !== g.lane) changed = true;
+      g.outputLane = lane;
+    }
+    // A forced HOPO is relative to the original shape. Preserve tap passages
+    // across simplified chords so the player isn't made to strum in the middle.
+    for (const i of n.markers) {
+      if (difficulty === 'easy' || ((changed || lanes.length !== n.gems.length) && /=\s*N\s+5\s/.test(lines[i])))
+        remove.add(i);
+    }
+  }
+  // Avoid asking a player to strike a held fret again. On Easy and Medium
+  // also give the hand time to release before changing shapes. On Hard,
+  // preserve extended sustains across unrelated frets.
+  const nextAttack = new Map();
+  for (let i = kept.length - 1; i >= 0; i--) {
+    const n = kept[i];
+    for (const g of n.gems) {
+      if (g.outputLane === undefined) continue;
+      const next = difficulty === 'hard' ? nextAttack.get(g.outputLane) : kept[i + 1]?.tick;
+      nextAttack.set(g.outputLane, n.tick);
+      let length = g.length;
+      if (next != null && n.tick + length > next)
+        length = Math.max(1, next - n.tick - Math.round(resolution / 8));
+      if (g.outputLane !== g.lane || length !== g.length)
+        lines[g.i] = '  ' + n.tick + ' = N ' + g.outputLane + ' ' + length;
+    }
+  }
+  return lines.filter((_, i) => !remove.has(i)).join('\n');
+}
+
 function importedTiming(resolved, sourceChart) {
   if (!sourceChart) return resolved;
   return { ...resolved, timingDetector: 'source_chart_sync', detector: 'source_chart', timingRaw: false,
@@ -335,33 +470,35 @@ async function derivedEncoderPipeline() {
     if (pipeline.split(before).length !== 2) throw Error('Pinned encoder pipeline changed: ' + before);
     pipeline = pipeline.replace(before, after);
   };
-  const helper = [
-    'import { createHash } from "node:crypto";',
-    'let yargEncoderCache = null;',
-    'async function yargEncoderContext(session, mel, mask, beats, log) {',
-    '  const key = createHash("sha256").update(String(beats) + ":" + mel.length + ":" + mask.length + ":")',
-    '    .update(Buffer.from(mel.buffer, mel.byteOffset, mel.byteLength))',
-    '    .update(Buffer.from(mask.buffer, mask.byteOffset, mask.byteLength)).digest("hex");',
-    '  if (yargEncoderCache?.session === session && yargEncoderCache.key === key) {',
-    '    if (log) log("YARG encoder context reused");',
-    '    return yargEncoderCache.context;',
-    '  }',
-    '  yargEncoderCache = null;',
-    '  const context = await runEncoder(session, mel, mask, beats);',
-    '  // CPU tensors are caller-owned and immutable for independent decoder histories.',
-    '  yargEncoderCache = { session, key, context };',
-    '  return context;',
-    '}',
-    '',
-  ].join('\n');
-  swap('const VOCAB_KEYS =', helper + 'const VOCAB_KEYS =');
-  swap('    encoderSession,\n    decoderSession,\n    beatMel,', '    encoderSession,\n' +
-    '    encoderCtx: device === "cpu" && executionProvider === "cpu" && !longSong && !forceSolo && process.env.YARG_AUTOCHART_ENCODER_CACHE !== "0"\n' +
-    '      ? await yargEncoderContext(encoderSession, beatMel, beatMask, nBeats, log) : null,\n    decoderSession,\n    beatMel,');
-  await writeDerived('engine/lib/onnx/.yarg-pipeline-v2.mjs',
+  // Fretformer 3 shares the audio state across difficulty-specific diffusion
+  // runs. Keep exactly one CPU result inside this batch, never across workers.
+  const helper = `
+import { createHash } from "node:crypto";
+let yargAudioCache = null;
+async function yargEncodeAudio(sessions, mel, beats, channels, log) {
+  const key = createHash("sha256").update(beats + ":" + channels + ":")
+    .update(Buffer.from(mel.buffer, mel.byteOffset, mel.byteLength)).digest("hex");
+  if (yargAudioCache?.session === sessions.audio && yargAudioCache.key === key) {
+    if (log) log("YARG encoder context reused");
+    return yargAudioCache.output;
+  }
+  yargAudioCache = null;
+  const output = await encodeAudioOutputs(sessions, mel, beats, channels);
+  yargAudioCache = { session: sessions.audio, key, output };
+  return output;
+}
+`;
+  swap('async function transcribeBeatDiffusion({', helper + 'async function transcribeBeatDiffusion({');
+  const call = 'await encodeAudioOutputs(model.sessions, beatMel, nBeats, channelOrder.length);';
+  swap('const { states: audioStates, encoded } = ' + call,
+    'const { states: audioStates, encoded } = device === "cpu" && executionProvider === "cpu" && !inpaint && ' +
+    'process.env.YARG_AUTOCHART_ENCODER_CACHE !== "0"\n' +
+    '    ? await yargEncodeAudio(model.sessions, beatMel, nBeats, channelOrder.length, log)\n' +
+    '    : ' + call);
+  await writeDerived('engine/lib/onnx/.yarg-pipeline-v3.mjs',
     '// Autochart-derived code, AGPL-3.0-or-later; upstream pin ' + PIN + '\n' + pipeline);
-  await writeDerived('engine/lib/onnx/.yarg-onnx-v2.cjs',
-    'module.exports = { ...require("./index.cjs"), ...require("./.yarg-pipeline-v2.mjs") };\n');
+  await writeDerived('engine/lib/onnx/.yarg-onnx-v3.cjs',
+    'module.exports = { ...require("./index.cjs"), ...require("./.yarg-pipeline-v3.mjs") };\n');
 }
 async function batchEnginePath() {
   const original = pinnedSource('engine/bin/autochart-engine.cjs', '62d096039600f18391da69d400348225f5c610ad');
@@ -369,7 +506,7 @@ async function batchEnginePath() {
   if (original.split(anchor).length !== 2) throw Error('Pinned batch entry point changed.');
   await derivedEncoderPipeline();
   const modified = original.replace(anchor, 'async function main(argv) {\n  const [command, ...args] = argv;')
-    .replaceAll('require("../lib/onnx")', 'require("../lib/onnx/.yarg-onnx-v2.cjs")');
+    .replaceAll('require("../lib/onnx")', 'require("../lib/onnx/.yarg-onnx-v3.cjs")');
   const entry = modified.lastIndexOf('if (require.main === module) main().then(');
   if (entry < 0) throw Error('Pinned CLI entry point changed.');
   const runner = '// Autochart-derived code, AGPL-3.0-or-later; upstream pin ' + PIN + '\n' +
@@ -384,12 +521,12 @@ async function yargBatch() {
   }
   return 0;
 }
-yargBatch().then(finishProcess, error => {
+yargBatch().then(shutdownAndExit, error => {
   emit({ type: "error", message: String(error.message || error) });
-  return finishProcess(1);
+  return shutdownAndExit(1);
 });
 `;
-  return writeDerived('engine/bin/.yarg-batch-v2.cjs', runner);
+  return writeDerived('engine/bin/.yarg-batch-v3.cjs', runner);
 }
 function startBatchEngine(script, ffmpeg) {
   const child = spawn(process.execPath, [script], { cwd: UPSTREAM, detached: false,
@@ -486,7 +623,7 @@ async function generate(p) {
     if (!parts.has('Song') || !parts.has('SyncTrack')) throw Error('Imported timing has no tempo map.');
     sourceChart = { data, sha256: crypto.createHash('sha256').update(data).digest('hex') };
   }
-  const { engine, component } = await prepareGenerationModel(p);
+  const { pin, engine, component, required } = await prepareGenerationModel(p);
   const generator = engine.generators.find(g => g.id === p.modelId && supportedModel(g));
   if (!generator) throw Error('Selected model does not support generation from audio.');
   const options = p.options;
@@ -504,17 +641,14 @@ async function generate(p) {
   const runtime = JSON.parse(await fsp.readFile(path.join(ROOT, 'node_modules', 'onnxruntime-node', 'package.json'), 'utf8')).version;
   // Scope by source bytes, exact model catalog, pinned engine, runtime and adapter implementation.
   // Timing and mel-table cache entries use upstream's own setting-specific keys within this scope.
-  const scope = hashText(JSON.stringify(['inference-cache-v1', PIN, engine.engineVersion, component, digest,
+  const scope = hashText(JSON.stringify(['inference-cache-v1', pin, engine.engineVersion, component, digest,
     process.platform, process.arch, process.versions.node, runtime, p.ffmpegPath || 'ffmpeg',
     await hashFile(__filename)]));
-  const cache = await openPreprocessingCache(cacheRoot, scope);
-  const cacheDir = cache.directory;
   const charts = contained(cacheRoot, 'charts');
   await fsp.mkdir(charts, { recursive: true });
-  if (cache.reusable) progress('Reusing verified inference preprocessing');
-  const demucsSafety = require(path.join(UPSTREAM, 'electron/demucsWorkspace.cjs'));
-  const demucsWorkspace = await demucsSafety.resolveDemucsWorkspace(cacheDir, digest, generator.separation?.stemSet || 'demucs_default');
-  const timingWorkspace = await demucsSafety.resolveTimingWorkspace(cacheDir, digest);
+  // An exact chart hit uses neither weights nor mel tables. Defer reading
+  // them until the first miss, before starting any inference in this job.
+  let cache, demucsWorkspace, timingWorkspace;
   let hardwareMode = options.Device;
   let batch = null;
   const tryBatch = options.Device === 'cpu' && options.Difficulties.length > 1 && process.env.YARG_AUTOCHART_BATCH !== '0';
@@ -524,12 +658,20 @@ async function generate(p) {
     const chartKey = hashText(JSON.stringify([scope, p.requestedDevice || options.Device, resolved, p.track.Title, p.track.Artist, sourceChart?.sha256 || null]));
     let parts = await readCachedChart(charts, chartKey, difficulty);
     if (!parts) {
+    if (!cache) {
+      await verifyGenerationModel(p, required);
+      cache = await openPreprocessingCache(cacheRoot, scope);
+      if (cache.reusable) progress('Reusing verified inference preprocessing');
+      const safety = require(path.join(UPSTREAM, 'electron/demucsWorkspace.cjs'));
+      demucsWorkspace = await safety.resolveDemucsWorkspace(cache.directory, digest, generator.separation?.stemSet || 'demucs_default');
+      timingWorkspace = await safety.resolveTimingWorkspace(cache.directory, digest);
+    }
     const out = contained(workspace, difficulty);
     await fsp.rm(out, { recursive: true, force: true });
     await fsp.mkdir(out, { recursive: true });
     const job = { schemaVersion: 1, jobId: request.id + '-' + difficulty, generatorId: generator.id,
       generator, engineVersion: engine.engineVersion, audioPath: p.audioPath, audioSha256: digest,
-      originalAudioSha256: digest, outputDir: out, cacheDir,
+      originalAudioSha256: digest, outputDir: out, cacheDir: cache.directory,
       demucsWorkspace, timingWorkspace, title: p.track.Title,
       metadata: { title: p.track.Title, artist: p.track.Artist, charter: 'Autochart' }, difficulty,
       hardwareMode, sourceTransform: { kind: 'original', leadInSilenceSeconds: 0 },
@@ -614,7 +756,10 @@ async function generate(p) {
     if (all.get('SyncTrack') !== parts.get('SyncTrack')) throw Error('Difficulties have inconsistent timing; refusing to merge.');
     const name = difficulty[0].toUpperCase() + difficulty.slice(1) + 'Single';
     if (!parts.has(name)) throw Error('Engine omitted requested difficulty.');
-    all.set(name, parts.get(name));
+    // Cache raw native output. Apply the profile on both warm and cold reads
+    // so toggling Auto never needs another inference for identical controls.
+    all.set(name, options.Autochart?.AutoByDifficulty
+      ? applyDifficultyProfile(parts.get(name), difficulty, parts) : parts.get(name));
     progress(difficulty + ': completed', (index + 1) / options.Difficulties.length);
   }
   } finally {
@@ -650,4 +795,4 @@ async function main() {
   catch (error) { emit({ type: 'error', message: String(error.message || error), code: 'autochart_failure' }); }
 }
 if (require.main === module) main().catch(error => { process.stderr.write(error.message + '\n'); process.exitCode = 1; });
-module.exports = { runIsolated, contained, generationDirectories, blocks, resolveGeneration, importedTiming, openPreprocessingCache, sealPreprocessingCache, readCachedChart, saveCachedChart, selectedComponentCatalog, supportedModel, requiredComponents, batchEnginePath };
+module.exports = { applyDifficultyProfile, runIsolated, contained, generationDirectories, blocks, resolveGeneration, importedTiming, openPreprocessingCache, sealPreprocessingCache, readCachedChart, saveCachedChart, selectedComponentCatalog, supportedModel, requiredComponents, batchEnginePath };

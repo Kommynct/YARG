@@ -105,3 +105,75 @@ test('obsolete models reject install and generation before runtime setup', () =>
     }
   }
 });
+
+const { applyDifficultyProfile } = require('../../Assets/StreamingAssets/ChartPlugins/Autochart/worker.cjs');
+const chartParts = new Map([['Song', '\n  Resolution = 192\n'], ['SyncTrack', '\n  0 = B 120000\n  768 = B 240000\n']]);
+
+test('Auto preserves the native conditioning, timing preference and untouched Expert track', () => {
+  const f3 = { id: 'autochart.fretformer.v3-guitar-onnx',
+    capabilities: { ...v2.capabilities, npsKnob: true, mdTiming: true } };
+  const controls = { ...advanced(), AutoByDifficulty: true, Nps: 7 };
+  for (const difficulty of ['easy', 'medium', 'hard', 'expert']) {
+    const resolved = resolveGeneration({ Seed: 10, Autochart: controls }, f3, difficulty);
+    assert.equal(resolved.difficulty, difficulty);
+    assert.equal(resolved.seed, 10);
+    assert.equal(resolved.temperature, 0.95);
+    assert.equal(resolved.topP, 0.98);
+    assert.equal(resolved.nps, null);
+    assert.deepEqual(resolved.knobs, {});
+    assert.equal(resolved.timingSmoothing.enabled, false);
+  }
+  const original = '\n  0 = N 7 0\n  96 = N 3 0\n  96 = N 6 0\n  192 = N 4 20\n';
+  assert.equal(applyDifficultyProfile(original, 'expert', chartParts), original);
+  assert.throws(() => resolveGeneration({ Seed: 10, Autochart: controls }, v2, 'hard'));
+  assert.throws(() => resolveGeneration({ Seed: 10, Autochart: { ...controls, AutoByDifficulty: 1 } }, f3, 'hard'));
+  const manual = resolveGeneration({ Seed: 10, Autochart: { ...controls, AutoByDifficulty: false } }, f3, 'hard');
+  assert.equal(manual.temperature, controls.Temperature);
+  assert.deepEqual(manual.knobs, controls.Knobs);
+  assert.equal(manual.nps, 7);
+});
+
+test('Easy keeps attacks on the model grid and protects endpoints, holds and star power', () => {
+  const body = '\n  0 = N 7 0\n  192 = N 1 0\n  192 = N 4 48\n  192 = N 6 0\n  240 = N 3 0\n  288 = S 2 24\n  288 = N 0 0\n  336 = N 2 0\n  336 = N 5 0\n  384 = N 1 0\n';
+  assert.equal(applyDifficultyProfile(body, 'easy', chartParts),
+    '\n  0 = N 0 0\n  192 = N 2 48\n  288 = S 2 24\n  288 = N 0 0\n  384 = N 1 0\n');
+});
+
+test('Medium distinguishes isolated pairs from fast runs across a tempo change', () => {
+  const body = '\n  0 = N 4 0\n  96 = N 1 0\n  768 = N 0 0\n  816 = N 3 0\n  864 = N 2 0\n  912 = N 2 0\n  960 = N 4 0\n';
+  assert.equal(applyDifficultyProfile(body, 'medium', chartParts),
+    '\n  0 = N 3 0\n  96 = N 1 0\n  768 = N 0 0\n  960 = N 3 0\n');
+});
+
+test('Medium and Hard accent different repetitions while preserving each attack', () => {
+  const ticks = [0, 96, 192, 288, 384];
+  const body = ticks.map(t => '  ' + t + ' = N 1 0\n  ' + t + ' = N 3 0\n').join('');
+  for (const [difficulty, chordTicks] of [['easy', []], ['medium', [0, 384]], ['hard', [0, 192, 384]]]) {
+    const output = applyDifficultyProfile(body, difficulty, chartParts);
+    const lines = [...output.matchAll(/(\d+) = N (\d+) /g)];
+    const kept = lines.map(m => Number(m[1]));
+    if (difficulty !== 'easy') assert.deepEqual([...new Set(kept)], ticks);
+    assert.deepEqual(kept.filter((t, i) => kept.indexOf(t) !== i), chordTicks);
+  }
+});
+
+test('Auto leaves open Hard notes intact and limits stretch and chord size', () => {
+  const body = '\n  0 = N 7 0\n  192 = N 0 0\n  192 = N 1 0\n  192 = N 4 120\n  192 = N 5 0\n';
+  assert.equal(applyDifficultyProfile(body, 'hard', chartParts),
+    '\n  0 = N 7 0\n  192 = N 1 0\n  192 = N 4 120\n');
+});
+
+test('Auto releases conflicting holds and retains unrelated Hard extensions', () => {
+  const body = '\n  0 = N 1 600\n  192 = N 2 0\n  384 = N 1 0\n';
+  for (const level of ['easy', 'medium'])
+    assert.equal(applyDifficultyProfile(body, level, chartParts), body.replace('600', '168'));
+  assert.equal(applyDifficultyProfile(body, 'hard', chartParts), body.replace('600', '360'));
+  assert.equal(applyDifficultyProfile(body, 'expert', chartParts), body);
+  const taps = '\n  0 = N 2 0\n  0 = N 3 0\n  0 = N 4 0\n  0 = N 6 0\n';
+  assert.equal(applyDifficultyProfile(taps, 'hard', chartParts), taps.replace('  0 = N 2 0\n', ''));
+});
+
+test('Hard keeps both attacks as chords in an isolated pair', () => {
+  const pair = '\n  0 = N 1 0\n  0 = N 2 0\n  96 = N 1 0\n  96 = N 2 0\n';
+  assert.equal(applyDifficultyProfile(pair, 'hard', chartParts), pair);
+});

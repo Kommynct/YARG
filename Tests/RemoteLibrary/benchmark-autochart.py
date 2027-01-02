@@ -145,7 +145,7 @@ def main():
             assert batch == reference, "Session reuse changed the seeded chart output"
             assert not any("Batch engine unavailable" in event["stage"] for event in records[-1]["stages"]), "Batch engine fell back instead of running"
             hits = sum("reusing encoder context" in event["stage"] for event in records[-1]["stages"])
-            assert hits == 0, f"Fretformer 3 should not enter the legacy AR encoder cache; observed {hits} reuses"
+            assert hits == len(difficulties) - 1, f"Expected one Fretformer 3 audio encode, observed {hits} reuses"
             without_encoder_cache = generate("batch-four-no-encoder-cache", candidate, difficulties,
                                              root / "batch-control-cache", batch=True, encoder_cache=False)
             assert without_encoder_cache == batch, "Encoder context reuse changed seeded chart output"
