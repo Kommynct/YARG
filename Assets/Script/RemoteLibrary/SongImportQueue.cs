@@ -156,6 +156,7 @@ namespace YARG.RemoteLibrary
                     {
                         "queued" => 0,
                         "audio" => 0.03 * part,
+                        "analysis" => 0.03 + 0.45 * part,
                         "demucs" => 0.03 + 0.32 * part,
                         "timing" => 0.35 + 0.10 * part,
                         "smoothing" => 0.45 + 0.03 * part,

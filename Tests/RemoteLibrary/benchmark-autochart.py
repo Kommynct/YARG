@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Real CPU inference benchmark, using only Autochart's procedural demo music."""
+"""Real Autochart inference benchmarks using only its procedural demo music."""
 import argparse
 import hashlib
 import json
@@ -56,7 +56,7 @@ def main():
     parser.add_argument("--baseline", help="Optional compatible adapter revision with the same upstream pin")
     parser.add_argument("--host-integration", action="store_true")
     parser.add_argument("--long-songs", action="store_true", help="Run additional multi-minute procedural fixtures")
-    parser.add_argument("--gpu-probe", action="store_true", help="Compare explicit WebGPU with CPU and record actual provider")
+    parser.add_argument("--gpu-probe", action="store_true", help="Probe explicit WebGPU and compare isolated and optimized Auto with fresh caches")
     parser.add_argument("--smoke", action="store_true", help="Run a short actual-model generation and imported-sync check")
     parser.add_argument("--throughput-only", action="store_true", help="Measure long songs and sustained real host queue without parity suite")
     args = parser.parse_args()
@@ -94,6 +94,8 @@ def main():
                                   "Device": device, "Seed": 12345},
                       "track": {"Provider": "youtube-music", "VideoId": "Benchmark01",
                                 "Title": "Pinned demo", "Artist": "Procedural fixture"}}
+            if input_audio == audio:
+                params["track"]["DurationSeconds"] = 30
             if source is not None:
                 timing = directory / "source-timing.chart"
                 timing.write_bytes(source)
@@ -152,7 +154,7 @@ def main():
             warm = generate("candidate-retry-four", candidate, difficulties, cache)
             assert warm == reference, "Warm retry changed the seeded chart output"
             expansion = root / "expansion-cache"
-            expert = generate("candidate-single", candidate, ["expert"], expansion)
+            expert = generate("candidate-single", candidate, ["expert"], expansion, batch=True)
             hard = generate("candidate-add-hard", candidate, ["hard"], expansion)
             reference_expert = generate("baseline-single", baseline, ["expert"])
             assert expert == reference_expert, "Candidate single chart changed seeded output"
@@ -190,6 +192,14 @@ def main():
             if args.gpu_probe:
                 generate("webgpu-single", candidate, ["expert"], device="webgpu")
                 print("Actual WebGPU probe coverage:", json.dumps(records[-1]["coverage"]), flush=True)
+                control = generate("isolated-auto", candidate, ["expert"], root / "control-auto", device="auto")
+                optimized = generate("optimized-auto", candidate, ["expert"], root / "optimized-auto", batch=True, device="auto")
+                providers = [row["coverage"]["expert"]["provider"] for row in records[-2:]]
+                print("Actual Auto providers:", providers, flush=True)
+                assert providers[0] == providers[1], "Different providers, cannot compare chart output"
+                assert control == optimized, "Optimized Auto changed the seeded chart"
+                assert not any("unavailable" in e["stage"] or "Retrying analysis" in e["stage"]
+                               for e in records[-1]["stages"]), "Optimized engine fell back"
             if args.host_integration:
                 worker.write_bytes(candidate)
                 subprocess.run(["dotnet", "build", "Tests/RemoteLibrary/RemoteLibrary.Tests.csproj"], check=True)

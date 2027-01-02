@@ -403,6 +403,14 @@ send({type:'error',message:'unsupported'});
         var setup = tracker.Update("downloading", 0.5);
         Check(setup.Detail == "Downloading chart model" && setup.Fraction == 0.05,
             "model download progress appears within the charting phase");
+        var parallel = new GenerationProgress(new PluginManifest { Id = "org.yarg.autochart" },
+            new GenerationOptions { Difficulties = new[] { "expert" } });
+        var half = parallel.Update("expert: analysis (WebGPU) 50%", 0);
+        var end = parallel.Update("expert: analysis (WebGPU) 100%", 0);
+        var notes = parallel.Update("expert: transcription (WebGPU) 20%", 0.2);
+        Check(half.Detail == "Expert: analysis (WebGPU)" && half.Fraction > 0.25 &&
+            half.Fraction < end.Fraction && end.Fraction < notes.Fraction &&
+            notes.Detail == "Expert: transcription (WebGPU)", "parallel analysis and transcription keep the active device visible");
         double separation = tracker.Update("easy: demucs (cpu)", 0).Fraction;
         double timing = tracker.Update("easy: timing", 0).Fraction;
         var transcription = tracker.Update("easy: transcription 60%", 0.3);

@@ -100,6 +100,11 @@ namespace YARG.RemoteLibrary
             if (string.IsNullOrWhiteSpace(Settings.ModelRoot)) Settings.ModelRoot = Path.Combine(PathHelper.PersistentDataPath, "ChartModels");
             Directory.CreateDirectory(Settings.PluginRoot); Directory.CreateDirectory(Settings.ModelRoot);
             Plugins = new ChartPlugins(Settings);
+#if UNITY_5_3_OR_NEWER
+            // Capture once on Unity's main thread. This is a scheduling hint,
+            // never proof that the inference runtime selected this adapter.
+            Plugins.GraphicsMemoryMB = UnityEngine.SystemInfo.graphicsMemorySize;
+#endif
             var bundled = Path.Combine(PathHelper.StreamingAssetsPath, "ChartPlugins", "Autochart");
             try { BundledAdapterStatus = Plugins.SyncBundledAutochart(bundled); }
             catch (Exception ex)

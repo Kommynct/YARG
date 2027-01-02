@@ -180,3 +180,76 @@ test('the chart checksum covers the precise beat times used on a warm run', asyn
     assert.equal(await readCachedChart(root, 'grid', 'hard'), null);
   } finally { await fs.rm(root, { recursive: true, force: true }); }
 });
+
+const { softwareOnlyLinux, graphicsBudget, canOverlap, prepareTogether } =
+  require('../../Assets/StreamingAssets/ChartPlugins/Autochart/worker.cjs');
+
+test('Auto avoids software Vulkan on Linux without excluding accessible GPU devices', () => {
+  const io = (dev, dri = []) => ({ readdirSync: dir => dir === '/dev' ? dev : dri });
+  assert.ok(softwareOnlyLinux('linux', {}, io([])));
+  assert.ok(softwareOnlyLinux('linux', {}, { readdirSync() { throw Object.assign(Error(), { code: 'ENOENT' }); } }));
+  assert.equal(softwareOnlyLinux('linux', {}, io([], ['renderD128'])), false);
+  assert.equal(softwareOnlyLinux('linux', {}, io(['nvidia0'])), false);
+  assert.equal(softwareOnlyLinux('linux', {}, io(['dxg'])), false);
+  assert.equal(softwareOnlyLinux('win32', {}, io([])), false);
+  assert.ok(softwareOnlyLinux('linux', { VK_DRIVER_FILES: '/lib/lvp_icd.x86_64.json' }, io([], ['card1'])));
+  assert.equal(softwareOnlyLinux('linux', { VK_ICD_FILENAMES: '/lib/lvp_icd.json:/lib/radeon_icd.json' },
+    io([], ['card1', 'renderD128'])), false);
+});
+
+test('live VRAM and known resource limits gate independent GPU work', () => {
+  const io = { readdirSync: () => ['card0', 'renderD128'],
+    readFileSync: p => String((p.endsWith('_used') ? 2048 : 8192) * 1024 ** 2) };
+  const budget = graphicsBudget(0, 'linux', io);
+  assert.deepEqual(budget, { total: 8192, free: 6144 });
+  const normal = { cores: 8, available: 6144, device: 'auto', duration: 210, budget };
+  for (const deny of [{ device: 'cpu' }, { device: 'cuda' }, { available: 1024 }, { cores: 2 },
+    { disabled: true }, { override: 'cpu' }, { duration: 0 }, { duration: 361 },
+    { imported: true }, { reusable: true }, { budget: null }, { budget: { total: 8192, free: 1500 } },
+    { budget: graphicsBudget(8192, 'win32') }]) assert.equal(canOverlap({ ...normal, ...deny }), false);
+  assert.ok(canOverlap(normal));
+  assert.ok(canOverlap({ ...normal, device: 'webgpu', budget: graphicsBudget(16384, 'win32') }));
+  assert.equal(graphicsBudget(16384, 'linux', { readdirSync: () => ['renderD129', 'renderD128'] }), null);
+  assert.equal(graphicsBudget(16384, 'linux', { ...io, readFileSync() { return 'unknown'; } }), null);
+});
+
+test('a CPU result starts no second process and two GPU stages report one progress value', async () => {
+  const cpu = { async run() {} };
+  assert.equal(await prepareTogether(cpu, 'p', () => assert.fail(), () => assert.fail()), false);
+  const values = [];
+  const engine = {
+    async run(file, send, phase) {
+      assert.equal(phase, 'prepare');
+      send('', { type: 'yarg_separate' });
+      send('', { type: 'yarg_separate' });
+      send('', { type: 'stage', stage: 'timing', status: 'completed' });
+    }
+  };
+  let count = 0;
+  const split = await prepareTogether(engine, 'p', async send => {
+    count++;
+    send('', { type: 'stage', stage: 'demucs', progress: 0.5 });
+    await Promise.resolve();
+    send('', { type: 'stage', stage: 'demucs', status: 'completed' });
+  }, fraction => values.push(fraction));
+  assert.ok(split);
+  assert.equal(count, 1);
+  assert.deepEqual(values, [0.25, 0.75, 1]);
+});
+
+test('a failed parallel stage settles both helpers before a sequential retry', async () => {
+  for (const failure of ['timing', 'stems']) {
+    const settled = [];
+    const engine = { async run(file, send) {
+      send('', { type: 'yarg_separate' });
+      settled.push('timing');
+      if (failure === 'timing') throw Error(failure);
+    } };
+    await assert.rejects(prepareTogether(engine, 'p', async () => {
+      await new Promise(resolve => setImmediate(resolve));
+      settled.push('stems');
+      if (failure === 'stems') throw Error(failure);
+    }, () => {}), new RegExp(failure));
+    assert.deepEqual(settled, ['timing', 'stems']);
+  }
+});

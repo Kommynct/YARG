@@ -14,6 +14,7 @@ namespace YARG.RemoteLibrary
         private readonly RemoteLibrarySettings _settings;
         private readonly SemaphoreSlim _modelOperations = new SemaphoreSlim(1, 1);
         private readonly Dictionary<string, HashSet<CancellationTokenSource>> _activeWorkers = new Dictionary<string, HashSet<CancellationTokenSource>>();
+        internal int GraphicsMemoryMB { get; set; }
         public ChartPlugins(RemoteLibrarySettings settings) { _settings = settings; }
         public IReadOnlyList<PluginManifest> Discover(Action<string> diagnostic = null)
         {
@@ -250,6 +251,8 @@ namespace YARG.RemoteLibrary
         public async Task<JObject> InvokeGeneration(PluginManifest plugin, JObject parameters,
             Action<string, double> progress, CancellationToken token, Action onCpuOnly = null)
         {
+            if (plugin.Id == "org.yarg.autochart" && GraphicsMemoryMB > 0)
+                parameters["graphicsMemoryMB"] = GraphicsMemoryMB;
             // A repair or update must not replace files while inference is using them.
             await _modelOperations.WaitAsync(token);
             try { return await Invoke(plugin, "generate", parameters, progress, token, onCpuOnly); }

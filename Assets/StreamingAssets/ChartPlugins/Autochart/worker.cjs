@@ -833,6 +833,113 @@ function importedTiming(resolved, sourceChart) {
   return { ...resolved, timingDetector: 'source_chart_sync', detector: 'source_chart', timingRaw: false,
     timingSmoothing: { enabled: false } };
 }
+// A software Vulkan driver can pass ONNX's WebGPU graph probe without any
+// accessible GPU. Check this only for Auto, leaving explicit requests alone.
+function softwareOnlyLinux(platform = process.platform, env = process.env, io = fs) {
+  if (platform !== 'linux') return false;
+  const drivers = (env.VK_DRIVER_FILES || env.VK_ICD_FILENAMES || '').split(':').filter(Boolean);
+  if (drivers.length && drivers.every(file =>
+    /^(?:lvp_icd|vk_swiftshader_icd)(?:[.\-_][\w-]+)*\.json$/i.test(path.basename(file)))) return true;
+  try {
+    if (io.readdirSync('/dev').some(name => /^(?:nvidia\d+|dxg|mali\d*|kgsl-3d0)$/.test(name))) return false;
+    return !io.readdirSync('/dev/dri').some(name => /^(?:renderD|card)\d+$/.test(name));
+  } catch (error) { return error.code === 'ENOENT'; }
+}
+
+function providerLabel(device) {
+  return ({ cpu: 'CPU', webgpu: 'WebGPU', cuda: 'CUDA' })[device] || device;
+}
+
+// Only schedule a second GPU context after the regular Autochart probe succeeds.
+// A memory hint helps on hosts that don't publish a live graphics memory budget.
+const MiB = 1024 * 1024;
+function graphicsBudget(hint, platform = process.platform, io = fs) {
+  const reported = Number.isSafeInteger(hint) && hint > 0 ? hint : 0;
+  if (platform === 'linux') {
+    try {
+      const cards = io.readdirSync('/sys/class/drm').filter(name => /^renderD\d+$/.test(name));
+      if (cards.length > 1) return null; // We cannot identify which one WebGPU selected.
+      if (cards.length === 1) {
+        const base = '/sys/class/drm/' + cards[0] + '/device/mem_info_vram_';
+        const total = Number(io.readFileSync(base + 'total', 'utf8'));
+        const used = Number(io.readFileSync(base + 'used', 'utf8'));
+        if (!Number.isSafeInteger(total) || !Number.isSafeInteger(used) || used < 0 || used > total) return null;
+        return { total: total / MiB, free: (total - used) / MiB };
+      }
+    } catch { /* Other drivers may only expose a total to the game. */ }
+  }
+  return reported ? { total: reported, free: null } : null;
+}
+
+function canOverlap({ device, duration, imported, reusable, budget, cores, available, override, disabled }) {
+  if (disabled || imported || reusable || override || !['auto', 'webgpu'].includes(device)) return false;
+  if (!(cores >= 4 && available >= 4096 && duration > 0 && duration <= 360 && budget)) return false;
+  // Leave room for the renderer. A total alone is a weaker signal.
+  return budget.free === null ? budget.total >= 12000 : budget.total >= 8000 && budget.free >= 4800;
+}
+
+function overlapFor(p, cache, device) {
+  const os = require('node:os');
+  return canOverlap({
+    device, duration: p.track.DurationSeconds, imported: !!p.sourceChartPath, reusable: cache.reusable,
+    budget: graphicsBudget(p.graphicsMemoryMB), cores: os.availableParallelism(), available: os.freemem() / MiB,
+    override: process.env.AUTOCHART_ONNX_TRANSCRIBER_DEVICE, disabled: process.env.YARG_AUTOCHART_OVERLAP === '0'
+  });
+}
+
+function replaceOnce(source, before, after) {
+  if (source.split(before).length !== 2) throw Error('Pinned Autochart source changed: ' + before);
+  return source.replace(before, () => after);
+}
+
+// This helper runs in the derived ESM pipeline. Only the independent JS transform
+// goes on a worker thread. ONNX sessions stay on the engine's main thread.
+function earlyFeatures(left, right, recipe, Worker, os, url) {
+  if (os.availableParallelism() < 4 || os.freemem() < 2 * 1024 ** 3 ||
+      left.length > recipe.sampleRate * 600) return null;
+  return new Promise(resolve => {
+    const worker = new Worker(url, { workerData: { left, right, recipe } });
+    worker.once('message', resolve);
+    worker.once('error', () => resolve(null));
+    worker.once('exit', () => resolve(null));
+  }).catch(() => null);
+}
+
+async function derivedFeatures() {
+  const banner = '// Autochart-derived code, AGPL-3.0-or-later; upstream pin ' + PIN + '\n';
+  const stemSource = pinnedSource('engine/lib/onnx/melStems.mjs', 'f918aee1093c53f5c06e3e718304ecbd55b8d86c');
+  let stems = replaceOnce(stemSource, 'manifest, session = null, device = "cpu", left, right, fullMel,',
+    'manifest, session = null, device = "cpu", left, right, fullMel, yargFeatures = null,');
+  stems = replaceOnce(stems,
+    'const features = melStemsFeatures(left, right, featureFrames, recipe, inputGain);',
+    `const early = await yargFeatures;
+  const features = early instanceof Float32Array && early.length === 3 * recipe.inputBands * featureFrames
+    ? early : melStemsFeatures(left, right, featureFrames, recipe, inputGain);`);
+  await writeDerived('engine/lib/onnx/.yarg-stems-v4.mjs', banner + stems);
+  await writeDerived('engine/lib/onnx/.yarg-features-v4.cjs', banner + `
+const { parentPort, workerData: { left, right, recipe } } = require("node:worker_threads");
+const { levelGain, melStemsFeatures } = require("./.yarg-stems-v4.mjs");
+const frames = Math.max(recipe.window, Math.floor(left.length / recipe.hop) + 1);
+const data = melStemsFeatures(left, right, frames, recipe, levelGain(left, right, recipe.targetRms));
+parentPort.postMessage(data, [data.buffer]);
+`);
+  // Separation and CPU transcription use the same mel session over the same
+  // mono buffer. Never substitute the rounded stem tables or a CPU result for
+  // a WebGPU request. A padded or newly decoded input misses by identity.
+  const melSource = pinnedSource('engine/lib/onnx/buildBeatMel.mjs', '46116a75407e7e70fdbd1203e758dc71d267cd71');
+  const mel = replaceOnce(melSource, 'async function runMelGraph(session, mono) {', `
+const mixMels = new WeakMap();
+async function runMelGraph(session, mono) {
+  const saved = mixMels.get(mono);
+  if (saved?.session === session) return saved.output;
+  const output = await computeMel(session, mono);
+  mixMels.set(mono, { session, output });
+  return output;
+}
+async function computeMel(session, mono) {`);
+  await writeDerived('engine/lib/onnx/.yarg-mel-v4.mjs', banner + mel);
+}
+
 // Local derivative of the exact pinned AGPL-3.0-or-later Autochart CLI.
 // The upstream checkout remains unchanged; one derived runner lives beside it
 // so relative imports and upstream session caching retain their semantics.
@@ -848,14 +955,25 @@ async function writeDerived(relative, contents) {
 }
 async function derivedEncoderPipeline() {
   let pipeline = pinnedSource('engine/lib/onnx/pipeline.mjs', '85d227c2e07c2f1b1a37dc2b75aebb67262d9f82');
-  const swap = (before, after) => {
-    if (pipeline.split(before).length !== 2) throw Error('Pinned encoder pipeline changed: ' + before);
-    pipeline = pipeline.replace(before, after);
-  };
+  const swap = (before, after) => { pipeline = replaceOnce(pipeline, before, after); };
+  await derivedFeatures();
+  swap('from "./melStems.mjs";', 'from "./.yarg-stems-v4.mjs";');
+  swap('from "./buildBeatMel.mjs";', 'from "./.yarg-mel-v4.mjs";');
+  swap('const fullMono = averageMono(left, right);', `
+  const yargFeatures = earlyFeatures(left, right, recipe, Worker, os,
+    new URL("./.yarg-features-v4.cjs", import.meta.url));
+  const fullMono = averageMono(left, right);`);
+  swap('const { mels } = await separateMelStems({', 'const { mels } = await separateMelStems({ yargFeatures,');
+  // YARG only consumes the beat counters, never the editor's partial note lists.
+  swap('const { eventCount, noteLines = [], decodeIssues = ZERO_DECODE_ISSUES } = contentOf(progress);',
+    'const eventCount = 0, noteLines = [], decodeIssues = ZERO_DECODE_ISSUES;');
   // Fretformer 3 shares the audio state across difficulty-specific diffusion
   // runs. Keep exactly one CPU result inside this batch, never across workers.
   const helper = `
 import { createHash } from "node:crypto";
+import { Worker } from "node:worker_threads";
+import os from "node:os";
+${earlyFeatures.toString()}
 let yargAudioCache = null;
 async function yargEncodeAudio(sessions, mel, beats, channels, log) {
   const key = createHash("sha256").update(beats + ":" + channels + ":")
@@ -877,27 +995,56 @@ async function yargEncodeAudio(sessions, mel, beats, channels, log) {
     'process.env.YARG_AUTOCHART_ENCODER_CACHE !== "0"\n' +
     '    ? await yargEncodeAudio(model.sessions, beatMel, nBeats, channelOrder.length, log)\n' +
     '    : ' + call);
-  await writeDerived('engine/lib/onnx/.yarg-pipeline-v3.mjs',
+  await writeDerived('engine/lib/onnx/.yarg-pipeline-v4.mjs',
     '// Autochart-derived code, AGPL-3.0-or-later; upstream pin ' + PIN + '\n' + pipeline);
-  await writeDerived('engine/lib/onnx/.yarg-onnx-v3.cjs',
-    'module.exports = { ...require("./index.cjs"), ...require("./.yarg-pipeline-v3.mjs") };\n');
+  await writeDerived('engine/lib/onnx/.yarg-onnx-v4.cjs',
+    'module.exports = { ...require("./index.cjs"), ...require("./.yarg-pipeline-v4.mjs") };\n');
 }
 async function batchEnginePath() {
   const original = pinnedSource('engine/bin/autochart-engine.cjs', '62d096039600f18391da69d400348225f5c610ad');
   const anchor = 'async function main() {\n  const [command, ...args] = process.argv.slice(2);';
   if (original.split(anchor).length !== 2) throw Error('Pinned batch entry point changed.');
   await derivedEncoderPipeline();
-  const modified = original.replace(anchor, 'async function main(argv) {\n  const [command, ...args] = argv;')
-    .replaceAll('require("../lib/onnx")', 'require("../lib/onnx/.yarg-onnx-v3.cjs")');
+  let modified = original.replace(anchor, 'async function main(argv) {\n  const [command, ...args] = argv;')
+    .replaceAll('require("../lib/onnx")', 'require("../lib/onnx/.yarg-onnx-v4.cjs")');
+  // Reuse exactly the stereo downmix that decodeFullMono would request,
+  // within the same job only. Beat detection keeps its own FFmpeg mono decode.
+  modified = replaceOnce(modified, 'let fullMel = null;', 'let fullMel = null, yargMix = null;');
+  modified = replaceOnce(modified, 'fullMel = out.fullMel;',
+    'fullMel = out.fullMel; if (recipe.sampleRate === onnxLib.TRANSCRIBER_RATE) yargMix = out.fullMono;');
+  modified = replaceOnce(modified, '\n  return { ...prepareOutput, melTables, demucsModel: recipe.model, songMapShown };',
+    '\n  return { ...prepareOutput, melTables, yargMix, demucsModel: recipe.model, songMapShown };');
+  modified = replaceOnce(modified, 'const fullMono = decodedMix || await decodeFullMono(onnxLib, audioPath);',
+    'const fullMono = demucsStage.yargMix || decodedMix || await decodeFullMono(onnxLib, audioPath);');
+  modified = replaceOnce(modified,
+    'onDiffusion: (detail) => emit({ type: "beat_diffusion", stage: "transcription", ...detail }),',
+    'onDiffusion: null,');
   const entry = modified.lastIndexOf('if (require.main === module) main().then(');
   if (entry < 0) throw Error('Pinned CLI entry point changed.');
   const runner = '// Autochart-derived code, AGPL-3.0-or-later; upstream pin ' + PIN + '\n' +
     modified.slice(0, entry).replace(/^#![^\n]*\n/, '') + `
+// Called by the derived engine. The two models read the original mix and write
+// to different directories. Normal generation reopens both published results.
+async function prepareParallel(jobPath) {
+  const job = JSON.parse(await fs.readFile(jobPath, 'utf8'));
+  const lib = loadOnnxLibrary();
+  const manifest = await lib.loadModelsManifest(ENGINE_ROOT, job);
+  const device = await lib.resolveDevice(resolveOnnxDevice(job), lib.graphPath(manifest, 'transcriber-mel'));
+  if (device === 'webgpu') {
+    emit({ type: 'yarg_separate' });
+    const timing = await onnxDetectBeats(job, jobPath);
+    if (timing.executionProvider !== device) throw Error('Timing device changed.');
+  }
+  return { status: 'completed' };
+}
+
 async function yargBatch() {
   const input = require("node:readline").createInterface({ input: process.stdin, crlfDelay: Infinity });
   for await (const line of input) {
     const command = JSON.parse(line);
-    const result = await main(["generate", "--job", command.jobPath]);
+    const result = command.phase === "prepare"
+      ? await prepareParallel(command.jobPath)
+      : await main([command.phase, "--job", command.jobPath]);
     emit({ type: "yarg_batch_result", id: command.id, status: result?.status });
     if (result?.status !== "completed") return 1;
   }
@@ -908,7 +1055,7 @@ yargBatch().then(shutdownAndExit, error => {
   return shutdownAndExit(1);
 });
 `;
-  return writeDerived('engine/bin/.yarg-batch-v3.cjs', runner);
+  return writeDerived('engine/bin/.yarg-batch-v4.cjs', runner);
 }
 function startBatchEngine(script, ffmpeg) {
   const child = spawn(process.execPath, [script], { cwd: UPSTREAM, detached: false,
@@ -934,7 +1081,9 @@ function startBatchEngine(script, ffmpeg) {
       const old = pending; pending = null;
       if (event.status === 'completed') old.resolve();
       else old.reject(Error('Batch difficulty failed.'));
-    } else if (pending) pending.onLine(line);
+    } else if (pending) {
+      try { pending.onLine(line, event); } catch (error) { fail(error); }
+    }
   });
   const exited = new Promise(resolve => child.on('close', code => {
     children.delete(child);
@@ -942,19 +1091,60 @@ function startBatchEngine(script, ffmpeg) {
     resolve(code);
   }));
   return {
-    run(jobPath, onLine) {
+    run(jobPath, onLine, phase = "generate") {
       if (failure) return Promise.reject(failure);
       if (pending) return Promise.reject(Error('Batch engine already has an active job.'));
       return new Promise((resolve, reject) => {
         const id = crypto.randomUUID();
         pending = { id, onLine, resolve, reject };
-        child.stdin.write(JSON.stringify({ id, jobPath }) + '\n');
+        child.stdin.write(JSON.stringify({ id, jobPath, phase }) + '\n');
       });
     },
     async close() { child.stdin.end(); return exited; },
     async abort() { try { child.kill('SIGKILL'); } catch {} return exited; },
   };
 }
+async function prepareStems(script, ffmpeg, job, onLine) {
+  const outputDir = contained(job.outputDir, 'separation');
+  await fsp.mkdir(outputDir);
+  const file = contained(outputDir, 'job.json');
+  await fsp.writeFile(file, JSON.stringify({ ...job, outputDir, hardwareMode: 'webgpu' }));
+  const helper = startBatchEngine(script, ffmpeg);
+  try {
+    await helper.run(file, onLine, 'prepare-demucs');
+    if (await helper.close() !== 0) throw Error('Separation helper failed.');
+    const result = await readJsonBounded(contained(outputDir, 'result.json'));
+    if (result.jobId !== job.jobId || result.status !== 'completed' ||
+        result.provenance?.runtime?.executionProvider !== 'webgpu') throw Error('Separation device changed.');
+  } catch (error) {
+    await helper.abort();
+    throw error;
+  }
+}
+
+// Drain both processes before generation, fallback or cache cleanup. Forward
+// their combined progress instead of letting two independent stage clocks jump.
+async function prepareTogether(engine, jobPath, separate, report) {
+  let stems, error, split = false;
+  const parts = { demucs: 0, timing: 0 };
+  function observe(line, e) {
+    if (e.type !== 'stage' || !Object.hasOwn(parts, e.stage)) return;
+    if (e.status === 'completed') parts[e.stage] = 1;
+    else if (Number.isFinite(e.progress)) parts[e.stage] = e.progress;
+    report((parts.demucs + parts.timing) / 2);
+  }
+  try {
+    await engine.run(jobPath, (line, event) => {
+      if (!split && event.type === 'yarg_separate') {
+        split = true;
+        stems = separate(observe).catch(e => { error = e; });
+      } else observe(line, event);
+    }, 'prepare');
+  } finally { await stems; }
+  if (error) throw error;
+  return split;
+}
+
 async function generationDirectories(outputDirectory, cacheDirectory) {
   async function prepare(directory) {
     await fsp.mkdir(directory, { recursive: true });
@@ -1030,12 +1220,15 @@ async function generate(p) {
     process.platform, process.arch, process.versions.node, runtime, p.ffmpegPath || 'ffmpeg',
     worker]));
   const scope = inferenceScope(await hashFile(__filename));
-  // 0.11.0 used the same raw predictions and preprocessing. Retain all other
+  // 0.12.0 and 0.11.0 used the same predictions and preprocessing. Retain all other
   // input, engine, device, model and checksum checks when upgrading.
-  const previousScope = inferenceScope('842856ff0e8f22434ad37375450af09d3cc6e884f9cf3eed3b6ff965ba7a0c02');
+  const previousScopes = [
+    '847f8f98979f414a85c0641bfb27de7ae976ce94b498b84bddf3e38d7d092342', // 0.12.0
+    '842856ff0e8f22434ad37375450af09d3cc6e884f9cf3eed3b6ff965ba7a0c02', // 0.11.0
+  ].map(inferenceScope);
   // Older Fretformer 3 workers stored identical mel tables and detector
   // results, but their chart receipts did not always include the beat grid.
-  const previousFeatures = [previousScope, ...[
+  const previousFeatures = [...previousScopes, ...[
     'd34a1aa4a4958d4f9bf6236076cfb133a2f9bc1007f2ef372f1760bcc7e710db', // 0.10.0
     '6452bb91954650cfa2f1018a1bd69b1379fbed82975590d3e060dc7ead217958', // 0.9.0
     '9ade1e41269398f712f0fe384d68f8d6db986b2ecab2b25fdaf176522c54b103', // 0.8.2
@@ -1048,7 +1241,9 @@ async function generate(p) {
   // them until the first miss, before starting any inference in this job.
   let cache, demucsWorkspace, timingWorkspace;
   let hardwareMode = options.Device;
-  let batch = null;
+  if (hardwareMode === 'auto' && !process.env.AUTOCHART_ONNX_TRANSCRIBER_DEVICE && softwareOnlyLinux())
+    hardwareMode = 'cpu';
+  let batch = null, announcedCpu = false;
   async function openCache() {
     cache = await openPreprocessingCache(cacheRoot, scope, previousFeatures);
     if (cache.reusable) progress('Reusing verified inference preprocessing');
@@ -1112,8 +1307,7 @@ async function generate(p) {
     if (!stat.isFile() || stat.size > MAX_CHART_BYTES) throw Error('Invalid retry chart.');
     return blocks(await fsp.readFile(file, 'utf8'));
   }
-  const tryBatch = (options.Device === 'cpu' || options.Device === 'auto') &&
-    options.Difficulties.length > 1 && process.env.YARG_AUTOCHART_BATCH !== '0';
+  const tryBatch = ['cpu', 'auto', 'webgpu'].includes(options.Device) && process.env.YARG_AUTOCHART_BATCH !== '0';
   let checkpoints;
   try {
   for (const [index, difficulty] of options.Difficulties.entries()) {
@@ -1121,8 +1315,11 @@ async function generate(p) {
     const keyFor = version => hashText(JSON.stringify([version, p.requestedDevice || options.Device, resolved,
       p.track.Title, p.track.Artist, sourceChart?.sha256 || null]));
     const chartKey = keyFor(scope);
-    const cached = await readCachedChart(charts, chartKey, difficulty) ||
-      await readCachedChart(charts, keyFor(previousScope), difficulty);
+    let cached = await readCachedChart(charts, chartKey, difficulty);
+    for (const previous of previousScopes) {
+      if (cached) break;
+      cached = await readCachedChart(charts, keyFor(previous), difficulty);
+    }
     let { parts, beatTimes } = cached || {};
     if (!parts) {
     if (!cache) {
@@ -1143,11 +1340,16 @@ async function generate(p) {
     }
     const jobPath = contained(out, 'job.json');
     await fsp.writeFile(jobPath, JSON.stringify(job));
-    let lastPartial = 0;
-    const onLine = line => { try {
-      const event = JSON.parse(line);
+    let lastPartial = 0, transcriptionDevice = '', parallel = false, preparing = false;
+    const onLine = (line, parsed) => { try {
+      const event = parsed || JSON.parse(line);
+      if (event.type === 'stage' && event.stage === 'transcription' && event.device)
+        transcriptionDevice = ' (' + providerLabel(event.device) + ')';
+      if (parallel && event.type === 'stage' &&
+          (['queued', 'audio'].includes(event.stage) || event.cacheHit)) return;
       checkpoints?.observe(event);
-      if (hardwareMode === 'auto' && autoResolvedToCpu(event, process.env.AUTOCHART_ONNX_TRANSCRIBER_DEVICE)) {
+      if (options.Device === 'auto' && !announcedCpu && autoResolvedToCpu(event, process.env.AUTOCHART_ONNX_TRANSCRIBER_DEVICE)) {
+        announcedCpu = true;
         // Commit all future processes (fallback, later levels and phrase review)
         // to CPU before telling the host it can leave this worker running.
         hardwareMode = 'cpu';
@@ -1165,7 +1367,7 @@ async function generate(p) {
       if (event.type === 'partial_chart' && Number.isFinite(event.committedBeats) && event.totalBeats > 0 && Date.now() - lastPartial >= 500) {
         lastPartial = Date.now();
         const fraction = Math.max(0, Math.min(1, event.committedBeats / event.totalBeats));
-        progress(difficulty + ': transcription ' + Math.round(fraction * 100) + '%', (index + fraction) / options.Difficulties.length);
+        progress(difficulty + ': transcription' + transcriptionDevice + ' ' + Math.round(fraction * 100) + '%', (index + fraction) / options.Difficulties.length);
         return;
       }
       if (event.type === 'stage') progress(difficulty + ': ' + (event.stage || event.type) +
@@ -1174,16 +1376,35 @@ async function generate(p) {
     } catch {} };
     if (tryBatch && batch !== false) {
       try {
-        if (!batch) batch = startBatchEngine(await batchEnginePath(), p.ffmpegPath || 'ffmpeg');
+        if (!batch) {
+          const script = await batchEnginePath();
+          const ffmpeg = p.ffmpegPath || 'ffmpeg';
+          batch = startBatchEngine(script, ffmpeg);
+          if (overlapFor(p, cache, hardwareMode)) {
+            preparing = true;
+            parallel = await prepareTogether(batch, jobPath,
+              observe => prepareStems(script, ffmpeg, job, observe),
+              fraction => progress(difficulty + ': analysis (WebGPU) ' + Math.round(fraction * 100) + '%',
+                index / options.Difficulties.length));
+            if (parallel) await sealPreprocessingCache(cache);
+            preparing = false;
+          }
+        }
         await batch.run(jobPath, onLine);
       } catch (error) {
         if (batch) await batch.abort();
         batch = false;
+        if (preparing) {
+          // Both helpers have stopped. No receipt was sealed before they
+          // succeeded together, so reopening discards the incomplete attempt.
+          await openCache();
+          if (cacheRoot !== workspace) checkpoints = preprocessingCheckpoints(cache);
+        }
         if (hardwareMode !== job.hardwareMode) {
           job.hardwareMode = hardwareMode;
           await fsp.writeFile(jobPath, JSON.stringify(job));
         }
-        progress('Batch engine unavailable; using isolated engine');
+        progress(preparing ? 'Retrying analysis sequentially' : 'Batch engine unavailable; using isolated engine');
       }
     }
     const result = batch
@@ -1195,7 +1416,7 @@ async function generate(p) {
           progress(difficulty + ': WebGPU failed, retrying on CPU', index / options.Difficulties.length);
         });
     if (result.status !== 'completed') throw Error(result.error?.message || result.error || 'Autochart did not complete.');
-    if (batch && job.hardwareMode === 'auto' && !reusableAutoSession(result.provenance?.runtime)) {
+    if (batch && job.hardwareMode !== 'cpu' && !reusableAutoSession(result.provenance?.runtime)) {
       const single = batch;
       batch = false;
       if (await single.close() !== 0) throw Error('Auto engine did not exit successfully.');
@@ -1305,4 +1526,4 @@ async function main() {
   catch (error) { emit({ type: 'error', message: String(error.message || error), code: 'autochart_failure' }); }
 }
 if (require.main === module) main().catch(error => { process.stderr.write(error.message + '\n'); process.exitCode = 1; });
-module.exports = { readGuitarTrack, easeChordRuns, phraseGaps, phraseAudio, inspectGap, acceptFill, reviewPhrases, alignGeneratedGrid, applyDifficultyProfile, runIsolated, contained, generationDirectories, blocks, resolveGeneration, importedTiming, openPreprocessingCache, sealPreprocessingCache, preprocessingCheckpoints, reusableAutoSession, autoResolvedToCpu, readCachedChart, saveCachedChart, selectedComponentCatalog, supportedModel, requiredComponents, batchEnginePath };
+module.exports = { softwareOnlyLinux, graphicsBudget, canOverlap, prepareTogether, readGuitarTrack, easeChordRuns, phraseGaps, phraseAudio, inspectGap, acceptFill, reviewPhrases, alignGeneratedGrid, applyDifficultyProfile, runIsolated, contained, generationDirectories, blocks, resolveGeneration, importedTiming, openPreprocessingCache, sealPreprocessingCache, preprocessingCheckpoints, reusableAutoSession, autoResolvedToCpu, readCachedChart, saveCachedChart, selectedComponentCatalog, supportedModel, requiredComponents, batchEnginePath };

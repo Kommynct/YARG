@@ -60,6 +60,8 @@ Or one terminal error:
 {"protocolVersion":1,"id":"unique-request-id","type":"error","code":"model_missing","message":"Install the selected model before generating."}
 ```
 
+The bundled Autochart adapter can receive an optional positive integer `graphicsMemoryMB` on generation requests. This is a scheduling hint from Unity. It does not select a provider, alter the song fingerprint or replace the runtime probe. A missing hint is valid.
+
 A generation progress event can include `"remainingDevice":"cpu"` once the worker guarantees CPU execution through the end of this request, including any retry or review. The host keeps that worker alive under its normal gameplay limits instead of restarting it when gameplay begins. Omit the field if any remaining stage can use the GPU. Cancellation still terminates the group.
 
 Fractions are clamped to 0..1. The UI also reports the enclosing import stage; it does not pretend to estimate unreported inference progress. Exactly one terminal response is required. Operational error codes are plugin-defined strings; transport/protocol errors are host failures.
